@@ -225,7 +225,7 @@ impl<'de> Deserialize<'de> for StatisticsEncodingVersion {
         D: Deserializer<'de>,
     {
         let u64 = u64::deserialize(deserializer)?;
-        Self::try_from(u64).map_err(|_| de::Error::invalid_value(de::Unexpected::Unsigned(u64), &"0"))
+        Self::try_from(u64).map_err(|_| de::Error::invalid_value(de::Unexpected::Unsigned(u64), &"0 or 1"))
     }
 }
 

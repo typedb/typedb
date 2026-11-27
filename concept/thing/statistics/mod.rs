@@ -333,7 +333,7 @@ impl Statistics {
                         let role = RoleType::build_from_type_id(links_edge.role_id());
                         let player = Object::new(links_edge.to()).type_();
                         update(role_counts.entry(role).or_default(), "role");
-                        update(relation_role_counts.double_entry(relation, role).or_default(), "role_player");
+                        update(relation_role_counts.double_entry(relation, role).or_default(), "relation_role");
                         update(role_player_counts.double_entry(player, role).or_default(), "role_player");
                         update(
                             relation_role_player_counts.triple_entry(relation, role, player).or_default(),
