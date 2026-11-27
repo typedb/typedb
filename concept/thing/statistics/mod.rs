@@ -143,8 +143,15 @@ impl Counts {
         self.visible == 0 && self.invisible == 0
     }
 
-    pub const fn total(self) -> u64 {
-        self.visible + self.invisible
+    pub fn total(self) -> u64 {
+        self.visible.checked_add(self.invisible).unwrap_or_else(|| {
+            diagnostics::error_with_report!(
+                "Unexpected overflow when computing total counts: {} visible + {} invisible",
+                self.visible,
+                self.invisible,
+            );
+            u64::MAX
+        })
     }
 
     pub fn saturating_add_assign(&mut self, delta: Delta, label: &str) {
@@ -181,7 +188,23 @@ impl Add for Counts {
     type Output = Self;
 
     fn add(self, rhs: Self) -> Self::Output {
-        Self { visible: self.visible + rhs.visible, invisible: self.invisible + rhs.invisible }
+        let visible = self.visible.checked_add(rhs.visible).unwrap_or_else(|| {
+            diagnostics::error_with_report!(
+                "Unexpected overflow when adding visible counts: {} + {}",
+                self.visible,
+                rhs.visible
+            );
+            u64::MAX
+        });
+        let invisible = self.invisible.checked_add(rhs.invisible).unwrap_or_else(|| {
+            diagnostics::error_with_report!(
+                "Unexpected overflow when adding invisible counts: {} + {}",
+                self.invisible,
+                rhs.invisible,
+            );
+            u64::MAX
+        });
+        Self { visible, invisible }
     }
 }
 
