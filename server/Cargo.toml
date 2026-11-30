@@ -208,12 +208,12 @@
 	path = "service/admin/admin_service_test.rs"
 
 [[test]]
-	name = "test_audit"
-	path = "tests/audit.rs"
-
-[[test]]
 	name = "test_encryption"
 	path = "tests/encryption.rs"
+
+[[test]]
+	name = "test_event_logging"
+	path = "tests/event_logging.rs"
 
 [[test]]
 	name = "test_migration"

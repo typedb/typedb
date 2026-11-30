@@ -12,18 +12,18 @@ use uuid::Uuid;
 
 use crate::service::QueryType;
 
-pub trait Auditor: Debug + Send + Sync {
+pub trait EventLogger: Debug + Send + Sync {
     fn is_enabled(&self) -> bool;
 
     fn description(&self) -> Option<String>;
 
-    /// The admission is awaited only for `AuditStage::Started`: the end of an operation is never held back.
-    fn record(&self, event: AuditEvent<'_>) -> AuditAdmission;
+    /// The admission is awaited only for `EventStage::Started`: the end of an operation is never held back.
+    fn record(&self, event: LoggedEvent<'_>) -> EventAdmission;
 }
 
-pub struct AuditAdmission(Option<Pin<Box<dyn Future<Output = ()> + Send>>>);
+pub struct EventAdmission(Option<Pin<Box<dyn Future<Output = ()> + Send>>>);
 
-impl AuditAdmission {
+impl EventAdmission {
     pub fn immediate() -> Self {
         Self(None)
     }
@@ -41,16 +41,16 @@ impl AuditAdmission {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub enum AuditEndpoint {
+pub enum EventEndpoint {
     Grpc,
     Http,
     Admin,
 }
 
 #[derive(Debug, Clone)]
-pub struct AuditEvent<'a> {
+pub struct LoggedEvent<'a> {
     pub action_kind: ActionKind,
-    pub endpoint: AuditEndpoint,
+    pub endpoint: EventEndpoint,
     pub peer_address: Option<SocketAddr>,
     pub accessor: Option<&'a str>,
     pub target_username: Option<&'a str>,
@@ -58,13 +58,13 @@ pub struct AuditEvent<'a> {
     pub transaction_id: Option<Uuid>,
     pub operation_id: Uuid,
     pub query_type: Option<QueryType>,
-    pub forced_by: Option<ForcedAuditReason>,
-    pub stage: AuditStage<'a>,
+    pub forced_by: Option<ForcedActionReason>,
+    pub stage: EventStage<'a>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub enum ForcedAuditReason {
+pub enum ForcedActionReason {
     ConnectionEnd,
     RequestFailure,
     Timeout,
@@ -73,28 +73,28 @@ pub enum ForcedAuditReason {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub enum AuditStage<'a> {
+pub enum EventStage<'a> {
     Started { query: Option<&'a str> },
-    Ended { duration: Duration, outcome: AuditOutcome<'a>, unreported_query: Option<&'a str> },
+    Ended { duration: Duration, outcome: EventOutcome<'a>, unreported_query: Option<&'a str> },
 }
 
 #[derive(Debug, Clone, Copy)]
-pub enum AuditOutcome<'a> {
+pub enum EventOutcome<'a> {
     Success,
-    Failure(AuditFailure<'a>),
+    Failure(EventFailure<'a>),
     Abandoned,
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct AuditFailure<'a> {
+pub struct EventFailure<'a> {
     pub code: Option<&'a str>,
     pub message: &'a str,
 }
 
 #[derive(Debug)]
-pub struct NoopAuditor;
+pub struct NoopEventLogger;
 
-impl Auditor for NoopAuditor {
+impl EventLogger for NoopEventLogger {
     fn is_enabled(&self) -> bool {
         false
     }
@@ -103,7 +103,7 @@ impl Auditor for NoopAuditor {
         None
     }
 
-    fn record(&self, _event: AuditEvent<'_>) -> AuditAdmission {
-        AuditAdmission::immediate()
+    fn record(&self, _event: LoggedEvent<'_>) -> EventAdmission {
+        EventAdmission::immediate()
     }
 }

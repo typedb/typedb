@@ -69,7 +69,7 @@ use typeql::query::{Pipeline as TypeQLPipeline, SchemaQuery};
 use uuid::Uuid;
 
 use crate::{
-    audit::ForcedAuditReason,
+    event_logging::ForcedActionReason,
     service::{
         QueryType, TransactionType,
         action::{Action, ActionOrigin},
@@ -211,7 +211,7 @@ impl TransactionService {
                 tokio::select! { biased;
                     _ = global_shutdown_receiver.changed() => {
                         event!(Level::TRACE, "Shutdown signal received, closing transaction service.");
-                        self.force_close(ForcedAuditReason::Shutdown).await;
+                        self.force_close(ForcedActionReason::Shutdown).await;
                         self.drain_request_stream().await;
                         return;
                     }
@@ -220,12 +220,12 @@ impl TransactionService {
                             Some(()) => "Transaction close signal received, closing transaction service.",
                             None => "Close channel dropped; no more control possible. Closing transaction service.",
                         });
-                        self.force_close(ForcedAuditReason::ServerStateChange).await;
+                        self.force_close(ForcedActionReason::ServerStateChange).await;
                         return;
                     }
                     _ = tokio::time::sleep_until(self.timeout_at) => {
                         event!(Level::TRACE, "Transaction timeout met, closing transaction service.");
-                        self.force_close(ForcedAuditReason::Timeout).await;
+                        self.force_close(ForcedActionReason::Timeout).await;
                         self.drain_request_stream().await;
                         return;
                     }
@@ -250,7 +250,7 @@ impl TransactionService {
                 tokio::select! { biased;
                     _ = global_shutdown_receiver.changed() => {
                         event!(Level::TRACE, "Shutdown signal received, closing transaction service.");
-                        self.force_close(ForcedAuditReason::Shutdown).await;
+                        self.force_close(ForcedActionReason::Shutdown).await;
                         self.drain_request_stream().await;
                         return;
                     }
@@ -259,12 +259,12 @@ impl TransactionService {
                             Some(()) => "Transaction close signal received, closing transaction service.",
                             None => "Close channel dropped; no more control possible. Closing transaction service.",
                         });
-                        self.force_close(ForcedAuditReason::ServerStateChange).await;
+                        self.force_close(ForcedActionReason::ServerStateChange).await;
                         return;
                     }
                     _ = tokio::time::sleep_until(self.timeout_at) => {
                         event!(Level::TRACE, "Transaction timeout met, closing transaction service.");
-                        self.force_close(ForcedAuditReason::Timeout).await;
+                        self.force_close(ForcedActionReason::Timeout).await;
                         self.drain_request_stream().await;
                         return;
                     }
@@ -278,7 +278,7 @@ impl TransactionService {
                 Ok(Continue(())) => (),
                 Ok(Break(())) => {
                     event!(Level::TRACE, "Stream ended, closing transaction service.");
-                    self.force_close(ForcedAuditReason::ConnectionEnd).await;
+                    self.force_close(ForcedActionReason::ConnectionEnd).await;
                     self.drain_request_stream().await;
                     return;
                 }
@@ -288,7 +288,7 @@ impl TransactionService {
                     if let Err(send_error) = result {
                         event!(Level::DEBUG, ?send_error, "Failed to send error to client");
                     }
-                    self.force_close(ForcedAuditReason::RequestFailure).await;
+                    self.force_close(ForcedActionReason::RequestFailure).await;
                     self.drain_request_stream().await;
                     return;
                 }
@@ -662,7 +662,7 @@ impl TransactionService {
         self.close_transaction().await;
     }
 
-    async fn force_close(&mut self, reason: ForcedAuditReason) {
+    async fn force_close(&mut self, reason: ForcedActionReason) {
         if !self.is_open {
             return;
         }

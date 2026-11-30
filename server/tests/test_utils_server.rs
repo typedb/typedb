@@ -16,8 +16,8 @@ use database::database_manager::ImportOwnership;
 use resource::distribution_info::DistributionInfo;
 use server::{
     ServerBuilder,
-    audit::Auditor,
     error::ServerOpenError,
+    event_logging::EventLogger,
     parameters::config::{ConfigBuilder, DiagnosticsConfig},
     state::ServerState,
 };
@@ -44,7 +44,7 @@ pub struct TestServer {
 
 impl TestServer {
     pub async fn start(
-        auditor: Arc<dyn Auditor>,
+        event_logger: Arc<dyn EventLogger>,
         configure: impl FnOnce(ConfigBuilder, &Path) -> ConfigBuilder,
     ) -> Self {
         let lock = SERVER_LOCK.lock().await;
@@ -78,7 +78,7 @@ impl TestServer {
         )
         .await
         .expect("Failed to prepare server state")
-        .auditor(auditor)
+        .event_logger(event_logger)
         .build();
         server_state.initialise().await.expect("Failed to initialise server state");
 

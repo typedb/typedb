@@ -35,8 +35,8 @@ rust_test(
 )
 
 rust_test(
-    name = "test_audit",
-    srcs = ["audit.rs"],
+    name = "test_event_logging",
+    srcs = ["event_logging.rs"],
     deps = [
         "//diagnostics",
         "//resource",
@@ -79,7 +79,7 @@ rustfmt_test(
     name = "rustfmt_test",
     targets = [
         ":test_utils_server",
-        ":test_audit",
+        ":test_event_logging",
         ":test_encryption",
         ":test_migration",
     ],

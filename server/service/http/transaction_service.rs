@@ -52,7 +52,7 @@ use typeql::query::{Pipeline as TypeQLPipeline, SchemaQuery};
 use uuid::Uuid;
 
 use crate::{
-    audit::ForcedAuditReason,
+    event_logging::ForcedActionReason,
     service::{
         QueryType, TransactionType,
         action::{Action, ActionOrigin, ActionStart},
@@ -341,7 +341,7 @@ impl TransactionService {
                 tokio::select! { biased;
                     _ = global_shutdown_receiver.changed() => {
                         event!(Level::TRACE, "Shutdown signal received, closing transaction service.");
-                        self.force_close(ForcedAuditReason::Shutdown).await;
+                        self.force_close(ForcedActionReason::Shutdown).await;
                         return;
                     }
                     recv_message = self.close_receiver.recv() => {
@@ -349,12 +349,12 @@ impl TransactionService {
                             Some(()) => "Transaction close signal received, closing transaction service.",
                             None => "Close channel dropped; no more control possible. Closing transaction service.",
                         });
-                        self.force_close(ForcedAuditReason::ServerStateChange).await;
+                        self.force_close(ForcedActionReason::ServerStateChange).await;
                         return;
                     }
                     _ = tokio::time::sleep_until(self.timeout_at) => {
                         event!(Level::TRACE, "Transaction timeout met, closing transaction service.");
-                        self.force_close(ForcedAuditReason::Timeout).await;
+                        self.force_close(ForcedActionReason::Timeout).await;
                         return;
                     }
                     write_query_result = write_query_worker => {
@@ -375,7 +375,7 @@ impl TransactionService {
                 tokio::select! { biased;
                     _ = global_shutdown_receiver.changed() => {
                         event!(Level::TRACE, "Shutdown signal received, closing transaction service.");
-                        self.force_close(ForcedAuditReason::Shutdown).await;
+                        self.force_close(ForcedActionReason::Shutdown).await;
                         return;
                     }
                     recv_message = self.close_receiver.recv() => {
@@ -383,12 +383,12 @@ impl TransactionService {
                             Some(()) => "Transaction close signal received, closing transaction service.",
                             None => "Close channel dropped; no more control possible. Closing transaction service.",
                         });
-                        self.force_close(ForcedAuditReason::ServerStateChange).await;
+                        self.force_close(ForcedActionReason::ServerStateChange).await;
                         return;
                     }
                     _ = tokio::time::sleep_until(self.timeout_at) => {
                         event!(Level::TRACE, "Transaction timeout met, closing transaction service.");
-                        self.force_close(ForcedAuditReason::Timeout).await;
+                        self.force_close(ForcedActionReason::Timeout).await;
                         return;
                     }
                     Some(read_query_result) = self.running_read_queries.join_next(), if !self.running_read_queries.is_empty() => {
@@ -405,8 +405,8 @@ impl TransactionService {
                 Break(()) => {
                     event!(Level::TRACE, "Stream ended, closing transaction service.");
                     let reason = match Instant::now() >= self.timeout_at {
-                        true => ForcedAuditReason::Timeout,
-                        false => ForcedAuditReason::RequestFailure,
+                        true => ForcedActionReason::Timeout,
+                        false => ForcedActionReason::RequestFailure,
                     };
                     self.force_close(reason).await;
                     return;
@@ -539,7 +539,7 @@ impl TransactionService {
         Break(())
     }
 
-    async fn force_close(&mut self, reason: ForcedAuditReason) {
+    async fn force_close(&mut self, reason: ForcedActionReason) {
         if !self.is_open {
             return;
         }
@@ -552,7 +552,7 @@ impl TransactionService {
         action.succeed();
     }
 
-    fn new_close_action(&self, reason: ForcedAuditReason) -> Option<Action> {
+    fn new_close_action(&self, reason: ForcedActionReason) -> Option<Action> {
         let opener = self.opener.clone()?;
         let action = Action::new(self.server_state.clone(), ActionKind::TransactionClose, opener.origin)
             .with_transaction_id(opener.transaction_id)

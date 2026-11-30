@@ -14,7 +14,9 @@ use std::{
 use diagnostics::metrics::ActionKind;
 use resource::constants::server::{DEFAULT_USER_NAME, DEFAULT_USER_PASSWORD};
 use server::{
-    audit::{AuditAdmission, AuditEndpoint, AuditEvent, AuditOutcome, AuditStage, Auditor, ForcedAuditReason},
+    event_logging::{
+        EventAdmission, EventEndpoint, EventLogger, EventOutcome, EventStage, ForcedActionReason, LoggedEvent,
+    },
     service::QueryType,
 };
 use test_utils_server::TestServer;
@@ -44,7 +46,7 @@ const PIPELINED_QUERY_COUNT: usize = 8;
 #[derive(Debug, Clone, PartialEq)]
 struct RecordedEvent {
     action_kind: ActionKind,
-    endpoint: AuditEndpoint,
+    endpoint: EventEndpoint,
     has_peer_address: bool,
     accessor: Option<String>,
     target_username: Option<String>,
@@ -52,7 +54,7 @@ struct RecordedEvent {
     transaction_id: Option<Uuid>,
     operation_id: Uuid,
     query_type: Option<QueryType>,
-    forced_by: Option<ForcedAuditReason>,
+    forced_by: Option<ForcedActionReason>,
     query: Option<String>,
     has_started: bool,
     error_code: Option<String>,
@@ -61,7 +63,7 @@ struct RecordedEvent {
 }
 
 impl RecordedEvent {
-    fn of(event: &AuditEvent<'_>, query: Option<&str>, has_started: bool) -> Self {
+    fn of(event: &LoggedEvent<'_>, query: Option<&str>, has_started: bool) -> Self {
         Self {
             action_kind: event.action_kind,
             endpoint: event.endpoint,
@@ -81,14 +83,14 @@ impl RecordedEvent {
         }
     }
 
-    fn ended_with(self, outcome: AuditOutcome<'_>) -> Self {
+    fn ended_with(self, outcome: EventOutcome<'_>) -> Self {
         Self {
             error_code: match outcome {
-                AuditOutcome::Failure(error) => error.code.map(str::to_owned),
-                AuditOutcome::Success | AuditOutcome::Abandoned => None,
+                EventOutcome::Failure(error) => error.code.map(str::to_owned),
+                EventOutcome::Success | EventOutcome::Abandoned => None,
             },
-            is_success: matches!(outcome, AuditOutcome::Success),
-            is_abandoned: matches!(outcome, AuditOutcome::Abandoned),
+            is_success: matches!(outcome, EventOutcome::Success),
+            is_abandoned: matches!(outcome, EventOutcome::Abandoned),
             ..self
         }
     }
@@ -102,18 +104,18 @@ struct Recording {
 }
 
 impl Recording {
-    fn keep(&mut self, event: &AuditEvent<'_>) {
+    fn keep(&mut self, event: &LoggedEvent<'_>) {
         if self.ended.iter().any(|ended| ended.operation_id == event.operation_id) {
             self.violations.push(format!("Reported after its end: {event:?}"));
         }
         match event.stage {
-            AuditStage::Started { query } => {
+            EventStage::Started { query } => {
                 let started = RecordedEvent::of(event, query, true);
                 if self.started.insert(event.operation_id, started).is_some() {
                     self.violations.push(format!("Started again: {event:?}"));
                 }
             }
-            AuditStage::Ended { outcome, unreported_query, .. } => match self.started.remove(&event.operation_id) {
+            EventStage::Ended { outcome, unreported_query, .. } => match self.started.remove(&event.operation_id) {
                 Some(started) => {
                     let ended_alike = started == RecordedEvent::of(event, started.query.as_deref(), true);
                     if unreported_query.is_some() || !ended_alike {
@@ -155,12 +157,12 @@ impl HeldStart {
 }
 
 #[derive(Debug, Default)]
-struct RecordingAuditor {
+struct RecordingEventLogger {
     recording: Mutex<Recording>,
     start_gate: Mutex<Option<StartGate>>,
 }
 
-impl Auditor for RecordingAuditor {
+impl EventLogger for RecordingEventLogger {
     fn is_enabled(&self) -> bool {
         true
     }
@@ -169,24 +171,24 @@ impl Auditor for RecordingAuditor {
         None
     }
 
-    fn record(&self, event: AuditEvent<'_>) -> AuditAdmission {
+    fn record(&self, event: LoggedEvent<'_>) -> EventAdmission {
         self.recording.lock().unwrap().keep(&event);
-        let AuditStage::Started { query: Some(query) } = event.stage else {
-            return AuditAdmission::immediate();
+        let EventStage::Started { query: Some(query) } = event.stage else {
+            return EventAdmission::immediate();
         };
         match self.start_gate.lock().unwrap().take_if(|gate| gate.query == query) {
             Some(gate) => {
                 gate.reached.send(()).unwrap();
-                AuditAdmission::after(async move {
+                EventAdmission::after(async move {
                     let _ = gate.released.await;
                 })
             }
-            None => AuditAdmission::immediate(),
+            None => EventAdmission::immediate(),
         }
     }
 }
 
-impl RecordingAuditor {
+impl RecordingEventLogger {
     fn hold_start_of(&self, query: &str) -> HeldStart {
         let (reached_sender, reached) = oneshot::channel();
         let (release, released) = oneshot::channel();
@@ -201,7 +203,7 @@ impl RecordingAuditor {
 
     fn assert_consistent_but_abandoned(&self, abandoned_queries: &[&str]) {
         let recording = self.recording.lock().unwrap();
-        assert!(recording.violations.is_empty(), "Inconsistent audit events: {:#?}", recording.violations);
+        assert!(recording.violations.is_empty(), "Inconsistent events: {:#?}", recording.violations);
         let abandoned: Vec<_> = recording
             .ended
             .iter()
@@ -277,17 +279,17 @@ impl RecordingAuditor {
     }
 }
 
-struct AuditedServer {
+struct RecordedServer {
     server: TestServer,
     http_address: SocketAddr,
-    auditor: Arc<RecordingAuditor>,
+    event_logger: Arc<RecordingEventLogger>,
 }
 
-impl AuditedServer {
+impl RecordedServer {
     async fn start() -> Self {
-        let auditor = Arc::new(RecordingAuditor::default());
-        let server = TestServer::start(auditor.clone(), |config_builder, _| config_builder).await;
-        Self { http_address: server.http_address, server, auditor }
+        let event_logger = Arc::new(RecordingEventLogger::default());
+        let server = TestServer::start(event_logger.clone(), |config_builder, _| config_builder).await;
+        Self { http_address: server.http_address, server, event_logger }
     }
 
     async fn stop(self) {
@@ -477,19 +479,19 @@ impl GrpcTransaction {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn http_actions_are_audited() {
-    let server = AuditedServer::start().await;
-    let auditor = server.auditor.clone();
-    let database = "audit_http";
+async fn http_actions_are_logged() {
+    let server = RecordedServer::start().await;
+    let event_logger = server.event_logger.clone();
+    let database = "events_http";
     let admin = Some(DEFAULT_USER_NAME.to_owned());
 
     let credentials = |password: &str| serde_json::json!({ "username": DEFAULT_USER_NAME, "password": password });
     let response = server.http("POST", "/v1/signin", None, Some(credentials(WRONG_PASSWORD))).await;
     assert_ne!(response.status, 200);
-    let failed_signin = auditor.await_last(ActionKind::SignIn, 1).await;
+    let failed_signin = event_logger.await_last(ActionKind::SignIn, 1).await;
     assert!(!failed_signin.is_success);
     assert!(failed_signin.error_code.is_some());
-    assert_eq!(failed_signin.endpoint, AuditEndpoint::Http);
+    assert_eq!(failed_signin.endpoint, EventEndpoint::Http);
     assert!(failed_signin.has_peer_address);
     assert_eq!(failed_signin.target_username, admin);
     assert_eq!(failed_signin.accessor, None);
@@ -498,20 +500,20 @@ async fn http_actions_are_audited() {
     assert_eq!(response.status, 200);
     let token = response.field("token");
     let token = Some(token.as_str());
-    let signin = auditor.await_last(ActionKind::SignIn, 2).await;
+    let signin = event_logger.await_last(ActionKind::SignIn, 2).await;
     assert!(signin.is_success);
     assert_eq!(signin.target_username, admin);
 
     let response = server.http("GET", "/v1/databases", Some("not-a-token"), None).await;
     assert_eq!(response.status, 401);
-    let authentications = auditor.await_events(ActionKind::Authenticate, 1).await;
+    let authentications = event_logger.await_events(ActionKind::Authenticate, 1).await;
     assert!(!authentications[0].is_success);
     assert!(authentications[0].has_peer_address);
-    assert!(auditor.events(ActionKind::DatabasesAll).is_empty());
+    assert!(event_logger.events(ActionKind::DatabasesAll).is_empty());
 
     let response = server.http("POST", &format!("/v1/databases/{database}"), token, None).await;
     assert_eq!(response.status, 200);
-    let created = auditor.await_last(ActionKind::DatabasesCreate, 1).await;
+    let created = event_logger.await_last(ActionKind::DatabasesCreate, 1).await;
     assert!(created.is_success);
     assert_eq!(created.accessor, admin);
     assert_eq!(created.database_name.as_deref(), Some(database));
@@ -519,7 +521,7 @@ async fn http_actions_are_audited() {
 
     let response = server.http("POST", "/v1/users/bob", token, Some(serde_json::json!({ "password": "secret" }))).await;
     assert_eq!(response.status, 200);
-    let user_created = auditor.await_last(ActionKind::UsersCreate, 1).await;
+    let user_created = event_logger.await_last(ActionKind::UsersCreate, 1).await;
     assert!(user_created.is_success);
     assert_eq!(user_created.accessor, admin);
     assert_eq!(user_created.target_username.as_deref(), Some("bob"));
@@ -527,7 +529,7 @@ async fn http_actions_are_audited() {
     let define = "define entity person; entity keyed, owns tag @key; attribute tag, value string;";
     let response = server.http("POST", "/v1/query", token, Some(oneshot_query(database, "schema", define))).await;
     assert_eq!(response.status, 200, "{}", response.body);
-    let defined = auditor.await_last(ActionKind::OneshotQuery, 1).await;
+    let defined = event_logger.await_last(ActionKind::OneshotQuery, 1).await;
     assert!(defined.is_success);
     assert_eq!(defined.query.as_deref(), Some(define));
     assert_eq!(defined.query_type, Some(QueryType::Schema));
@@ -537,7 +539,7 @@ async fn http_actions_are_audited() {
     let invalid = "match $x isa unknown-type;";
     let response = server.http("POST", "/v1/query", token, Some(oneshot_query(database, "read", invalid))).await;
     assert_ne!(response.status, 200);
-    let failed_query = auditor.await_last(ActionKind::OneshotQuery, 2).await;
+    let failed_query = event_logger.await_last(ActionKind::OneshotQuery, 2).await;
     assert!(!failed_query.is_success);
     assert!(failed_query.error_code.is_some());
     assert_eq!(failed_query.query.as_deref(), Some(invalid));
@@ -547,20 +549,20 @@ async fn http_actions_are_audited() {
     let unknown_database = oneshot_query("no-such-database", "read", invalid);
     let response = server.http("POST", "/v1/query", token, Some(unknown_database)).await;
     assert_ne!(response.status, 200);
-    let failed_query = auditor.await_last(ActionKind::OneshotQuery, 3).await;
+    let failed_query = event_logger.await_last(ActionKind::OneshotQuery, 3).await;
     assert!(!failed_query.is_success);
     assert_eq!(failed_query.query.as_deref(), Some(invalid));
     assert_eq!(failed_query.query_type, None);
     assert!(!failed_query.has_started);
     assert_eq!(failed_query.database_name.as_deref(), Some("no-such-database"));
-    assert!(auditor.events(ActionKind::TransactionOpen).is_empty());
-    assert!(auditor.events(ActionKind::TransactionCommit).is_empty());
+    assert!(event_logger.events(ActionKind::TransactionOpen).is_empty());
+    assert!(event_logger.events(ActionKind::TransactionCommit).is_empty());
 
     let open = |type_: &str| serde_json::json!({ "databaseName": database, "transactionType": type_ });
     let response = server.http("POST", "/v1/transactions/open", token, Some(open("write"))).await;
     assert_eq!(response.status, 200, "{}", response.body);
     let transaction_id = response.field("transactionId");
-    let opened = auditor.await_last(ActionKind::TransactionOpen, 1).await;
+    let opened = event_logger.await_last(ActionKind::TransactionOpen, 1).await;
     assert!(opened.is_success);
     assert_eq!(opened.transaction_id.map(|id| id.to_string()), Some(transaction_id.clone()));
     assert_eq!(opened.database_name.as_deref(), Some(database));
@@ -569,7 +571,7 @@ async fn http_actions_are_audited() {
     let query_path = format!("/v1/transactions/{transaction_id}/query");
     let response = server.http("POST", &query_path, token, Some(serde_json::json!({ "query": insert }))).await;
     assert_eq!(response.status, 200, "{}", response.body);
-    let inserted = auditor.await_last(ActionKind::TransactionQuery, 1).await;
+    let inserted = event_logger.await_last(ActionKind::TransactionQuery, 1).await;
     assert!(inserted.is_success);
     assert_eq!(inserted.query.as_deref(), Some(insert));
     assert_eq!(inserted.query_type, Some(QueryType::Write));
@@ -579,23 +581,23 @@ async fn http_actions_are_audited() {
     let commit_path = format!("/v1/transactions/{transaction_id}/commit");
     let response = server.http("POST", &commit_path, token, None).await;
     assert_eq!(response.status, 200, "{}", response.body);
-    let committed = auditor.await_last(ActionKind::TransactionCommit, 1).await;
+    let committed = event_logger.await_last(ActionKind::TransactionCommit, 1).await;
     assert!(committed.is_success);
     assert_eq!(committed.transaction_id, opened.transaction_id);
 
     let response = server.http("POST", &commit_path, token, None).await;
     assert_ne!(response.status, 200);
-    let failed_commit = auditor.await_last(ActionKind::TransactionCommit, 2).await;
+    let failed_commit = event_logger.await_last(ActionKind::TransactionCommit, 2).await;
     assert!(!failed_commit.is_success);
     assert_eq!(failed_commit.transaction_id, opened.transaction_id);
 
     let response = server.http("POST", "/v1/transactions/open", token, Some(open("read"))).await;
     let transaction_id = response.field("transactionId");
-    let opened = auditor.await_last(ActionKind::TransactionOpen, 2).await;
+    let opened = event_logger.await_last(ActionKind::TransactionOpen, 2).await;
     let query_path = format!("/v1/transactions/{transaction_id}/query");
     let response = server.http("POST", &query_path, token, Some(serde_json::json!({ "query": invalid }))).await;
     assert_ne!(response.status, 200);
-    let failed_query = auditor.await_last(ActionKind::TransactionQuery, 2).await;
+    let failed_query = event_logger.await_last(ActionKind::TransactionQuery, 2).await;
     assert!(!failed_query.is_success);
     assert!(failed_query.error_code.is_some());
     assert_eq!(failed_query.query.as_deref(), Some(invalid));
@@ -603,7 +605,7 @@ async fn http_actions_are_audited() {
 
     let response = server.http("POST", &format!("/v1/transactions/{transaction_id}/close"), token, None).await;
     assert_eq!(response.status, 200);
-    let closed = auditor.await_last(ActionKind::TransactionClose, 1).await;
+    let closed = event_logger.await_last(ActionKind::TransactionClose, 1).await;
     assert!(closed.is_success);
     assert_eq!(closed.transaction_id, opened.transaction_id);
     assert_eq!(closed.accessor, admin);
@@ -612,20 +614,20 @@ async fn http_actions_are_audited() {
 
     let response = server.http("POST", "/v1/transactions/open", token, Some(open("write"))).await;
     let transaction_id = response.field("transactionId");
-    let opened = auditor.await_last(ActionKind::TransactionOpen, 3).await;
+    let opened = event_logger.await_last(ActionKind::TransactionOpen, 3).await;
     let query_path = format!("/v1/transactions/{transaction_id}/query");
     let keyless = serde_json::json!({ "query": "insert $k isa keyed;" });
     let response = server.http("POST", &query_path, token, Some(keyless)).await;
     assert_eq!(response.status, 200, "{}", response.body);
     let response = server.http("POST", &format!("/v1/transactions/{transaction_id}/commit"), token, None).await;
     assert_ne!(response.status, 200);
-    let failed_commit = auditor.await_last(ActionKind::TransactionCommit, 3).await;
+    let failed_commit = event_logger.await_last(ActionKind::TransactionCommit, 3).await;
     assert!(!failed_commit.is_success);
     assert!(failed_commit.has_started);
-    let closed = auditor.await_close(opened.transaction_id).await;
+    let closed = event_logger.await_close(opened.transaction_id).await;
     assert!(closed.is_success);
     assert!(closed.has_started);
-    assert_eq!(closed.forced_by, Some(ForcedAuditReason::RequestFailure));
+    assert_eq!(closed.forced_by, Some(ForcedActionReason::RequestFailure));
 
     let short_lived = serde_json::json!({
         "databaseName": database,
@@ -634,15 +636,15 @@ async fn http_actions_are_audited() {
     });
     let timed_out_id =
         server.http("POST", "/v1/transactions/open", token, Some(short_lived)).await.field("transactionId");
-    let opened = auditor.await_last(ActionKind::TransactionOpen, 4).await;
-    let closed = auditor.await_close(opened.transaction_id).await;
-    assert_eq!(closed.forced_by, Some(ForcedAuditReason::Timeout));
+    let opened = event_logger.await_last(ActionKind::TransactionOpen, 4).await;
+    let closed = event_logger.await_close(opened.transaction_id).await;
+    assert_eq!(closed.forced_by, Some(ForcedActionReason::Timeout));
     let response = server.http("POST", &format!("/v1/transactions/{timed_out_id}/close"), token, None).await;
     assert_eq!(response.status, 200);
-    assert_eq!(auditor.closes(opened.transaction_id).len(), 1);
+    assert_eq!(event_logger.closes(opened.transaction_id).len(), 1);
     let response = server.http("POST", &format!("/v1/transactions/{timed_out_id}/commit"), token, None).await;
     assert_ne!(response.status, 200);
-    let late_commit = auditor.await_last(ActionKind::TransactionCommit, 4).await;
+    let late_commit = event_logger.await_last(ActionKind::TransactionCommit, 4).await;
     assert!(!late_commit.is_success);
     assert_eq!(late_commit.transaction_id, opened.transaction_id);
     assert_eq!(late_commit.database_name, None);
@@ -650,41 +652,41 @@ async fn http_actions_are_audited() {
     let unknown_id = Uuid::new_v4();
     let response = server.http("POST", &format!("/v1/transactions/{unknown_id}/rollback"), token, None).await;
     assert_ne!(response.status, 200);
-    let failed_rollback = auditor.await_last(ActionKind::TransactionRollback, 1).await;
+    let failed_rollback = event_logger.await_last(ActionKind::TransactionRollback, 1).await;
     assert!(!failed_rollback.is_success);
     assert!(!failed_rollback.has_started);
     assert_eq!(failed_rollback.transaction_id, Some(unknown_id));
 
-    assert_eq!(auditor.events(ActionKind::TransactionClose).len(), 3);
-    assert!(auditor.events(ActionKind::Authenticate).iter().skip(1).all(|event| event.is_success));
-    auditor.assert_consistent();
+    assert_eq!(event_logger.events(ActionKind::TransactionClose).len(), 3);
+    assert!(event_logger.events(ActionKind::Authenticate).iter().skip(1).all(|event| event.is_success));
+    event_logger.assert_consistent();
     server.stop().await;
-    auditor.assert_all_ended();
+    event_logger.assert_all_ended();
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn grpc_actions_are_audited() {
-    let server = AuditedServer::start().await;
-    let auditor = server.auditor.clone();
-    let database = "audit_grpc";
+async fn grpc_actions_are_logged() {
+    let server = RecordedServer::start().await;
+    let event_logger = server.event_logger.clone();
+    let database = "events_grpc";
     let admin = Some(DEFAULT_USER_NAME.to_owned());
     let mut client = server.grpc_client().await;
 
     client.connection_open(connection_open_req(WRONG_PASSWORD)).await.expect_err("Expected a failed sign-in");
-    let failed_open = auditor.await_last(ActionKind::ConnectionOpen, 1).await;
+    let failed_open = event_logger.await_last(ActionKind::ConnectionOpen, 1).await;
     assert!(!failed_open.is_success);
     assert!(failed_open.error_code.is_some());
-    assert_eq!(failed_open.endpoint, AuditEndpoint::Grpc);
+    assert_eq!(failed_open.endpoint, EventEndpoint::Grpc);
     assert!(failed_open.has_peer_address);
     assert_eq!(failed_open.target_username, admin);
 
     let response = client.connection_open(connection_open_req(DEFAULT_USER_PASSWORD)).await.unwrap().into_inner();
     let token = response.authentication.expect("Expected a token").token;
     let token = token.as_str();
-    assert!(auditor.await_last(ActionKind::ConnectionOpen, 2).await.is_success);
+    assert!(event_logger.await_last(ActionKind::ConnectionOpen, 2).await.is_success);
 
     client.authentication_token_create(password_credentials(WRONG_PASSWORD)).await.expect_err("Expected a failure");
-    let failed_signin = auditor.await_last(ActionKind::SignIn, 1).await;
+    let failed_signin = event_logger.await_last(ActionKind::SignIn, 1).await;
     assert!(!failed_signin.is_success);
     assert_eq!(failed_signin.target_username, admin);
 
@@ -692,14 +694,14 @@ async fn grpc_actions_are_audited() {
         .databases_all(authenticated(typedb_protocol::database_manager::all::Req {}, "not-a-token"))
         .await
         .expect_err("Expected a failed authentication");
-    let authentications = auditor.await_events(ActionKind::Authenticate, 1).await;
+    let authentications = event_logger.await_events(ActionKind::Authenticate, 1).await;
     assert!(!authentications[0].is_success);
     assert!(authentications[0].has_peer_address);
-    assert!(auditor.events(ActionKind::DatabasesAll).is_empty());
+    assert!(event_logger.events(ActionKind::DatabasesAll).is_empty());
 
     let create = typedb_protocol::database_manager::create::Req { name: database.to_owned() };
     client.databases_create(authenticated(create, token)).await.unwrap();
-    let created = auditor.await_last(ActionKind::DatabasesCreate, 1).await;
+    let created = event_logger.await_last(ActionKind::DatabasesCreate, 1).await;
     assert!(created.is_success);
     assert_eq!(created.accessor, admin);
     assert_eq!(created.database_name.as_deref(), Some(database));
@@ -707,14 +709,14 @@ async fn grpc_actions_are_audited() {
 
     let delete = typedb_protocol::database::delete::Req { name: "no-such-database".to_owned() };
     client.database_delete(authenticated(delete, token)).await.expect_err("Expected an unknown database failure");
-    let failed_delete = auditor.await_last(ActionKind::DatabaseDelete, 1).await;
+    let failed_delete = event_logger.await_last(ActionKind::DatabaseDelete, 1).await;
     assert!(!failed_delete.is_success);
     assert!(failed_delete.error_code.is_some());
     assert_eq!(failed_delete.database_name.as_deref(), Some("no-such-database"));
 
     let schema = typedb_protocol::transaction::Type::Schema as i32;
     let transaction = GrpcTransaction::open(&mut client, token, database, schema).await;
-    let opened = auditor.await_last(ActionKind::TransactionOpen, 1).await;
+    let opened = event_logger.await_last(ActionKind::TransactionOpen, 1).await;
     assert!(opened.is_success);
     assert_eq!(opened.accessor, admin);
     assert_eq!(opened.database_name.as_deref(), Some(database));
@@ -723,7 +725,7 @@ async fn grpc_actions_are_audited() {
 
     let define = "define entity person, owns code; attribute code, value string @regex(\"^[a-z]+$\");";
     transaction.query(define).await;
-    let defined = auditor.await_last(ActionKind::TransactionQuery, 1).await;
+    let defined = event_logger.await_last(ActionKind::TransactionQuery, 1).await;
     assert!(defined.is_success);
     assert_eq!(defined.query.as_deref(), Some(define));
     assert_eq!(defined.query_type, Some(QueryType::Schema));
@@ -732,19 +734,19 @@ async fn grpc_actions_are_audited() {
     assert_eq!(defined.accessor, admin);
 
     transaction.commit().await;
-    let committed = auditor.await_last(ActionKind::TransactionCommit, 1).await;
+    let committed = event_logger.await_last(ActionKind::TransactionCommit, 1).await;
     assert!(committed.is_success);
     assert_eq!(committed.transaction_id, opened.transaction_id);
     drop(transaction);
 
     let write = typedb_protocol::transaction::Type::Write as i32;
     let transaction = GrpcTransaction::open(&mut client, token, database, write).await;
-    let opened = auditor.await_last(ActionKind::TransactionOpen, 2).await;
+    let opened = event_logger.await_last(ActionKind::TransactionOpen, 2).await;
     assert_ne!(opened.transaction_id, committed.transaction_id);
 
     let insert = "insert $p isa person;";
     transaction.query(insert).await;
-    let inserted = auditor.await_last(ActionKind::TransactionQuery, 2).await;
+    let inserted = event_logger.await_last(ActionKind::TransactionQuery, 2).await;
     assert!(inserted.is_success);
     assert!(inserted.has_started);
     assert_eq!(inserted.query.as_deref(), Some(insert));
@@ -753,14 +755,14 @@ async fn grpc_actions_are_audited() {
 
     let select = "match $p isa person;";
     transaction.query(select).await;
-    let selected = auditor.await_last(ActionKind::TransactionQuery, 3).await;
+    let selected = event_logger.await_last(ActionKind::TransactionQuery, 3).await;
     assert!(selected.is_success);
     assert_eq!(selected.query.as_deref(), Some(select));
     assert_eq!(selected.query_type, Some(QueryType::Read));
 
     let invalid = "match $x isa unknown-type;";
     transaction.query(invalid).await;
-    let failed_query = auditor.await_last(ActionKind::TransactionQuery, 4).await;
+    let failed_query = event_logger.await_last(ActionKind::TransactionQuery, 4).await;
     assert!(!failed_query.is_success);
     assert!(failed_query.error_code.is_some());
     assert_eq!(failed_query.query.as_deref(), Some(invalid));
@@ -768,31 +770,31 @@ async fn grpc_actions_are_audited() {
 
     let unparsable = "this is not a query";
     transaction.query(unparsable).await;
-    let failed_query = auditor.await_last(ActionKind::TransactionQuery, 5).await;
+    let failed_query = event_logger.await_last(ActionKind::TransactionQuery, 5).await;
     assert!(!failed_query.is_success);
     assert_eq!(failed_query.query.as_deref(), Some(unparsable));
     assert_eq!(failed_query.query_type, None);
     assert!(!failed_query.has_started);
 
-    assert!(auditor.events(ActionKind::TransactionClose).is_empty());
+    assert!(event_logger.events(ActionKind::TransactionClose).is_empty());
     drop(transaction);
-    let closed = auditor.await_last(ActionKind::TransactionClose, 1).await;
+    let closed = event_logger.await_last(ActionKind::TransactionClose, 1).await;
     assert!(closed.is_success);
     assert_eq!(closed.transaction_id, opened.transaction_id);
     assert_eq!(closed.accessor, admin);
     assert_eq!(closed.database_name.as_deref(), Some(database));
-    assert_eq!(closed.forced_by, Some(ForcedAuditReason::ConnectionEnd));
+    assert_eq!(closed.forced_by, Some(ForcedActionReason::ConnectionEnd));
 
     let transaction = GrpcTransaction::open(&mut client, token, database, write).await;
-    let pipelined = auditor.await_last(ActionKind::TransactionOpen, 3).await;
+    let pipelined = event_logger.await_last(ActionKind::TransactionOpen, 3).await;
     for _ in 0..PIPELINED_QUERY_COUNT {
         transaction.query(insert).await;
     }
     transaction.commit().await;
-    let committed = auditor.await_last(ActionKind::TransactionCommit, 2).await;
+    let committed = event_logger.await_last(ActionKind::TransactionCommit, 2).await;
     assert!(committed.is_success);
     assert_eq!(committed.database_name.as_deref(), Some(database));
-    let queries = auditor.await_events(ActionKind::TransactionQuery, 5 + PIPELINED_QUERY_COUNT).await;
+    let queries = event_logger.await_events(ActionKind::TransactionQuery, 5 + PIPELINED_QUERY_COUNT).await;
     for query in &queries[5..] {
         assert!(query.is_success, "{query:?}");
         assert_eq!(query.database_name.as_deref(), Some(database), "{query:?}");
@@ -801,13 +803,13 @@ async fn grpc_actions_are_audited() {
     drop(transaction);
 
     let transaction = GrpcTransaction::open(&mut client, token, "no-such-database", write).await;
-    let failed_open = auditor.await_last(ActionKind::TransactionOpen, 4).await;
+    let failed_open = event_logger.await_last(ActionKind::TransactionOpen, 4).await;
     assert!(!failed_open.is_success);
     assert_eq!(failed_open.database_name.as_deref(), Some("no-such-database"));
     drop(transaction);
 
     let transaction = GrpcTransaction::open(&mut client, token, database, write).await;
-    auditor.await_last(ActionKind::TransactionOpen, 5).await;
+    event_logger.await_last(ActionKind::TransactionOpen, 5).await;
     let invalid_insert = "insert $p isa person, has code \"NOT-LOWERCASE\";";
     transaction
         .send(vec![
@@ -818,22 +820,22 @@ async fn grpc_actions_are_audited() {
             GrpcTransaction::commit_req(),
         ])
         .await;
-    let failed_commit = auditor.await_last(ActionKind::TransactionCommit, 3).await;
+    let failed_commit = event_logger.await_last(ActionKind::TransactionCommit, 3).await;
     assert!(!failed_commit.is_success, "{failed_commit:?}");
-    let queries = auditor.await_events(ActionKind::TransactionQuery, 9 + PIPELINED_QUERY_COUNT).await;
+    let queries = event_logger.await_events(ActionKind::TransactionQuery, 9 + PIPELINED_QUERY_COUNT).await;
     let queued = &queries[queries.len() - 4..];
     assert!(queued[0].is_success, "{queued:#?}");
     assert_eq!(queued[1].query.as_deref(), Some(invalid_insert));
     assert!(queued[1..].iter().all(|query| !query.is_success && !query.is_abandoned), "{queued:#?}");
-    let closed = auditor.await_close(failed_commit.transaction_id).await;
-    assert_eq!(closed.forced_by, Some(ForcedAuditReason::RequestFailure));
+    let closed = event_logger.await_close(failed_commit.transaction_id).await;
+    assert_eq!(closed.forced_by, Some(ForcedActionReason::RequestFailure));
     drop(transaction);
 
     let read = typedb_protocol::transaction::Type::Read as i32;
     let transaction = GrpcTransaction::open(&mut client, token, database, read).await;
-    let opened = auditor.await_last(ActionKind::TransactionOpen, 6).await;
+    let opened = event_logger.await_last(ActionKind::TransactionOpen, 6).await;
     transaction.close().await;
-    let closed = auditor.await_close(opened.transaction_id).await;
+    let closed = event_logger.await_close(opened.transaction_id).await;
     assert!(closed.is_success);
     assert!(closed.has_started);
     assert_eq!(closed.accessor, admin);
@@ -841,26 +843,26 @@ async fn grpc_actions_are_audited() {
     drop(transaction);
 
     let transaction = GrpcTransaction::open(&mut client, token, database, read).await;
-    let left_open = auditor.await_last(ActionKind::TransactionOpen, 7).await;
+    let left_open = event_logger.await_last(ActionKind::TransactionOpen, 7).await;
 
-    assert!(auditor.events(ActionKind::Authenticate).iter().skip(1).all(|event| event.is_success));
-    assert!(auditor.started(ActionKind::TransactionClose).is_empty());
-    auditor.assert_consistent();
+    assert!(event_logger.events(ActionKind::Authenticate).iter().skip(1).all(|event| event.is_success));
+    assert!(event_logger.started(ActionKind::TransactionClose).is_empty());
+    event_logger.assert_consistent();
     server.stop().await;
-    let closed = auditor.await_close(left_open.transaction_id).await;
+    let closed = event_logger.await_close(left_open.transaction_id).await;
     assert!(closed.is_success);
-    assert_eq!(closed.forced_by, Some(ForcedAuditReason::Shutdown));
-    assert!(auditor.closes(pipelined.transaction_id).is_empty());
-    auditor.assert_consistent();
-    auditor.assert_all_ended();
+    assert_eq!(closed.forced_by, Some(ForcedActionReason::Shutdown));
+    assert!(event_logger.closes(pipelined.transaction_id).is_empty());
+    event_logger.assert_consistent();
+    event_logger.assert_all_ended();
     drop(transaction);
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn grpc_requests_refused_by_a_transaction_stream_are_audited() {
-    let server = AuditedServer::start().await;
-    let auditor = server.auditor.clone();
-    let database = "audit_refused";
+async fn grpc_requests_refused_by_a_transaction_stream_are_logged() {
+    let server = RecordedServer::start().await;
+    let event_logger = server.event_logger.clone();
+    let database = "events_refused";
     let token = server.sign_in().await;
     server.create_database_of_people(Some(token.as_str()), database).await;
     let mut client = server.grpc_client().await;
@@ -869,7 +871,7 @@ async fn grpc_requests_refused_by_a_transaction_stream_are_audited() {
 
     let select = "match $p isa person;";
     let unopened = GrpcTransaction::start(&mut client, token, GrpcTransaction::query_req(select)).await;
-    let refused_query = auditor.await_last(ActionKind::TransactionQuery, 1).await;
+    let refused_query = event_logger.await_last(ActionKind::TransactionQuery, 1).await;
     assert!(!refused_query.is_success);
     assert!(!refused_query.has_started);
     assert_eq!(refused_query.query.as_deref(), Some(select));
@@ -877,32 +879,32 @@ async fn grpc_requests_refused_by_a_transaction_stream_are_audited() {
     drop(unopened);
 
     let transaction = GrpcTransaction::open(&mut client, token, database, write).await;
-    let opened = auditor.await_last(ActionKind::TransactionOpen, 1).await;
+    let opened = event_logger.await_last(ActionKind::TransactionOpen, 1).await;
     transaction.send(vec![GrpcTransaction::open_req("another-database", write)]).await;
-    let refused_open = auditor.await_last(ActionKind::TransactionOpen, 2).await;
+    let refused_open = event_logger.await_last(ActionKind::TransactionOpen, 2).await;
     assert!(!refused_open.is_success);
     assert!(!refused_open.has_started);
     assert_eq!(refused_open.database_name.as_deref(), Some("another-database"));
-    let closed = auditor.await_close(opened.transaction_id).await;
-    assert_eq!(closed.forced_by, Some(ForcedAuditReason::RequestFailure));
+    let closed = event_logger.await_close(opened.transaction_id).await;
+    assert_eq!(closed.forced_by, Some(ForcedActionReason::RequestFailure));
 
-    assert_eq!(auditor.events(ActionKind::TransactionClose).len(), 1);
-    auditor.assert_consistent();
+    assert_eq!(event_logger.events(ActionKind::TransactionClose).len(), 1);
+    event_logger.assert_consistent();
     server.stop().await;
-    auditor.assert_all_ended();
+    event_logger.assert_all_ended();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn writes_take_effect_only_once_their_start_is_recorded() {
-    let server = AuditedServer::start().await;
-    let auditor = server.auditor.clone();
-    let database = "audit_start";
+    let server = RecordedServer::start().await;
+    let event_logger = server.event_logger.clone();
+    let database = "events_start";
     let token = server.sign_in().await;
     let token = Some(token.as_str());
     server.create_database_of_people(token, database).await;
 
     let insert = "insert $p isa person;";
-    let mut held_start = auditor.hold_start_of(insert);
+    let mut held_start = event_logger.hold_start_of(insert);
     let inserting = server.send_http("POST", "/v1/query", token, Some(oneshot_query(database, "write", insert))).await;
     held_start.reached().await;
     assert_eq!(server.count_people(token, database).await, 0);
@@ -913,20 +915,20 @@ async fn writes_take_effect_only_once_their_start_is_recorded() {
     assert_eq!(response.status, 200, "{}", response.body);
     assert_eq!(server.count_people(token, database).await, 1);
 
-    let queries = auditor.await_events(ActionKind::OneshotQuery, 4).await;
+    let queries = event_logger.await_events(ActionKind::OneshotQuery, 4).await;
     let inserted = queries.iter().find(|query| query.query.as_deref() == Some(insert)).expect("Expected the insert");
     assert!(inserted.is_success);
     assert_eq!(inserted.query_type, Some(QueryType::Write));
-    auditor.assert_consistent();
+    event_logger.assert_consistent();
     server.stop().await;
-    auditor.assert_all_ended();
+    event_logger.assert_all_ended();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn queries_of_requests_that_have_ended_do_not_run() {
-    let server = AuditedServer::start().await;
-    let auditor = server.auditor.clone();
-    let database = "audit_ended";
+    let server = RecordedServer::start().await;
+    let event_logger = server.event_logger.clone();
+    let database = "events_ended";
     let token = server.sign_in().await;
     let token = Some(token.as_str());
     server.create_database_of_people(token, database).await;
@@ -935,15 +937,15 @@ async fn queries_of_requests_that_have_ended_do_not_run() {
 
     let held = "insert $p isa person;";
     let abandoned = "insert $q isa person;";
-    let mut held_start = auditor.hold_start_of(held);
+    let mut held_start = event_logger.hold_start_of(held);
     let running_held = server.send_http("POST", &query_path, token, Some(serde_json::json!({ "query": held }))).await;
     held_start.reached().await;
-    let authenticated_count = auditor.events(ActionKind::Authenticate).len();
+    let authenticated_count = event_logger.events(ActionKind::Authenticate).len();
     let request = server.send_http("POST", &query_path, token, Some(serde_json::json!({ "query": abandoned }))).await;
-    auditor.await_events(ActionKind::Authenticate, authenticated_count + 1).await;
+    event_logger.await_events(ActionKind::Authenticate, authenticated_count + 1).await;
     tokio::time::sleep(QUEUEING_TIME).await;
     drop(request);
-    let abandoned_query = auditor.await_query(abandoned).await;
+    let abandoned_query = event_logger.await_query(abandoned).await;
     held_start.release();
     let response = HttpResponse::read(running_held).await;
     assert_eq!(response.status, 200, "{}", response.body);
@@ -952,16 +954,16 @@ async fn queries_of_requests_that_have_ended_do_not_run() {
 
     server.commit(token, &transaction_id).await;
     assert_eq!(server.count_people(token, database).await, 1);
-    auditor.assert_consistent_but_abandoned(&[abandoned]);
+    event_logger.assert_consistent_but_abandoned(&[abandoned]);
     server.stop().await;
-    auditor.assert_all_ended();
+    event_logger.assert_all_ended();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn queries_whose_request_ends_while_their_start_is_recorded_do_not_run() {
-    let server = AuditedServer::start().await;
-    let auditor = server.auditor.clone();
-    let database = "audit_ended_while_starting";
+    let server = RecordedServer::start().await;
+    let event_logger = server.event_logger.clone();
+    let database = "events_ended_while_starting";
     let token = server.sign_in().await;
     let token = Some(token.as_str());
     server.create_database_of_people(token, database).await;
@@ -969,18 +971,18 @@ async fn queries_whose_request_ends_while_their_start_is_recorded_do_not_run() {
     let query_path = format!("/v1/transactions/{transaction_id}/query");
 
     let abandoned = "insert $p isa person;";
-    let mut held_start = auditor.hold_start_of(abandoned);
+    let mut held_start = event_logger.hold_start_of(abandoned);
     let request = server.send_http("POST", &query_path, token, Some(serde_json::json!({ "query": abandoned }))).await;
     held_start.reached().await;
     drop(request);
-    let abandoned_query = auditor.await_query(abandoned).await;
+    let abandoned_query = event_logger.await_query(abandoned).await;
     held_start.release();
     assert!(abandoned_query.is_abandoned, "{abandoned_query:?}");
     assert!(abandoned_query.has_started, "{abandoned_query:?}");
 
     server.commit(token, &transaction_id).await;
     assert_eq!(server.count_people(token, database).await, 0);
-    auditor.assert_consistent_but_abandoned(&[abandoned]);
+    event_logger.assert_consistent_but_abandoned(&[abandoned]);
     server.stop().await;
-    auditor.assert_all_ended();
+    event_logger.assert_all_ended();
 }

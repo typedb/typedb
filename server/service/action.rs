@@ -28,15 +28,17 @@ use tonic_types::StatusExt;
 use uuid::Uuid;
 
 use crate::{
-    audit::{AuditAdmission, AuditEndpoint, AuditEvent, AuditFailure, AuditOutcome, AuditStage, ForcedAuditReason},
     authentication::Accessor,
+    event_logging::{
+        EventAdmission, EventEndpoint, EventFailure, EventOutcome, EventStage, ForcedActionReason, LoggedEvent,
+    },
     service::{QueryType, http::error::HttpServiceError},
     state::ServerState,
 };
 
 #[derive(Debug, Clone)]
 pub(crate) struct ActionOrigin {
-    endpoint: AuditEndpoint,
+    endpoint: EventEndpoint,
     peer_address: Option<SocketAddr>,
     accessor: Option<Arc<str>>,
 }
@@ -49,16 +51,16 @@ impl ActionOrigin {
                 .get::<TlsConnectInfo<TcpConnectInfo>>()
                 .and_then(|connect_info| connect_info.get_ref().remote_addr()),
         };
-        Self { endpoint: AuditEndpoint::Grpc, peer_address, accessor: Self::accessor(extensions) }
+        Self { endpoint: EventEndpoint::Grpc, peer_address, accessor: Self::accessor(extensions) }
     }
 
     pub(crate) fn http(extensions: &Extensions) -> Self {
         let peer_address = extensions.get::<ConnectInfo<SocketAddr>>().map(|ConnectInfo(address)| *address);
-        Self { endpoint: AuditEndpoint::Http, peer_address, accessor: Self::accessor(extensions) }
+        Self { endpoint: EventEndpoint::Http, peer_address, accessor: Self::accessor(extensions) }
     }
 
     pub(crate) fn admin() -> Self {
-        Self { endpoint: AuditEndpoint::Admin, peer_address: None, accessor: None }
+        Self { endpoint: EventEndpoint::Admin, peer_address: None, accessor: None }
     }
 
     fn accessor(extensions: &Extensions) -> Option<Arc<str>> {
@@ -67,9 +69,9 @@ impl ActionOrigin {
 
     fn client_endpoint(&self) -> Option<ClientEndpoint> {
         match self.endpoint {
-            AuditEndpoint::Grpc => Some(ClientEndpoint::Grpc),
-            AuditEndpoint::Http => Some(ClientEndpoint::Http),
-            AuditEndpoint::Admin => None,
+            EventEndpoint::Grpc => Some(ClientEndpoint::Grpc),
+            EventEndpoint::Http => Some(ClientEndpoint::Http),
+            EventEndpoint::Admin => None,
         }
     }
 }
@@ -142,7 +144,7 @@ struct ActionDetails {
     database_name: Option<Arc<str>>,
     transaction_id: Option<Uuid>,
     query: Option<Arc<str>>,
-    forced_by: Option<ForcedAuditReason>,
+    forced_by: Option<ForcedActionReason>,
     start: Arc<OnceLock<ActionStartState>>,
 }
 
@@ -154,12 +156,12 @@ enum ActionStartState {
 
 impl ActionDetails {
     async fn report_start_unless_ended(&self, server_state: &ServerState, query_type: Option<QueryType>) -> bool {
-        let mut admission = AuditAdmission::immediate();
+        let mut admission = EventAdmission::immediate();
         let state = *self.start.get_or_init(|| {
-            let auditor = server_state.auditor();
-            if auditor.is_enabled() {
-                let stage = AuditStage::Started { query: self.query.as_deref() };
-                admission = auditor.record(self.audit_event(query_type, stage));
+            let event_logger = server_state.event_logger();
+            if event_logger.is_enabled() {
+                let stage = EventStage::Started { query: self.query.as_deref() };
+                admission = event_logger.record(self.logged_event(query_type, stage));
             }
             ActionStartState::Started { query_type }
         });
@@ -171,8 +173,8 @@ impl ActionDetails {
         *self.start.get_or_init(|| ActionStartState::EndedBeforeStarting)
     }
 
-    fn audit_event<'a>(&'a self, query_type: Option<QueryType>, stage: AuditStage<'a>) -> AuditEvent<'a> {
-        AuditEvent {
+    fn logged_event<'a>(&'a self, query_type: Option<QueryType>, stage: EventStage<'a>) -> LoggedEvent<'a> {
+        LoggedEvent {
             action_kind: self.kind,
             endpoint: self.origin.endpoint,
             peer_address: self.origin.peer_address,
@@ -219,13 +221,13 @@ impl Action {
         self
     }
 
-    pub(crate) fn forced_by(mut self, reason: ForcedAuditReason) -> Self {
+    pub(crate) fn forced_by(mut self, reason: ForcedActionReason) -> Self {
         self.details.forced_by = Some(reason);
         self
     }
 
     pub(crate) fn with_query(mut self, query: &str) -> Self {
-        if self.server_state.auditor().is_enabled() {
+        if self.server_state.event_logger().is_enabled() {
             self.details.query = Some(Arc::from(query));
         }
         self
@@ -249,7 +251,7 @@ impl Action {
 
     pub(crate) fn hand_over_start(&self) -> Option<ActionStart> {
         self.server_state
-            .auditor()
+            .event_logger()
             .is_enabled()
             .then(|| ActionStart { server_state: self.server_state.clone(), details: self.details.clone() })
     }
@@ -284,7 +286,7 @@ impl Action {
     fn submit(&mut self, outcome: ActionOutcome<'_>) {
         self.is_finished = true;
         self.submit_diagnostics(&outcome);
-        self.submit_audit(&outcome);
+        self.submit_event(&outcome);
     }
 
     fn submit_diagnostics(&self, outcome: &ActionOutcome<'_>) {
@@ -310,28 +312,28 @@ impl Action {
         }
     }
 
-    fn submit_audit(&self, outcome: &ActionOutcome<'_>) {
-        let auditor = self.server_state.auditor();
-        if !auditor.is_enabled() {
+    fn submit_event(&self, outcome: &ActionOutcome<'_>) {
+        let event_logger = self.server_state.event_logger();
+        if !event_logger.is_enabled() {
             return;
         }
         let start = self.details.start_state_at_end();
         let (code, message);
         let outcome = match outcome {
-            ActionOutcome::Success => AuditOutcome::Success,
+            ActionOutcome::Success => EventOutcome::Success,
             ActionOutcome::Failure(error) => {
                 (code, message) = (error.code(), error.message());
-                AuditOutcome::Failure(AuditFailure { code: code.as_deref(), message: &message })
+                EventOutcome::Failure(EventFailure { code: code.as_deref(), message: &message })
             }
-            ActionOutcome::Abandoned => AuditOutcome::Abandoned,
+            ActionOutcome::Abandoned => EventOutcome::Abandoned,
         };
         let duration = self.started_at.elapsed();
         let (query_type, unreported_query) = match start {
             ActionStartState::Started { query_type } => (query_type, None),
             ActionStartState::EndedBeforeStarting => (None, self.details.query.as_deref()),
         };
-        let stage = AuditStage::Ended { duration, outcome, unreported_query };
-        auditor.record(self.details.audit_event(query_type, stage));
+        let stage = EventStage::Ended { duration, outcome, unreported_query };
+        event_logger.record(self.details.logged_event(query_type, stage));
     }
 }
 

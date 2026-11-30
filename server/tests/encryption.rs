@@ -9,7 +9,7 @@ use std::{
     sync::Arc,
 };
 
-use server::{audit::NoopAuditor, parameters::config::EncryptionConfig};
+use server::{event_logging::NoopEventLogger, parameters::config::EncryptionConfig};
 use test_utils_server::TestServer;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -104,7 +104,7 @@ enum Endpoint {
 const ENDPOINTS: [Endpoint; 2] = [Endpoint::Grpc, Endpoint::Http];
 
 async fn start_server(with_ca_certificate: bool) -> TestServer {
-    TestServer::start(Arc::new(NoopAuditor), |config_builder, dir| {
+    TestServer::start(Arc::new(NoopEventLogger), |config_builder, dir| {
         let encryption = EncryptionConfig {
             enabled: true,
             certificate: Some(write_file(dir, "server.pem", SERVER_CERTIFICATE)),
