@@ -11,7 +11,7 @@ use std::{
 };
 
 use answer::{Type, variable::Variable};
-use concept::thing::statistics::Statistics;
+use concept::thing::statistics::{Counts, Statistics};
 use ir::{
     pattern::{
         Pattern, Vertex, conjunction::Conjunction, nested_pattern::NestedPattern,
@@ -47,17 +47,17 @@ use crate::{
 
 #[derive(Debug, Default, Clone)]
 pub struct TypePopulations {
-    counts: HashMap<Type, u64>,
+    counts: HashMap<Type, Counts>,
 }
 
 impl TypePopulations {
     fn update(&mut self, types: &BTreeSet<Type>, statistics: &Statistics) {
         for &ty in types {
             self.counts.entry(ty).or_insert_with(|| match ty {
-                Type::Entity(ty) => statistics.entity_counts.get(&ty).copied().unwrap_or_default().visible,
-                Type::Relation(ty) => statistics.relation_counts.get(&ty).copied().unwrap_or_default().visible,
-                Type::Attribute(ty) => statistics.attribute_counts.get(&ty).copied().unwrap_or_default().visible,
-                Type::RoleType(ty) => statistics.role_counts.get(&ty).copied().unwrap_or_default().visible,
+                Type::Entity(ty) => statistics.entity_counts.get(&ty).copied().unwrap_or_default(),
+                Type::Relation(ty) => statistics.relation_counts.get(&ty).copied().unwrap_or_default(),
+                Type::Attribute(ty) => statistics.attribute_counts.get(&ty).copied().unwrap_or_default(),
+                Type::RoleType(ty) => statistics.role_counts.get(&ty).copied().unwrap_or_default(),
             });
         }
     }
@@ -68,9 +68,9 @@ impl TypePopulations {
 }
 
 impl<'a> IntoIterator for &'a TypePopulations {
-    type Item = (&'a Type, &'a u64);
+    type Item = (&'a Type, &'a Counts);
 
-    type IntoIter = hash_map::Iter<'a, Type, u64>;
+    type IntoIter = hash_map::Iter<'a, Type, Counts>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.counts.iter()

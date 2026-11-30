@@ -172,7 +172,7 @@ fn is_pipeline_type_populations_outdated(statistics: &Statistics, pipeline: &Exe
             Type::RoleType(ty) => statistics.role_counts.get(&ty).copied().unwrap_or_default(),
         };
         let smoothing = smoothstep(type_count.total(), 1, QUERY_PLAN_CACHE_FLUSH_STATIC_SMOOTH_THRESHOLD);
-        match u64::max(type_count.total(), 1) as f64 / u64::max(pop, 1) as f64 {
+        match u64::max(type_count.total(), 1) as f64 / u64::max(pop.total(), 1) as f64 {
             increase @ 1.0.. => total_increase *= increase.powf(smoothing),
             decrease @ ..1.0 => total_decrease /= decrease.powf(smoothing),
             _ => panic!("NaN?!"),
