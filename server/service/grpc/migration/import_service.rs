@@ -30,7 +30,7 @@ use typedb_protocol::{
 use crate::{
     error::LocalServerStateError,
     service::{
-        action::{Action, ActionOrigin},
+        action::{Action, ActionOrigin, StartedAction},
         grpc::{
             error::{IntoGrpcStatus, ProtocolError},
             response_builders::database_manager::database_import_res_done,
@@ -101,7 +101,7 @@ pub struct DatabaseImportService {
     stop_signals: StopSignals,
 
     active_import: Option<ActiveImport>,
-    action: Option<Action>,
+    action: Option<StartedAction>,
     close_sender: Sender<()>,
 }
 
@@ -247,8 +247,7 @@ impl DatabaseImportService {
         }
         let action = Action::new(self.server_state.clone(), ActionKind::DatabasesImport, self.origin.clone())
             .with_database(name.as_str());
-        action.report_start().await;
-        self.action = Some(action);
+        self.action = Some(action.start().await);
 
         let importer = self
             .server_state

@@ -72,7 +72,7 @@ use crate::{
     event_logging::ForcedActionReason,
     service::{
         QueryType, TransactionType,
-        action::{Action, ActionOrigin},
+        action::{Action, ActionOrigin, StartedAction},
         grpc::{
             analyze::{encode_analyzed_pipeline_for_query, encode_analyzed_query},
             concept::decode_value,
@@ -154,7 +154,7 @@ pub(crate) struct TransactionService {
     query_manager: Weak<QueryManager>,
     query_queue: VecDeque<QueuedQuery>,
     query_responders: HashMap<Uuid, (JoinHandle<()>, QueryStreamTransmitter)>,
-    running_write_query: Option<(Uuid, JoinHandle<(Transaction, WriteQueryResult)>, Action)>,
+    running_write_query: Option<(Uuid, JoinHandle<(Transaction, WriteQueryResult)>, StartedAction)>,
 
     close_sender: Sender<()>,
     close_receiver: Receiver<()>,
@@ -433,7 +433,7 @@ impl TransactionService {
         }
     }
 
-    fn finish_write_query_action(action: Action, result: &WriteQueryResult) {
+    fn finish_write_query_action(action: StartedAction, result: &WriteQueryResult) {
         match result {
             Ok(_) => action.succeed(),
             Err(err) => action.fail(err.as_ref()),
@@ -444,7 +444,7 @@ impl TransactionService {
         response_sender: &Sender<Result<ProtocolServer, Status>>,
         req_id: Uuid,
         immediate_query_response: ImmediateQueryResponse,
-        action: Action,
+        action: StartedAction,
     ) -> ControlFlow<(), ()> {
         match &immediate_query_response {
             ImmediateQueryResponse::NonFatalErr(err) => action.fail(err),
@@ -453,11 +453,22 @@ impl TransactionService {
         Self::respond_query_response(response_sender, req_id, immediate_query_response).await
     }
 
+    async fn refuse_and_respond_query(
+        response_sender: &Sender<Result<ProtocolServer, Status>>,
+        req_id: Uuid,
+        error: impl IntoProtocolErrorMessage,
+        action: Action,
+    ) -> ControlFlow<(), ()> {
+        let error = error.into_proto_error_message();
+        action.fail(&error);
+        Self::respond_query_response(response_sender, req_id, ImmediateQueryResponse::NonFatalErr(error)).await
+    }
+
     async fn finish_and_respond_analyze_response(
         response_sender: &Sender<Result<ProtocolServer, Status>>,
         req_id: Uuid,
         immediate_analyze_response: ImmediateAnalyzeResponse,
-        action: Action,
+        action: StartedAction,
     ) -> ControlFlow<(), ()> {
         match &immediate_analyze_response {
             ImmediateAnalyzeResponse::NonFatalErr(err) => action.fail(err),
@@ -666,8 +677,7 @@ impl TransactionService {
         if !self.is_open {
             return;
         }
-        let action = self.new_action(ActionKind::TransactionClose).forced_by(reason);
-        action.report_start().await;
+        let action = self.new_action(ActionKind::TransactionClose).forced_by(reason).start().await;
         self.close_transaction().await;
         action.succeed();
     }
@@ -833,7 +843,7 @@ impl TransactionService {
         action: Action,
     ) -> Result<ControlFlow<(), ()>, Status> {
         let query = analyse_req.query;
-        action.report_start().await;
+        let action = action.start().await;
         let pipeline = match self.query_manager.upgrade().expect("transaction is open").parse(&query) {
             Ok(ParsedQuery::Pipeline(pipeline)) => pipeline,
             Ok(ParsedQuery::Schema(_)) => {
@@ -877,10 +887,8 @@ impl TransactionService {
     ) -> Result<ControlFlow<(), ()>, Status> {
         let query_options = query_options_from_proto(query_req.options);
         if query_options.prefetch_size < 1 {
-            let response = ImmediateQueryResponse::non_fatal_err(TransactionServiceError::InvalidPrefetchSize {
-                value: query_options.prefetch_size,
-            });
-            return Ok(Self::finish_and_respond_query_response(&self.response_sender, req_id, response, action).await);
+            let error = TransactionServiceError::InvalidPrefetchSize { value: query_options.prefetch_size };
+            return Ok(Self::refuse_and_respond_query(&self.response_sender, req_id, error, action).await);
         }
 
         if let Some(m) = self.txn_metrics.as_mut() {
@@ -894,7 +902,7 @@ impl TransactionService {
             Ok(ParsedQuery::Pipeline(pipeline)) => pipeline,
             Ok(ParsedQuery::Schema(schema_query)) => {
                 // schema queries are handled immediately so there is a query response or a fatal Status
-                action.report_query_start(QueryType::Schema).await;
+                let action = action.with_query_type(QueryType::Schema).start().await;
                 let response = match self.handle_query_schema(schema_query, query).await {
                     Ok(response) => response,
                     Err(status) => {
@@ -907,15 +915,11 @@ impl TransactionService {
                 );
             }
             Err(typedb_source) => {
-                let response =
-                    ImmediateQueryResponse::non_fatal_err(TransactionServiceError::QueryFailed { typedb_source });
-                return Ok(
-                    Self::finish_and_respond_query_response(&self.response_sender, req_id, response, action).await
-                );
+                let error = TransactionServiceError::QueryFailed { typedb_source };
+                return Ok(Self::refuse_and_respond_query(&self.response_sender, req_id, error, action).await);
             }
         };
-        let query_type = pipeline_query_type(&pipeline);
-        action.report_query_start(query_type).await;
+        let action = action.with_query_type(pipeline_query_type(&pipeline)).start().await;
         if !self.query_queue.is_empty() || self.running_write_query.is_some() {
             self.query_queue.push_back(QueuedQuery {
                 req_id,
@@ -979,7 +983,7 @@ impl TransactionService {
         req_id: Uuid,
         pipeline: Arc<TypeQLPipeline>,
         source_query: String,
-        action: Action,
+        action: StartedAction,
     ) {
         with_readable_transaction!(self.transaction.as_ref().unwrap(), |transaction| {
             let snapshot = transaction.snapshot.clone();
@@ -1021,7 +1025,7 @@ impl TransactionService {
         pipeline: Arc<TypeQLPipeline>,
         given_rows: Option<GivenRowsGrpc>,
         source_query: String,
-        action: Action,
+        action: StartedAction,
     ) {
         debug_assert!(self.running_write_query.is_none());
         self.interrupt_and_close_responders(InterruptType::WriteQueryExecution).await;
@@ -1069,7 +1073,7 @@ impl TransactionService {
         pipeline: Arc<TypeQLPipeline>,
         given_rows: Option<GivenRowsGrpc>,
         source_query: String,
-        action: Action,
+        action: StartedAction,
     ) {
         let prefetch_size = query_options.prefetch_size;
         let (sender, receiver) = channel(prefetch_size);
@@ -1313,7 +1317,7 @@ impl TransactionService {
         pipeline: Arc<TypeQLPipeline>,
         given_rows: Option<GivenRowsGrpc>,
         source_query: String,
-        action: Action,
+        action: StartedAction,
     ) -> JoinHandle<()> {
         debug_assert!(self.running_write_query.is_none() && self.transaction.is_some());
         let timeout_at = self.timeout_at;
@@ -1610,11 +1614,11 @@ impl ImmediateAnalyzeResponse {
 
 struct ReadQueryObserver {
     metrics: ReadQueryMetrics,
-    action: Option<Action>,
+    action: Option<StartedAction>,
 }
 
 impl ReadQueryObserver {
-    fn new(metrics: ReadQueryMetrics, action: Action) -> Self {
+    fn new(metrics: ReadQueryMetrics, action: StartedAction) -> Self {
         Self { metrics, action: Some(action) }
     }
 
@@ -1952,7 +1956,7 @@ struct QueuedQuery {
     pipeline: Arc<TypeQLPipeline>,
     given_rows: Option<GivenRowsGrpc>,
     source_query: String,
-    action: Action,
+    action: StartedAction,
 }
 
 impl QueuedQuery {

@@ -33,7 +33,7 @@ use crate::{
     authentication::Accessor,
     service::{
         QueryType,
-        action::{Action, ActionOrigin, ActionStart},
+        action::{Action, ActionOrigin, ActionStartHandle},
         http::{
             error::HttpServiceError,
             message::{
@@ -103,34 +103,38 @@ impl HTTPTypeDBService {
 
     async fn run_transaction_action(
         &self,
-        mut action: Action,
+        action: Action,
         accessor: String,
         uuid: Uuid,
         request: TransactionRequest,
     ) -> Result<TransactionServiceResponse, HttpServiceError> {
-        let result = async {
-            let transaction = self.get_owned_transaction(&mut action, &accessor, uuid).await?;
-            action.report_start().await;
-            Self::try_get_response(Self::transaction_request(&transaction, request, true).await?)
-        }
-        .await;
-        action.finish(&result);
-        result
+        let (action, transaction) = self.get_owned_transaction(action, &accessor, uuid).await?;
+        action
+            .run(|| async {
+                Self::transaction_request(&transaction, request, true).await.and_then(Self::try_get_response)
+            })
+            .await
     }
 
     async fn get_owned_transaction(
         &self,
-        action: &mut Action,
+        action: Action,
         accessor: &str,
         uuid: Uuid,
-    ) -> Result<TransactionInfo, HttpServiceError> {
-        action.set_transaction_id(uuid);
-        let transaction = self.get_transaction(&uuid).await.ok_or_else(HttpServiceError::no_open_transaction)?;
-        action.set_database(transaction.database_name.clone());
+    ) -> Result<(Action, TransactionInfo), HttpServiceError> {
+        let action = action.with_transaction_id(uuid);
+        let Some(transaction) = self.get_transaction(&uuid).await else {
+            let error = HttpServiceError::no_open_transaction();
+            action.fail(&error);
+            return Err(error);
+        };
+        let action = action.with_database(transaction.database_name.clone());
         if accessor != transaction.owner {
-            return Err(HttpServiceError::operation_not_permitted());
+            let error = HttpServiceError::operation_not_permitted();
+            action.fail(&error);
+            return Err(error);
         }
-        Ok(transaction)
+        Ok((action, transaction))
     }
 
     async fn get_transaction(&self, uuid: &Uuid) -> Option<TransactionInfo> {
@@ -199,7 +203,7 @@ impl HTTPTypeDBService {
         query_options_payload: Option<QueryOptionsPayload>,
         given_rows: Option<GivenRowsHttp>,
         query: String,
-        start: Option<ActionStart>,
+        start: Option<ActionStartHandle>,
     ) -> TransactionRequest {
         let query_options =
             query_options_payload.map(|options| options.into()).unwrap_or_else(|| QueryOptions::default_http());
@@ -690,20 +694,15 @@ impl HTTPTypeDBService {
         path: TransactionPath,
         JsonBody(payload): JsonBody<TransactionQueryPayload>,
     ) -> impl IntoResponse {
-        let mut action = service.new_action(ActionKind::TransactionQuery, origin).with_query(&payload.query);
-        let result = async {
-            let transaction = service.get_owned_transaction(&mut action, &accessor, path.transaction_id).await?;
-            let request = Self::build_query_request(
-                payload.query_options,
-                payload.given_rows.map(Into::into),
-                payload.query,
-                action.hand_over_start(),
-            );
-            Self::try_get_response(Self::transaction_request(&transaction, request, true).await?)
-        }
-        .await;
-        action.finish(&result);
-        result
+        let action = service.new_action(ActionKind::TransactionQuery, origin).with_query(&payload.query);
+        let (action, transaction) = service.get_owned_transaction(action, &accessor, path.transaction_id).await?;
+        action
+            .run_delegating_start(|start| async {
+                let given_rows = payload.given_rows.map(Into::into);
+                let request = Self::build_query_request(payload.query_options, given_rows, payload.query, start);
+                Self::transaction_request(&transaction, request, true).await.and_then(Self::try_get_response)
+            })
+            .await
     }
 
     async fn query(
@@ -717,16 +716,17 @@ impl HTTPTypeDBService {
             .new_action(ActionKind::OneshotQuery, origin)
             .with_database(payload.transaction_open_payload.database_name.as_str())
             .with_query(&payload.query);
-        let result = Self::run_oneshot_query(&service, accessor, payload, action.hand_over_start()).await;
-        action.finish(&result);
-        result.map(TransactionServiceResponse::Query)
+        action
+            .run_delegating_start(|start| Self::run_oneshot_query(&service, accessor, payload, start))
+            .await
+            .map(TransactionServiceResponse::Query)
     }
 
     async fn run_oneshot_query(
         service: &HTTPTypeDBService,
         accessor: String,
         payload: QueryPayload,
-        start: Option<ActionStart>,
+        start: Option<ActionStartHandle>,
     ) -> Result<QueryAnswer, HttpServiceError> {
         let (transaction_info, _processing_time) =
             Self::transaction_new(service, accessor, payload.transaction_open_payload, None).await?;

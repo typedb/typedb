@@ -132,7 +132,33 @@ pub(crate) struct Action {
     server_state: Arc<ServerState>,
     details: ActionDetails,
     started_at: Instant,
-    is_finished: bool,
+    start: ActionStart,
+    is_ended: bool,
+}
+
+#[derive(Debug)]
+pub(crate) struct StartedAction {
+    action: Action,
+}
+
+#[derive(Debug)]
+pub(crate) struct ActionStartHandle {
+    server_state: Arc<ServerState>,
+    details: ActionDetails,
+    start: Arc<OnceLock<DelegatedStart>>,
+}
+
+#[derive(Debug)]
+enum ActionStart {
+    NotStarted,
+    Started,
+    Delegated(Arc<OnceLock<DelegatedStart>>),
+}
+
+#[derive(Debug, Clone, Copy)]
+enum DelegatedStart {
+    Started { query_type: QueryType },
+    ActionEnded,
 }
 
 #[derive(Debug, Clone)]
@@ -144,50 +170,14 @@ struct ActionDetails {
     database_name: Option<Arc<str>>,
     transaction_id: Option<Uuid>,
     query: Option<Arc<str>>,
+    query_type: Option<QueryType>,
     forced_by: Option<ForcedActionReason>,
-    start: Arc<OnceLock<ActionStartState>>,
 }
 
-#[derive(Debug, Clone, Copy)]
-enum ActionStartState {
-    Started { query_type: Option<QueryType> },
-    EndedBeforeStarting,
-}
-
-impl ActionDetails {
-    async fn report_start_unless_ended(&self, server_state: &ServerState, query_type: Option<QueryType>) -> bool {
-        let mut admission = EventAdmission::immediate();
-        let state = *self.start.get_or_init(|| {
-            let event_logger = server_state.event_logger();
-            if event_logger.is_enabled() {
-                let stage = EventStage::Started { query: self.query.as_deref() };
-                admission = event_logger.record(self.logged_event(query_type, stage));
-            }
-            ActionStartState::Started { query_type }
-        });
-        admission.wait().await;
-        matches!(state, ActionStartState::Started { .. })
-    }
-
-    fn start_state_at_end(&self) -> ActionStartState {
-        *self.start.get_or_init(|| ActionStartState::EndedBeforeStarting)
-    }
-
-    fn logged_event<'a>(&'a self, query_type: Option<QueryType>, stage: EventStage<'a>) -> LoggedEvent<'a> {
-        LoggedEvent {
-            action_kind: self.kind,
-            endpoint: self.origin.endpoint,
-            peer_address: self.origin.peer_address,
-            accessor: self.origin.accessor.as_deref(),
-            target_username: self.target_username.as_deref(),
-            database_name: self.database_name.as_deref(),
-            transaction_id: self.transaction_id,
-            operation_id: self.operation_id,
-            query_type,
-            forced_by: self.forced_by,
-            stage,
-        }
-    }
+enum ActionOutcome<'a> {
+    Success,
+    Failure(&'a dyn ActionFailure),
+    Abandoned,
 }
 
 impl Action {
@@ -200,10 +190,10 @@ impl Action {
             database_name: None,
             transaction_id: None,
             query: None,
+            query_type: None,
             forced_by: None,
-            start: Arc::new(OnceLock::new()),
         };
-        Self { server_state, details, started_at: Instant::now(), is_finished: false }
+        Self { server_state, details, started_at: Instant::now(), start: ActionStart::NotStarted, is_ended: false }
     }
 
     pub(crate) fn with_target_username(mut self, username: &str) -> Self {
@@ -212,12 +202,12 @@ impl Action {
     }
 
     pub(crate) fn with_database(mut self, database_name: impl Into<Arc<str>>) -> Self {
-        self.set_database(database_name);
+        self.details.database_name = Some(database_name.into());
         self
     }
 
     pub(crate) fn with_transaction_id(mut self, transaction_id: Uuid) -> Self {
-        self.set_transaction_id(transaction_id);
+        self.details.transaction_id = Some(transaction_id);
         self
     }
 
@@ -233,27 +223,17 @@ impl Action {
         self
     }
 
-    pub(crate) fn set_database(&mut self, database_name: impl Into<Arc<str>>) {
-        self.details.database_name = Some(database_name.into());
+    pub(crate) fn with_query_type(mut self, query_type: QueryType) -> Self {
+        self.details.query_type = Some(query_type);
+        self
     }
 
-    pub(crate) fn set_transaction_id(&mut self, transaction_id: Uuid) {
-        self.details.transaction_id = Some(transaction_id);
-    }
-
-    pub(crate) async fn report_start(&self) {
-        self.details.report_start_unless_ended(&self.server_state, None).await;
-    }
-
-    pub(crate) async fn report_query_start(&self, query_type: QueryType) {
-        self.details.report_start_unless_ended(&self.server_state, Some(query_type)).await;
-    }
-
-    pub(crate) fn hand_over_start(&self) -> Option<ActionStart> {
-        self.server_state
-            .event_logger()
-            .is_enabled()
-            .then(|| ActionStart { server_state: self.server_state.clone(), details: self.details.clone() })
+    pub(crate) async fn start(mut self) -> StartedAction {
+        let query_type = self.details.query_type;
+        let admission = self.details.record_start(&self.server_state, query_type);
+        self.start = ActionStart::Started;
+        admission.wait().await;
+        StartedAction { action: self }
     }
 
     pub(crate) async fn run<F, Fut, T, E>(self, f: F) -> Result<T, E>
@@ -262,29 +242,69 @@ impl Action {
         Fut: Future<Output = Result<T, E>>,
         E: ActionFailure,
     {
-        self.report_start().await;
+        let action = self.start().await;
         let result = f().await;
+        action.finish(&result);
+        result
+    }
+
+    pub(crate) async fn run_delegating_start<F, Fut, T, E>(mut self, f: F) -> Result<T, E>
+    where
+        F: FnOnce(Option<ActionStartHandle>) -> Fut,
+        Fut: Future<Output = Result<T, E>>,
+        E: ActionFailure,
+    {
+        let start = self.server_state.event_logger().is_enabled().then(|| {
+            let start = Arc::new(OnceLock::new());
+            self.start = ActionStart::Delegated(start.clone());
+            ActionStartHandle { server_state: self.server_state.clone(), details: self.details.clone(), start }
+        });
+        let result = f(start).await;
         self.finish(&result);
         result
     }
 
-    pub(crate) fn finish<T, E: ActionFailure>(self, result: &Result<T, E>) {
-        match result {
-            Ok(_) => self.succeed(),
-            Err(error) => self.fail(error),
-        }
+    pub(crate) fn fail(mut self, error: &impl ActionFailure) {
+        self.end(ActionOutcome::Failure(error));
+    }
+}
+
+impl StartedAction {
+    pub(crate) fn finish<T, E: ActionFailure>(mut self, result: &Result<T, E>) {
+        self.action.finish(result);
     }
 
     pub(crate) fn succeed(mut self) {
-        self.submit(ActionOutcome::Success);
+        self.action.end(ActionOutcome::Success);
     }
 
     pub(crate) fn fail(mut self, error: &impl ActionFailure) {
-        self.submit(ActionOutcome::Failure(error));
+        self.action.end(ActionOutcome::Failure(error));
+    }
+}
+
+impl ActionStartHandle {
+    pub(crate) async fn start_query_unless_ended(self, query_type: QueryType) -> bool {
+        let mut admission = EventAdmission::immediate();
+        let start = *self.start.get_or_init(|| {
+            admission = self.details.record_start(&self.server_state, Some(query_type));
+            DelegatedStart::Started { query_type }
+        });
+        admission.wait().await;
+        matches!(start, DelegatedStart::Started { .. })
+    }
+}
+
+impl Action {
+    fn finish<T, E: ActionFailure>(&mut self, result: &Result<T, E>) {
+        match result {
+            Ok(_) => self.end(ActionOutcome::Success),
+            Err(error) => self.end(ActionOutcome::Failure(error)),
+        }
     }
 
-    fn submit(&mut self, outcome: ActionOutcome<'_>) {
-        self.is_finished = true;
+    fn end(&mut self, outcome: ActionOutcome<'_>) {
+        self.is_ended = true;
         self.submit_diagnostics(&outcome);
         self.submit_event(&outcome);
     }
@@ -317,7 +337,14 @@ impl Action {
         if !event_logger.is_enabled() {
             return;
         }
-        let start = self.details.start_state_at_end();
+        let (is_started, query_type) = match &self.start {
+            ActionStart::NotStarted => (false, self.details.query_type),
+            ActionStart::Started => (true, self.details.query_type),
+            ActionStart::Delegated(start) => match *start.get_or_init(|| DelegatedStart::ActionEnded) {
+                DelegatedStart::Started { query_type } => (true, Some(query_type)),
+                DelegatedStart::ActionEnded => (false, None),
+            },
+        };
         let (code, message);
         let outcome = match outcome {
             ActionOutcome::Success => EventOutcome::Success,
@@ -328,9 +355,9 @@ impl Action {
             ActionOutcome::Abandoned => EventOutcome::Abandoned,
         };
         let duration = self.started_at.elapsed();
-        let (query_type, unreported_query) = match start {
-            ActionStartState::Started { query_type } => (query_type, None),
-            ActionStartState::EndedBeforeStarting => (None, self.details.query.as_deref()),
+        let unreported_query = match is_started {
+            true => None,
+            false => self.details.query.as_deref(),
         };
         let stage = EventStage::Ended { duration, outcome, unreported_query };
         event_logger.record(self.details.logged_event(query_type, stage));
@@ -339,26 +366,37 @@ impl Action {
 
 impl Drop for Action {
     fn drop(&mut self) {
-        if !self.is_finished {
-            self.submit(ActionOutcome::Abandoned);
+        if !self.is_ended {
+            self.end(ActionOutcome::Abandoned);
         }
     }
 }
 
-#[derive(Debug)]
-pub(crate) struct ActionStart {
-    server_state: Arc<ServerState>,
-    details: ActionDetails,
-}
-
-impl ActionStart {
-    pub(crate) async fn report_query_unless_ended(self, query_type: QueryType) -> bool {
-        self.details.report_start_unless_ended(&self.server_state, Some(query_type)).await
+impl ActionDetails {
+    fn record_start(&self, server_state: &ServerState, query_type: Option<QueryType>) -> EventAdmission {
+        let event_logger = server_state.event_logger();
+        match event_logger.is_enabled() {
+            true => {
+                let stage = EventStage::Started { query: self.query.as_deref() };
+                event_logger.record(self.logged_event(query_type, stage))
+            }
+            false => EventAdmission::immediate(),
+        }
     }
-}
 
-enum ActionOutcome<'a> {
-    Success,
-    Failure(&'a dyn ActionFailure),
-    Abandoned,
+    fn logged_event<'a>(&'a self, query_type: Option<QueryType>, stage: EventStage<'a>) -> LoggedEvent<'a> {
+        LoggedEvent {
+            action_kind: self.kind,
+            endpoint: self.origin.endpoint,
+            peer_address: self.origin.peer_address,
+            accessor: self.origin.accessor.as_deref(),
+            target_username: self.target_username.as_deref(),
+            database_name: self.database_name.as_deref(),
+            transaction_id: self.transaction_id,
+            operation_id: self.operation_id,
+            query_type,
+            forced_by: self.forced_by,
+            stage,
+        }
+    }
 }

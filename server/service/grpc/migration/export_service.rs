@@ -91,7 +91,7 @@ impl DatabaseExportService {
     }
 
     pub(crate) async fn export(mut self, action: Action) {
-        action.report_start().await;
+        let action = action.start().await;
         let result = self.try_export().await;
         action.finish(&result);
         if let Err(status) = result {

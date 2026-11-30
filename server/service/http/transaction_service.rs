@@ -55,7 +55,7 @@ use crate::{
     event_logging::ForcedActionReason,
     service::{
         QueryType, TransactionType,
-        action::{Action, ActionOrigin, ActionStart},
+        action::{Action, ActionOrigin, ActionStartHandle},
         http::message::{
             analyze::{
                 AnalysedQueryResponse, encode_analyzed_query,
@@ -127,7 +127,7 @@ macro_rules! unwrap_or_execute_else_respond_error_and_return_break {
 
 #[derive(Debug)]
 pub(crate) enum TransactionRequest {
-    Query(QueryOptions, Option<GivenRowsHttp>, String, Option<ActionStart>),
+    Query(QueryOptions, Option<GivenRowsHttp>, String, Option<ActionStartHandle>),
     AnalyseQuery(String),
     Commit,
     Rollback,
@@ -547,7 +547,7 @@ impl TransactionService {
             self.close_transaction().await;
             return;
         };
-        action.report_start().await;
+        let action = action.start().await;
         self.close_transaction().await;
         action.succeed();
     }
@@ -721,7 +721,7 @@ impl TransactionService {
         query_options: QueryOptions,
         given_rows: Option<GivenRowsHttp>,
         query: String,
-        start: Option<ActionStart>,
+        start: Option<ActionStartHandle>,
         responder: TransactionResponder,
     ) -> ControlFlow<(), ()> {
         if let Some(m) = self.txn_metrics.as_mut() {
@@ -732,7 +732,7 @@ impl TransactionService {
         let pipeline = match self.query_manager.upgrade().expect("transaction is open").parse(&query) {
             Ok(ParsedQuery::Pipeline(pipeline)) => pipeline,
             Ok(ParsedQuery::Schema(schema_query)) => {
-                if !Self::report_query_start_unless_request_ended(start, QueryType::Schema, &responder).await {
+                if !Self::start_query_unless_request_ended(start, QueryType::Schema, &responder).await {
                     return Continue(());
                 }
                 // schema queries are handled immediately so there is a query response or a fatal error
@@ -752,7 +752,7 @@ impl TransactionService {
                 return Continue(());
             }
         };
-        if !Self::report_query_start_unless_request_ended(start, pipeline_query_type(&pipeline), &responder).await {
+        if !Self::start_query_unless_request_ended(start, pipeline_query_type(&pipeline), &responder).await {
             return Continue(());
         }
 
@@ -774,13 +774,13 @@ impl TransactionService {
         }
     }
 
-    async fn report_query_start_unless_request_ended(
-        start: Option<ActionStart>,
+    async fn start_query_unless_request_ended(
+        start: Option<ActionStartHandle>,
         query_type: QueryType,
         responder: &TransactionResponder,
     ) -> bool {
         let is_started = match start {
-            Some(start) => start.report_query_unless_ended(query_type).await,
+            Some(start) => start.start_query_unless_ended(query_type).await,
             None => true,
         };
         is_started && !responder.is_request_ended()
