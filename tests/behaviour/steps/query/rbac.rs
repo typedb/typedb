@@ -11,11 +11,45 @@ use concept::{
     type_::object_type::ObjectType,
 };
 use cucumber::gherkin::Step;
-use encoding::value::label::Label;
+use database::{database::DatabaseUid, transaction::TransactionRead};
+use encoding::{graph::rbac::RBACRoleId, value::label::Label};
 use macro_rules_attribute::apply;
+use options::TransactionOptions;
+use params::{BDDPermission, HasOrDoesnt, MayError, SchemaDefinedRoleParam};
 use resource::profile::StorageCounters;
+use system::concepts::{Credential, Grantee, SchemaDefinedRole, User};
 
-use crate::{Context, generic_step, transaction_context::with_read_tx, util::iter_table_map};
+use crate::{
+    Context, connection::admin_accessor, generic_step, transaction_context::with_read_tx, util::iter_table_map,
+};
+
+async fn resolve_database_uid(context: &Context, name: &str) -> DatabaseUid {
+    let server = context.server.as_ref().unwrap().lock().unwrap();
+    let db_opt = server.server_state().databases().get(name).await;
+    db_opt.unwrap().expect("Database with name '{name}' not found ").database_id()
+}
+
+async fn resolve_role_uid(context: &Context, database_name: &str, role_name: &str) -> Option<RBACRoleId> {
+    let server = context.server.as_ref().unwrap().lock().unwrap();
+    let db_opt = server.server_state().databases().get(database_name).await;
+    let database = db_opt.unwrap().expect("Database with name '{name}' not found ");
+    let tx = TransactionRead::open(database, TransactionOptions::default()).expect("Should be able to open");
+    let role = tx.rbac_manager.get_rbac_role(&*tx.snapshot, role_name, StorageCounters::DISABLED).unwrap();
+    tx.close();
+    role.map(|r| r.vertex().role_id())
+}
+
+async fn schema_defined_role_param_to_typedb(
+    context: &Context,
+    param: &SchemaDefinedRoleParam,
+) -> Result<SchemaDefinedRole, String> {
+    let database = resolve_database_uid(context, param.database.as_str()).await;
+    let role_id = resolve_role_uid(context, param.database.as_str(), param.role.as_str()).await;
+    match role_id {
+        Some(role_id) => Ok(SchemaDefinedRole { database, role_id }),
+        None => Err(format!("Role '{}' not found in database '{}'", param.role, param.database)),
+    }
+}
 
 fn resolve_rbac_access(
     type_manager: &concept::type_::type_manager::TypeManager,
@@ -126,6 +160,96 @@ async fn rbac_role_has_access_on_type(
 }
 
 #[apply(generic_step)]
+#[step(expr = "user {string} {has_or_doesnt} permission: {permission}")]
+async fn user_has_permission(
+    context: &mut Context,
+    username: String,
+    has_or_doesnt: HasOrDoesnt,
+    permission: BDDPermission,
+) {
+    let grantee = Grantee::User(User::new(username));
+    match &permission {
+        BDDPermission::System(expected) => {
+            let permissions = context
+                .server_state()
+                .permissions()
+                .list_system_permissions(&admin_accessor(), grantee)
+                .await
+                .expect("Failed to list system permissions");
+            has_or_doesnt.check_contains(&permissions, &expected);
+        }
+        BDDPermission::Database { database, permission: expected } => {
+            let permissions = context
+                .server_state()
+                .permissions()
+                .list_database_permissions(&admin_accessor(), grantee, &database)
+                .await
+                .expect("Failed to list database permissions");
+            has_or_doesnt.check_contains(&permissions, &expected);
+        }
+    }
+}
+
+#[apply(generic_step)]
+#[step(expr = "user {string} {has_or_doesnt} database role: {schema_defined_role}")]
+async fn user_has_database_role(
+    context: &mut Context,
+    username: String,
+    has_or_doesnt: HasOrDoesnt,
+    role: SchemaDefinedRoleParam,
+) {
+    let grantee = Grantee::User(User::new(username));
+    let expected = schema_defined_role_param_to_typedb(context, &role).await.expect("Role not found");
+    let roles = context
+        .server_state()
+        .permissions()
+        .list_database_roles_for(&admin_accessor(), grantee, &role.database)
+        .await
+        .expect("Failed to list roles");
+    has_or_doesnt.check_contains(&roles, &expected);
+}
+
+#[apply(generic_step)]
+#[step(expr = "grant user {string} permission: {permission}{may_error}")]
+async fn grant_user_permission(
+    context: &mut Context,
+    username: String,
+    permission: BDDPermission,
+    may_error: MayError,
+) {
+    let accessor = context.active_connection().cloned().expect("Expected active connection");
+    let grantee = Grantee::User(User::new(username));
+    let result = match permission {
+        BDDPermission::System(perm) => {
+            context.server_state().permissions().grant_system_permission(&accessor, grantee, perm).await
+        }
+        BDDPermission::Database { database, permission: perm } => {
+            context.server_state().permissions().grant_database_permission(&accessor, grantee, &database, perm).await
+        }
+    };
+    may_error.check(result);
+}
+
+#[apply(generic_step)]
+#[step(expr = "grant user {string} database role: {schema_defined_role}{may_error}")]
+async fn grant_user_database_role(
+    context: &mut Context,
+    username: String,
+    role: SchemaDefinedRoleParam,
+    may_error: MayError,
+) {
+    let accessor = context.active_connection().cloned().expect("Expected active connection");
+    let grantee = Grantee::User(User::new(username));
+    let result = context
+        .server_state()
+        .permissions()
+        .grant_role(&accessor, grantee, &role.database, &role.role)
+        .await
+        .map_err(|e| format!("{e:?}"));
+    may_error.check(result);
+}
+
+#[apply(generic_step)]
 #[step(expr = "rbac role '{word}' exists: {boolean}")]
 async fn rbac_role_exists(context: &mut Context, role_name: String, expected_exists: params::Boolean) {
     with_read_tx!(context, |tx| {
@@ -135,4 +259,44 @@ async fn rbac_role_exists(context: &mut Context, role_name: String, expected_exi
             .expect("Error getting RBAC role");
         params::check_boolean!(expected_exists, role.is_some());
     });
+}
+
+#[apply(generic_step)]
+#[step(expr = "ungrant user {string} permission: {permission}{may_error}")]
+async fn ungrant_user_permission(
+    context: &mut Context,
+    username: String,
+    permission: BDDPermission,
+    may_error: MayError,
+) {
+    let accessor = context.active_connection().cloned().expect("Expected active connection");
+    let grantee = Grantee::User(User::new(username));
+    let result = match permission {
+        BDDPermission::System(perm) => {
+            context.server_state().permissions().revoke_system_permission(&accessor, grantee, perm).await
+        }
+        BDDPermission::Database { database, permission: perm } => {
+            context.server_state().permissions().revoke_database_permission(&accessor, grantee, &database, perm).await
+        }
+    };
+    may_error.check(result);
+}
+
+#[apply(generic_step)]
+#[step(expr = "ungrant user {string} database role: {schema_defined_role}{may_error}")]
+async fn ungrant_user_database_role(
+    context: &mut Context,
+    username: String,
+    role: SchemaDefinedRoleParam,
+    may_error: MayError,
+) {
+    let accessor = context.active_connection().cloned().expect("Expected active connection");
+    let grantee = Grantee::User(User::new(username));
+    let result = context
+        .server_state()
+        .permissions()
+        .revoke_role(&accessor, grantee, &role.database, &role.role)
+        .await
+        .map_err(|e| format!("{e:?}"));
+    may_error.check(result);
 }

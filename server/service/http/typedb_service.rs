@@ -149,7 +149,7 @@ impl HTTPTypeDBService {
 
     async fn transaction_new(
         service: &HTTPTypeDBService,
-        owner: String,
+        accessor: &Accessor,
         payload: TransactionOpenPayload,
         opener: Option<TransactionOpener>,
     ) -> Result<(TransactionInfo, u64), HttpServiceError> {
@@ -160,9 +160,10 @@ impl HTTPTypeDBService {
         let mut transaction_service = TransactionService::new(service.server_state.clone(), request_stream, opener);
 
         let database_name = Arc::<str>::from(payload.database_name);
+        let owner = accessor.username().to_owned();
 
         let processing_time = transaction_service
-            .open(payload.transaction_type, owner.clone(), Arc::clone(&database_name), options)
+            .open(payload.transaction_type, accessor, Arc::clone(&database_name), options)
             .await
             .map_err(|typedb_source| HttpServiceError::Transaction { typedb_source })?;
 
@@ -406,6 +407,7 @@ impl HTTPTypeDBService {
         _version: ProtocolVersion,
         State(service): State<Arc<HTTPTypeDBService>>,
         origin: ActionOrigin,
+        accessor: Accessor,
         database_path: DatabasePath,
     ) -> impl IntoResponse {
         service
@@ -415,7 +417,7 @@ impl HTTPTypeDBService {
                 service
                     .server_state
                     .databases()
-                    .create(&database_path.database_name)
+                    .create(&accessor, &database_path.database_name)
                     .await
                     .map_err(|typedb_source| HttpServiceError::State { typedb_source })
             })
@@ -426,6 +428,7 @@ impl HTTPTypeDBService {
         _version: ProtocolVersion,
         State(service): State<Arc<HTTPTypeDBService>>,
         origin: ActionOrigin,
+        accessor: Accessor,
         database_path: DatabasePath,
     ) -> impl IntoResponse {
         service
@@ -435,7 +438,7 @@ impl HTTPTypeDBService {
                 service
                     .server_state
                     .databases()
-                    .delete(&database_path.database_name)
+                    .delete(accessor, &database_path.database_name)
                     .await
                     .map_err(|typedb_source| HttpServiceError::State { typedb_source })
             })
@@ -446,6 +449,7 @@ impl HTTPTypeDBService {
         _version: ProtocolVersion,
         State(service): State<Arc<HTTPTypeDBService>>,
         origin: ActionOrigin,
+        accessor: Accessor,
         database_path: DatabasePath,
     ) -> impl IntoResponse {
         service
@@ -455,7 +459,7 @@ impl HTTPTypeDBService {
                 service
                     .server_state
                     .databases()
-                    .schema(&database_path.database_name)
+                    .schema(&accessor, &database_path.database_name)
                     .await
                     .map(|schema| PlainTextBody(schema))
                     .map_err(|typedb_source| HttpServiceError::State { typedb_source })
@@ -467,6 +471,7 @@ impl HTTPTypeDBService {
         _version: ProtocolVersion,
         State(service): State<Arc<HTTPTypeDBService>>,
         origin: ActionOrigin,
+        accessor: Accessor,
         database_path: DatabasePath,
     ) -> impl IntoResponse {
         service
@@ -476,7 +481,7 @@ impl HTTPTypeDBService {
                 service
                     .server_state
                     .databases()
-                    .type_schema(&database_path.database_name)
+                    .type_schema(&accessor, &database_path.database_name)
                     .await
                     .map(|schema| PlainTextBody(schema))
                     .map_err(|typedb_source| HttpServiceError::State { typedb_source })
@@ -604,7 +609,7 @@ impl HTTPTypeDBService {
         _version: ProtocolVersion,
         State(service): State<Arc<HTTPTypeDBService>>,
         origin: ActionOrigin,
-        Accessor(accessor): Accessor,
+        accessor: Accessor,
         JsonBody(payload): JsonBody<TransactionOpenPayload>,
     ) -> impl IntoResponse {
         let uuid = Uuid::new_v4();
@@ -630,7 +635,7 @@ impl HTTPTypeDBService {
         _version: ProtocolVersion,
         State(service): State<Arc<HTTPTypeDBService>>,
         origin: ActionOrigin,
-        Accessor(accessor): Accessor,
+        accessor: Accessor,
         path: TransactionPath,
     ) -> impl IntoResponse {
         let action = service.new_action(ActionKind::TransactionCommit, origin);
@@ -641,7 +646,7 @@ impl HTTPTypeDBService {
         _version: ProtocolVersion,
         State(service): State<Arc<HTTPTypeDBService>>,
         origin: ActionOrigin,
-        Accessor(accessor): Accessor,
+        accessor: Accessor,
         path: TransactionPath,
     ) -> impl IntoResponse {
         let uuid = path.transaction_id;
@@ -654,7 +659,7 @@ impl HTTPTypeDBService {
             .with_database(transaction.database_name.clone())
             .with_transaction_id(uuid)
             .run(|| async {
-                if accessor != transaction.owner {
+                if accessor.username() != transaction.owner() {
                     return Err(HttpServiceError::operation_not_permitted());
                 }
                 Self::transaction_request(&transaction, TransactionRequest::Close, false).await
@@ -666,7 +671,7 @@ impl HTTPTypeDBService {
         _version: ProtocolVersion,
         State(service): State<Arc<HTTPTypeDBService>>,
         origin: ActionOrigin,
-        Accessor(accessor): Accessor,
+        accessor: Accessor,
         path: TransactionPath,
     ) -> impl IntoResponse {
         let action = service.new_action(ActionKind::TransactionRollback, origin);
@@ -677,7 +682,7 @@ impl HTTPTypeDBService {
         _version: ProtocolVersion,
         State(service): State<Arc<HTTPTypeDBService>>,
         origin: ActionOrigin,
-        Accessor(accessor): Accessor,
+        accessor: Accessor,
         path: TransactionPath,
         JsonBody(payload): JsonBody<TransactionAnalyzePayload>,
     ) -> impl IntoResponse {
@@ -690,7 +695,7 @@ impl HTTPTypeDBService {
         _version: ProtocolVersion,
         State(service): State<Arc<HTTPTypeDBService>>,
         origin: ActionOrigin,
-        Accessor(accessor): Accessor,
+        accessor: Accessor,
         path: TransactionPath,
         JsonBody(payload): JsonBody<TransactionQueryPayload>,
     ) -> impl IntoResponse {
@@ -709,7 +714,7 @@ impl HTTPTypeDBService {
         _version: ProtocolVersion,
         State(service): State<Arc<HTTPTypeDBService>>,
         origin: ActionOrigin,
-        Accessor(accessor): Accessor,
+        accessor: Accessor,
         JsonBody(payload): JsonBody<QueryPayload>,
     ) -> impl IntoResponse {
         let action = service

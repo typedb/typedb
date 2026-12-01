@@ -378,3 +378,65 @@ pub(crate) mod user_manager {
         typedb_protocol::User { name: user.name, password: None }
     }
 }
+
+pub(crate) mod permissions {
+    use system::concepts::{DatabasePermission, SystemPermission};
+    use typedb_protocol::permissions::{self, permission};
+
+    fn database(name: String) -> typedb_protocol::Database {
+        typedb_protocol::Database { name }
+    }
+
+    pub(crate) fn system_permission_to_proto(perm: SystemPermission) -> permissions::Permission {
+        let p = match perm {
+            SystemPermission::ManageUsers => permission::Permission::ManageUsers(permission::ManageUsers {}),
+            SystemPermission::ManageDatabases => {
+                permission::Permission::ManageDatabases(permission::ManageDatabases {})
+            }
+            SystemPermission::GrantPermissions => {
+                permission::Permission::ManagePermissions(permission::ManagePermissions {})
+            }
+        };
+        permissions::Permission { permission: Some(p) }
+    }
+
+    pub(crate) fn database_permission_to_proto(perm: DatabasePermission, db_name: String) -> permissions::Permission {
+        let db = Some(database(db_name));
+        let p = match perm {
+            DatabasePermission::TransactionRead => {
+                permission::Permission::TxRead(permission::TransactionRead { database: db })
+            }
+            DatabasePermission::TransactionWrite => {
+                permission::Permission::TxWrite(permission::TransactionWrite { database: db })
+            }
+            DatabasePermission::SchemaTypes => {
+                permission::Permission::ModifyTypes(permission::ModifySchemaTypes { database: db })
+            }
+            DatabasePermission::SchemaRoles => {
+                permission::Permission::ModifyRoles(permission::ModifySchemaRoles { database: db })
+            }
+            DatabasePermission::GrantRoles => {
+                permission::Permission::GrantRoles(permission::GrantRoles { database: db })
+            }
+        };
+        permissions::Permission { permission: Some(p) }
+    }
+
+    pub(crate) fn role_permission_to_proto(role_name: String, db_name: String) -> permissions::Permission {
+        let p = permission::Permission::HasRole(permission::SchemaDefinedRole {
+            database: Some(database(db_name)),
+            role: Some(permissions::Role { role: role_name }),
+        });
+        permissions::Permission { permission: Some(p) }
+    }
+
+    pub(crate) fn grant_permission_res() -> typedb_protocol::permissions::grant_permission::Res {
+        typedb_protocol::permissions::grant_permission::Res {}
+    }
+
+    pub(crate) fn list_permissions_res(
+        granted: Vec<permissions::Permission>,
+    ) -> typedb_protocol::permissions::list_permissions::Res {
+        typedb_protocol::permissions::list_permissions::Res { granted }
+    }
+}

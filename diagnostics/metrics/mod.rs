@@ -610,6 +610,8 @@ pub enum ActionKind {
     TransactionAnalyse,
     TransactionQuery,
     OneshotQuery,
+    GrantPermission,
+    ListPermissions,
 }
 
 impl ActionKind {
@@ -643,6 +645,8 @@ impl ActionKind {
             (Self::TransactionQuery, ActionInfo::default()),
             (Self::TransactionAnalyse, ActionInfo::default()),
             (Self::OneshotQuery, ActionInfo::default()),
+            (Self::GrantPermission, ActionInfo::default()),
+            (Self::ListPermissions, ActionInfo::default()),
         ])
     }
 
@@ -676,6 +680,8 @@ impl ActionKind {
             ActionKind::TransactionQuery => "transaction_queries",
             ActionKind::TransactionAnalyse => "transaction_analyses",
             ActionKind::OneshotQuery => "oneshot_queries",
+            ActionKind::GrantPermission => "grant_permissions",
+            ActionKind::ListPermissions => "list_permissions",
         }
     }
 
@@ -718,6 +724,8 @@ impl fmt::Display for ActionKind {
             ActionKind::TransactionQuery => write!(f, "TRANSACTION_QUERY"),
             ActionKind::TransactionAnalyse => write!(f, "TRANSACTION_ANALYSE"),
             ActionKind::OneshotQuery => write!(f, "ONESHOT_QUERY"),
+            ActionKind::GrantPermission => write!(f, "GRANT_PERMISSION"),
+            ActionKind::ListPermissions => write!(f, "LIST_PERMISSIONS"),
         }
     }
 }
