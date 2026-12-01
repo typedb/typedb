@@ -460,7 +460,8 @@ mod v0 {
         Counts, Statistics, StatisticsEncodingVersion,
         serialise::{
             Field, SerialisableType, into_attribute_map, into_attribute_map_mapped, into_entity_map,
-            into_object_map_mapped, into_relation_map, into_relation_map_mapped, into_role_map, into_role_map_mapped,
+            into_entity_map_mapped, into_object_map_mapped, into_relation_map, into_relation_map_mapped, into_role_map,
+            into_role_map_mapped,
         },
     };
 
@@ -486,13 +487,13 @@ mod v0 {
         let total_has_count =
             Counts::from_visible(seq.next_element()?.ok_or_else(|| de::Error::invalid_length(9, visitor))?);
         let encoded_entity_counts = seq.next_element()?.ok_or_else(|| de::Error::invalid_length(10, visitor))?;
-        let entity_counts = into_entity_map(encoded_entity_counts);
+        let entity_counts = into_entity_map_mapped(encoded_entity_counts, Counts::from_visible);
         let encoded_relation_counts = seq.next_element()?.ok_or_else(|| de::Error::invalid_length(11, visitor))?;
-        let relation_counts = into_relation_map(encoded_relation_counts);
+        let relation_counts = into_relation_map_mapped(encoded_relation_counts, Counts::from_visible);
         let encoded_attribute_counts = seq.next_element()?.ok_or_else(|| de::Error::invalid_length(12, visitor))?;
-        let attribute_counts = into_attribute_map(encoded_attribute_counts);
+        let attribute_counts = into_attribute_map_mapped(encoded_attribute_counts, Counts::from_visible);
         let encoded_role_counts = seq.next_element()?.ok_or_else(|| de::Error::invalid_length(13, visitor))?;
-        let role_counts = into_role_map(encoded_role_counts);
+        let role_counts = into_role_map_mapped(encoded_role_counts, Counts::from_visible);
         let encoded_has_attribute_counts: HashMap<SerialisableType, HashMap<SerialisableType, u64>> =
             seq.next_element()?.ok_or_else(|| de::Error::invalid_length(14, visitor))?;
         let has_attribute_counts = encoded_has_attribute_counts
@@ -1243,5 +1244,246 @@ mod v1 {
             links_index_counts: links_indexs_counts
                 .ok_or_else(|| de::Error::missing_field(Field::LinksIndexCounts.name()))?,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use encoding::{
+        graph::type_::vertex::{TypeID, TypeVertex},
+        layout::prefix::Prefix,
+    };
+    use serde::{Serialize, Serializer, ser::SerializeStruct};
+    use storage::sequence_number::SequenceNumber;
+
+    use crate::{
+        thing::statistics::{
+            Counts, DoubleHashMap, Statistics, StatisticsEncodingVersion, TripleHashMap,
+            serialise::{Field, to_serialisable_map, to_serialisable_map_map, to_serialisable_map_map_map},
+        },
+        type_::{
+            ObjectTypeAPI, TypeAPI, attribute_type::AttributeType, entity_type::EntityType, object_type::ObjectType,
+            relation_type::RelationType, role_type::RoleType,
+        },
+    };
+
+    struct StatisticsV0 {
+        encoding_version: StatisticsEncodingVersion,
+        sequence_number: SequenceNumber,
+
+        #[expect(unused, reason = "last_durable_write_sequence_number is not serialized")]
+        last_durable_write_sequence_number: SequenceNumber,
+        last_durable_write_total_count: u64,
+
+        total_count: u64,
+
+        total_thing_count: u64,
+        total_entity_count: u64,
+        total_relation_count: u64,
+        total_attribute_count: u64,
+        total_role_count: u64,
+        total_has_count: u64,
+
+        entity_counts: HashMap<EntityType, u64>,
+        relation_counts: HashMap<RelationType, u64>,
+        attribute_counts: HashMap<AttributeType, u64>,
+        role_counts: HashMap<RoleType, u64>,
+
+        has_attribute_counts: DoubleHashMap<ObjectType, AttributeType, u64>,
+        attribute_owner_counts: DoubleHashMap<AttributeType, ObjectType, u64>,
+        role_player_counts: DoubleHashMap<ObjectType, RoleType, u64>,
+        relation_role_counts: DoubleHashMap<RelationType, RoleType, u64>,
+        relation_role_player_counts: TripleHashMap<RelationType, RoleType, ObjectType, u64>,
+        player_role_relation_counts: TripleHashMap<ObjectType, RoleType, RelationType, u64>,
+
+        links_index_counts: DoubleHashMap<ObjectType, ObjectType, u64>,
+    }
+
+    impl Serialize for StatisticsV0 {
+        fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+        where
+            S: Serializer,
+        {
+            let mut state = serializer.serialize_struct("Statistics", Field::NAMES.len())?;
+            state.serialize_field(Field::StatisticsVersion.name(), &self.encoding_version)?;
+
+            state.serialize_field(Field::OpenSequenceNumber.name(), &self.sequence_number)?;
+            state.serialize_field(Field::LastDurableWriteTotalCount.name(), &self.last_durable_write_total_count)?;
+
+            state.serialize_field(Field::TotalCount.name(), &self.total_count)?;
+            state.serialize_field(Field::TotalThingCount.name(), &self.total_thing_count)?;
+            state.serialize_field(Field::TotalEntityCount.name(), &self.total_entity_count)?;
+            state.serialize_field(Field::TotalRelationCount.name(), &self.total_relation_count)?;
+            state.serialize_field(Field::TotalAttributeCount.name(), &self.total_attribute_count)?;
+            state.serialize_field(Field::TotalRoleCount.name(), &self.total_role_count)?;
+            state.serialize_field(Field::TotalHasCount.name(), &self.total_has_count)?;
+
+            state.serialize_field(Field::EntityCounts.name(), &to_serialisable_map(&self.entity_counts))?;
+            state.serialize_field(Field::RelationCounts.name(), &to_serialisable_map(&self.relation_counts))?;
+            state.serialize_field(Field::AttributeCounts.name(), &to_serialisable_map(&self.attribute_counts))?;
+            state.serialize_field(Field::RoleCounts.name(), &to_serialisable_map(&self.role_counts))?;
+
+            state.serialize_field(
+                Field::HasAttributeCounts.name(),
+                &to_serialisable_map_map(&self.has_attribute_counts),
+            )?;
+
+            state.serialize_field(
+                Field::AttributeOwnerCounts.name(),
+                &to_serialisable_map_map(&self.attribute_owner_counts),
+            )?;
+
+            state
+                .serialize_field(Field::RolePlayerCounts.name(), &to_serialisable_map_map(&self.role_player_counts))?;
+
+            state.serialize_field(
+                Field::RelationRoleCounts.name(),
+                &to_serialisable_map_map(&self.relation_role_counts),
+            )?;
+
+            state.serialize_field(
+                Field::RelationRolePlayerCounts.name(),
+                &to_serialisable_map_map_map(&self.relation_role_player_counts),
+            )?;
+
+            state.serialize_field(
+                Field::PlayerRoleRelationCounts.name(),
+                &to_serialisable_map_map_map(&self.player_role_relation_counts),
+            )?;
+
+            state
+                .serialize_field(Field::LinksIndexCounts.name(), &to_serialisable_map_map(&self.links_index_counts))?;
+
+            state.end()
+        }
+    }
+
+    #[test]
+    fn test_old_statistics_deserialize() {
+        let entity_type = EntityType::new(TypeVertex::new(Prefix::VertexEntityType.prefix_id(), TypeID::new(1)));
+        let relation_type = RelationType::new(TypeVertex::new(Prefix::VertexRelationType.prefix_id(), TypeID::new(2)));
+        let attribute_type =
+            AttributeType::new(TypeVertex::new(Prefix::VertexAttributeType.prefix_id(), TypeID::new(3)));
+        let role_type = RoleType::new(TypeVertex::new(Prefix::VertexRoleType.prefix_id(), TypeID::new(4)));
+
+        let v0 = StatisticsV0 {
+            encoding_version: StatisticsEncodingVersion::V0,
+            sequence_number: SequenceNumber::new(42),
+            last_durable_write_sequence_number: SequenceNumber::new(10),
+            last_durable_write_total_count: 5,
+            total_count: 100,
+            total_thing_count: 90,
+            total_entity_count: 30,
+            total_relation_count: 40,
+            total_attribute_count: 20,
+            total_role_count: 5,
+            total_has_count: 15,
+            entity_counts: HashMap::from([(entity_type, 10)]),
+            relation_counts: HashMap::from([(relation_type, 20)]),
+            attribute_counts: HashMap::from([(attribute_type, 5)]),
+            role_counts: HashMap::from([(role_type, 2)]),
+            has_attribute_counts: DoubleHashMap::from([(
+                entity_type.into_object_type(),
+                HashMap::from([(attribute_type, 3)]),
+            )]),
+            attribute_owner_counts: DoubleHashMap::from([(
+                attribute_type,
+                HashMap::from([(entity_type.into_object_type(), 3)]),
+            )]),
+            role_player_counts: DoubleHashMap::from([(
+                entity_type.into_object_type(),
+                HashMap::from([(role_type, 2)]),
+            )]),
+            relation_role_counts: DoubleHashMap::from([(relation_type, HashMap::from([(role_type, 2)]))]),
+            relation_role_player_counts: TripleHashMap::from([(
+                relation_type,
+                HashMap::from([(role_type, HashMap::from([(entity_type.into_object_type(), 2)]))]),
+            )]),
+            player_role_relation_counts: TripleHashMap::from([(
+                entity_type.into_object_type(),
+                HashMap::from([(role_type, HashMap::from([(relation_type, 2)]))]),
+            )]),
+            links_index_counts: DoubleHashMap::from([(
+                entity_type.into_object_type(),
+                HashMap::from([(entity_type.into_object_type(), 2)]),
+            )]),
+        };
+
+        let serialized = bincode::serialize(&v0).unwrap();
+        let Statistics {
+            encoding_version,
+            sequence_number,
+            last_durable_write_sequence_number,
+            last_durable_write_total_count,
+            total_count,
+            total_thing_count,
+            total_entity_count,
+            total_relation_count,
+            total_attribute_count,
+            total_role_count,
+            total_has_count,
+            entity_counts,
+            relation_counts,
+            attribute_counts,
+            role_counts,
+            has_attribute_counts,
+            attribute_owner_counts,
+            role_player_counts,
+            relation_role_counts,
+            relation_role_player_counts,
+            player_role_relation_counts,
+            links_index_counts,
+        } = bincode::deserialize(&serialized).unwrap();
+
+        assert_eq!(encoding_version, StatisticsEncodingVersion::V1);
+        assert_eq!(sequence_number, SequenceNumber::new(42));
+        assert_eq!(last_durable_write_sequence_number, SequenceNumber::new(42));
+        assert_eq!(last_durable_write_total_count, Counts::from_visible(5));
+        assert_eq!(total_count, Counts::from_visible(100));
+        assert_eq!(total_thing_count, Counts::from_visible(90));
+        assert_eq!(total_entity_count, Counts::from_visible(30));
+        assert_eq!(total_relation_count, Counts::from_visible(40));
+        assert_eq!(total_attribute_count, Counts::from_visible(20));
+        assert_eq!(total_role_count, Counts::from_visible(5));
+        assert_eq!(total_has_count, Counts::from_visible(15));
+
+        assert_eq!(entity_counts.get(&entity_type).copied(), Some(Counts::from_visible(10)),);
+        assert_eq!(relation_counts.get(&relation_type).copied(), Some(Counts::from_visible(20)),);
+        assert_eq!(attribute_counts.get(&attribute_type).copied(), Some(Counts::from_visible(5)),);
+        assert_eq!(role_counts.get(&role_type).copied(), Some(Counts::from_visible(2)),);
+
+        assert_eq!(
+            has_attribute_counts.get(&entity_type.into_object_type()),
+            Some(&HashMap::from([(attribute_type, Counts::from_visible(3))])),
+        );
+        assert_eq!(
+            attribute_owner_counts.get(&attribute_type),
+            Some(&HashMap::from([(entity_type.into_object_type(), Counts::from_visible(3))])),
+        );
+        assert_eq!(
+            role_player_counts.get(&entity_type.into_object_type()),
+            Some(&HashMap::from([(role_type, Counts::from_visible(2))])),
+        );
+        assert_eq!(
+            relation_role_counts.get(&relation_type),
+            Some(&HashMap::from([(role_type, Counts::from_visible(2))])),
+        );
+        assert_eq!(
+            relation_role_player_counts.get(&relation_type),
+            Some(&HashMap::from([(
+                role_type,
+                HashMap::from([(entity_type.into_object_type(), Counts::from_visible(2))])
+            )])),
+        );
+        assert_eq!(
+            player_role_relation_counts.get(&entity_type.into_object_type()),
+            Some(&HashMap::from([(role_type, HashMap::from([(relation_type, Counts::from_visible(2))]))])),
+        );
+        assert_eq!(
+            links_index_counts.get(&entity_type.into_object_type()),
+            Some(&HashMap::from([(entity_type.into_object_type(), Counts::from_visible(2))])),
+        );
     }
 }

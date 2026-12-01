@@ -62,7 +62,7 @@ pub mod deltas;
 mod serialise;
 mod sync;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u64)]
 pub enum StatisticsEncodingVersion {
     V0 = 0,
