@@ -916,24 +916,51 @@ impl Statistics {
         largest
     }
 
-    pub fn reset(&mut self, sequence_number: SequenceNumber) {
-        self.sequence_number = sequence_number;
-        self.total_count = Counts::new();
-        self.total_thing_count = Counts::new();
-        self.total_entity_count = Counts::new();
-        self.total_relation_count = Counts::new();
-        self.total_attribute_count = Counts::new();
-        self.total_role_count = Counts::new();
-        self.total_has_count = Counts::new();
-        self.entity_counts.clear();
-        self.relation_counts.clear();
-        self.attribute_counts.clear();
-        self.role_counts.clear();
-        self.has_attribute_counts.clear();
-        self.attribute_owner_counts.clear();
-        self.role_player_counts.clear();
-        self.relation_role_counts.clear();
-        self.links_index_counts.clear();
+    pub fn reset(&mut self, sequence_number_: SequenceNumber) {
+        let Self {
+            encoding_version: _,
+            sequence_number,
+            last_durable_write_sequence_number: _,
+            last_durable_write_total_count: _,
+            total_count,
+            total_thing_count,
+            total_entity_count,
+            total_relation_count,
+            total_attribute_count,
+            total_role_count,
+            total_has_count,
+            entity_counts,
+            relation_counts,
+            attribute_counts,
+            role_counts,
+            has_attribute_counts,
+            attribute_owner_counts,
+            role_player_counts,
+            relation_role_counts,
+            relation_role_player_counts,
+            player_role_relation_counts,
+            links_index_counts,
+        } = self;
+
+        *sequence_number = sequence_number_;
+        *total_count = Counts::new();
+        *total_thing_count = Counts::new();
+        *total_entity_count = Counts::new();
+        *total_relation_count = Counts::new();
+        *total_attribute_count = Counts::new();
+        *total_role_count = Counts::new();
+        *total_has_count = Counts::new();
+        entity_counts.clear();
+        relation_counts.clear();
+        attribute_counts.clear();
+        role_counts.clear();
+        has_attribute_counts.clear();
+        attribute_owner_counts.clear();
+        role_player_counts.clear();
+        relation_role_counts.clear();
+        relation_role_player_counts.clear();
+        player_role_relation_counts.clear();
+        links_index_counts.clear();
     }
 }
 
