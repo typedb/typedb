@@ -14,6 +14,7 @@ use std::{
 
 use concept::{
     error::{ConceptReadError, ConceptWriteError},
+    rbac::RBACError,
     type_::type_manager::type_cache::TypeCacheCreateError,
 };
 use database::{
@@ -496,6 +497,8 @@ fn concept_write_origin(error: &ConceptWriteError) -> ErrorOrigin {
 
         ConceptWriteError::ConceptRead { typedb_source } => concept_read_origin(typedb_source),
 
+        ConceptWriteError::RBACError { typedb_source } => rbac_origin(typedb_source),
+
         ConceptWriteError::UnimplementedLanguageFeatureCascade { .. } => ErrorOrigin::Request,
     }
 }
@@ -527,6 +530,18 @@ fn permission_management_origin(error: &PermissionManagementError) -> ErrorOrigi
         | PermissionManagementError::GranteeDidNotHaveRevokedSystemPermission { .. }
         | PermissionManagementError::GranteeDidNotHaveRevokedDatabasePermission { .. }
         | PermissionManagementError::GranteeDidNotHaveRevokedRole { .. } => ErrorOrigin::Request,
+    }
+}
+
+fn rbac_origin(error: &RBACError) -> ErrorOrigin {
+    match error {
+        RBACError::SnapshotGet { .. }
+        | RBACError::SnapshotIterate { .. }
+        | RBACError::CreateRBACRoleEncoding { .. } => ErrorOrigin::System,
+
+        RBACError::RBACRoleAlreadyExists { .. } | RBACError::RBACRoleDidNotHaveRemovedAccess { .. } => {
+            ErrorOrigin::Request
+        }
     }
 }
 

@@ -12,7 +12,6 @@ use std::{
 };
 
 use durability::properties::WALProperties;
-use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use storage::properties::StorageProperties;
 use versioning::{ExtendableVersion, IncompatibleVersion, ServerSupportedVersion};

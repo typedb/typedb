@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use concept::{thing::thing_manager::ThingManager, type_::type_manager::TypeManager};
+use concept::{rbac::rbac_manager::RBACManager, thing::thing_manager::ThingManager, type_::type_manager::TypeManager};
 use database::{
     Database,
     transaction::{
@@ -35,6 +35,7 @@ pub(crate) struct PartialTx {
     pub(crate) type_manager: Arc<TypeManager>,
     pub(crate) thing_manager: Arc<ThingManager>,
     pub(crate) function_manager: Arc<FunctionManager>,
+    pub(crate) rbac_manager: Arc<RBACManager>,
     pub(crate) query_manager: Arc<QueryManager>,
     pub(crate) database: DatabaseDropGuard<WALClient>,
     pub(crate) transaction_options: TransactionOptions,
@@ -79,6 +80,7 @@ impl UnifiedTransactionView for TransactionWrite<WALClient> {
             type_manager,
             thing_manager,
             function_manager,
+            rbac_manager,
             query_manager,
             database,
             transaction_options,
@@ -90,6 +92,7 @@ impl UnifiedTransactionView for TransactionWrite<WALClient> {
                 type_manager,
                 thing_manager,
                 function_manager,
+                rbac_manager,
                 query_manager,
                 database,
                 transaction_options,
@@ -103,6 +106,7 @@ impl UnifiedTransactionView for TransactionWrite<WALClient> {
             type_manager,
             thing_manager,
             function_manager,
+            rbac_manager,
             query_manager,
             database,
             transaction_options,
@@ -113,6 +117,7 @@ impl UnifiedTransactionView for TransactionWrite<WALClient> {
             type_manager,
             thing_manager,
             function_manager,
+            rbac_manager,
             query_manager,
             database,
             transaction_options,
@@ -153,6 +158,7 @@ impl UnifiedTransactionView for TransactionRead<WALClient> {
             type_manager,
             thing_manager,
             function_manager,
+            rbac_manager,
             query_manager,
             database,
             transaction_options,
@@ -162,6 +168,7 @@ impl UnifiedTransactionView for TransactionRead<WALClient> {
             type_manager,
             thing_manager,
             function_manager,
+            rbac_manager,
             query_manager,
             database,
             transaction_options,
@@ -175,6 +182,7 @@ impl UnifiedTransactionView for TransactionRead<WALClient> {
             type_manager,
             thing_manager,
             function_manager,
+            rbac_manager,
             query_manager,
             database,
             transaction_options,
@@ -185,6 +193,7 @@ impl UnifiedTransactionView for TransactionRead<WALClient> {
             type_manager,
             thing_manager,
             function_manager,
+            rbac_manager,
             query_manager,
             database,
             transaction_options,

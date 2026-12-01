@@ -5317,6 +5317,7 @@ dependencies = [
  "test_utils",
  "tokio",
  "typeql",
+ "user",
 ]
 
 [[package]]
@@ -6212,7 +6213,7 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 [[package]]
 name = "typeql"
 version = "0.0.0"
-source = "git+https://github.com/typedb/typeql?rev=4c37fe7d62a59e54623e5b554f0e11f9d45aa610#4c37fe7d62a59e54623e5b554f0e11f9d45aa610"
+source = "git+https://github.com/krishnangovindraj/typeql?rev=2e93933a80c6e71ab44a710f0ada260f628eeee9#2e93933a80c6e71ab44a710f0ada260f628eeee9"
 dependencies = [
  "chrono",
  "itertools 0.14.0",

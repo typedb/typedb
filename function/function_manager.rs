@@ -320,7 +320,9 @@ impl FunctionManager {
                     | Infix::PropertyOrdering
                     | Infix::PropertyRelationTypeIndependent
                     | Infix::PropertyHasOrder
-                    | Infix::PropertyLinksOrder => {
+                    | Infix::PropertyLinksOrder
+                    | Infix::RBACReadType
+                    | Infix::RBACWriteType => {
                         unreachable!("Retrieved unexpected infixes while reading annotations.")
                     }
                 }
