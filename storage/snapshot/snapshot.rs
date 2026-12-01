@@ -372,7 +372,7 @@ impl<D> ReadableSnapshot for ReadSnapshot<D> {
         &self,
         storage_counters: StorageCounters,
     ) -> impl for<'a> LendingIterator<Item<'a> = <MVCCResolvedRangeIterator as LendingIterator>::Item<'a>> {
-        self.storage.clone().iterate_all(self.open_sequence_number, storage_counters)
+        self.storage.iterate_all(self.open_sequence_number, storage_counters)
     }
 
     fn iterate_range<const PS: usize>(
@@ -544,7 +544,7 @@ impl<D> ReadableSnapshot for WriteSnapshot<D> {
         &self,
         storage_counters: StorageCounters,
     ) -> impl for<'a> LendingIterator<Item<'a> = <MVCCResolvedRangeIterator as LendingIterator>::Item<'a>> {
-        self.storage.clone().iterate_all(self.open_sequence_number, storage_counters)
+        self.storage.iterate_all(self.open_sequence_number, storage_counters)
     }
 
     fn iterate_range_in_lookup_mode<const PS: usize>(
@@ -761,7 +761,7 @@ impl<D> ReadableSnapshot for SchemaSnapshot<D> {
         &self,
         storage_counters: StorageCounters,
     ) -> impl for<'a> LendingIterator<Item<'a> = <MVCCResolvedRangeIterator as LendingIterator>::Item<'a>> {
-        self.storage.clone().iterate_all(self.open_sequence_number, storage_counters)
+        self.storage.iterate_all(self.open_sequence_number, storage_counters)
     }
 
     fn iterate_range_in_lookup_mode<const PS: usize>(

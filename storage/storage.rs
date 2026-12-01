@@ -529,7 +529,7 @@ impl<Durability> MVCCStorage<Durability> {
     }
 
     pub fn iterate_all(
-        self: Arc<Self>,
+        &self,
         open_sequence_number: SequenceNumber,
         storage_counters: StorageCounters,
     ) -> StorageIterator {
@@ -749,7 +749,7 @@ pub struct StorageIterator {
 
 impl StorageIterator {
     pub fn new<D>(
-        storage: Arc<MVCCStorage<D>>,
+        storage: &MVCCStorage<D>,
         open_sequence_number: SequenceNumber,
         storage_counters: StorageCounters,
     ) -> Self {
@@ -758,7 +758,7 @@ impl StorageIterator {
             .iter()
             .map(|ks| {
                 Peekable::new(MVCCResolvedRangeIterator::new(
-                    &storage,
+                    storage,
                     &IteratorPool::new(),
                     &KeyRange::new_within(
                         StorageKey::Array(StorageKeyArray::new_raw(ks.id(), ByteArray::<0>::zeros(0))),
