@@ -102,10 +102,12 @@ impl Seekable<[u8]> for MVCCResolvedRangeIterator {
     }
 }
 
+type FilterFn = dyn for<'a, 'b> FnHktHelper<&'a Result<MVCCResolvedKeyValue<'b>, MVCCReadError>, bool>;
+
 struct FilterPred(for<'a, 'b> fn(&'a Result<MVCCResolvedKeyValue<'b>, MVCCReadError>) -> bool);
 
-impl Borrow<dyn for<'a, 'b> FnHktHelper<&'a Result<MVCCResolvedKeyValue<'b>, MVCCReadError>, bool>> for FilterPred {
-    fn borrow(&self) -> &dyn for<'a, 'b> FnHktHelper<&'a Result<MVCCResolvedKeyValue<'b>, MVCCReadError>, bool> {
+impl Borrow<FilterFn> for FilterPred {
+    fn borrow(&self) -> &FilterFn {
         &self.0
     }
 }
@@ -136,7 +138,7 @@ impl MVCCVisibleRangeIterator {
         MVCCVisibleRangeIterator {
             iterator: Peekable::new(
                 MVCCResolvedRangeIterator::new(storage, iterpool, range, open_sequence_number, storage_counters)
-                    .filter::<FilterPred, dyn for<'a, 'b> FnHktHelper<&'a Result<MVCCResolvedKeyValue<'b>, MVCCReadError>, bool>>(FilterPred(pred)),
+                    .filter::<FilterPred, FilterFn>(FilterPred(pred)),
             ),
         }
     }
