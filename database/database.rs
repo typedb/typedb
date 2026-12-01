@@ -5,6 +5,7 @@
  */
 
 use std::{
+    cmp::Eq,
     collections::{BTreeMap, VecDeque},
     ffi::OsString,
     fmt, fs,
@@ -52,7 +53,9 @@ use function::{FunctionError, function_cache::FunctionCache};
 use itertools::Itertools;
 use options::MvccCleanupStrategy;
 use query::query_cache::QueryCache;
+use rand::RngCore;
 use resource::constants::database::{CHECKPOINT_INTERVAL, CLEANUP_WAKEUP_INTERVAL, STATISTICS_UPDATE_INTERVAL};
+use serde::{Deserialize, Serialize};
 use storage::{
     MVCCStorage, StorageDeleteError, StorageOpenError, StorageResetError,
     durability_client::{DurabilityClient, DurabilityClientError, WALClient},
@@ -83,12 +86,14 @@ pub(super) struct Schema {
     pub(super) rbac_cache: Arc<RBACCache>,
 }
 
-#[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Hash)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Eq, PartialEq)]
+#[serde(transparent)]
 pub struct DatabaseUid(u64);
 
 impl DatabaseUid {
-    pub fn new(id: u64) -> DatabaseUid {
-        Self(id)
+    pub(crate) fn next_random() -> Self {
+        // Keep within i64 range so we can store in a TypeDB integer.
+        Self(rand::thread_rng().next_u64() >> 1)
     }
 
     pub fn as_u64(&self) -> u64 {
@@ -622,11 +627,7 @@ impl Database<WALClient> {
     }
 
     pub fn database_id(&self) -> DatabaseUid {
-        // TODO: Replace with one read from the properties file.
-        use std::hash::{DefaultHasher, Hasher};
-        let mut s = DefaultHasher::new();
-        self.name.hash(&mut s);
-        DatabaseUid(s.finish() >> 1)
+        self.properties.database_id()
     }
 
     fn checkpoint(&self) -> Result<(), CheckpointCreateError> {
