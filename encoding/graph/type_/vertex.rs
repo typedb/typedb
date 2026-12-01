@@ -16,10 +16,9 @@ use storage::{
 use crate::{
     AsBytes, EncodingKeyspace, Keyable, Prefixed,
     error::EncodingError,
-    graph::Typed,
+    graph::{Typed, type_::Kind},
     layout::prefix::{Prefix, PrefixID},
 };
-
 // TODO: we could make all Type constructs contain plain byte arrays, since they will always be 64 bytes (BUFFER_KEY_INLINE), then make Types all Copy
 //       However, we should benchmark this first, since 64 bytes may be better off referenced
 
@@ -61,6 +60,16 @@ impl TypeVertex {
         let mut be_bytes = [0; 4];
         be_bytes[1..].copy_from_slice(&bytes);
         Some(Self { value: u32::from_be_bytes(be_bytes) })
+    }
+
+    pub fn kind(&self) -> Kind {
+        match self.prefix() {
+            Prefix::VertexEntityType => Kind::Entity,
+            Prefix::VertexRelationType => Kind::Relation,
+            Prefix::VertexAttributeType => Kind::Attribute,
+            Prefix::VertexRoleType => Kind::Role,
+            other => unreachable!("Invalid prefix: {:?}", other),
+        }
     }
 }
 

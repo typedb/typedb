@@ -35,6 +35,7 @@ use validation::{commit_time_validation::CommitTimeValidation, operation_time_va
 
 use crate::{
     error::{ConceptReadError, ConceptWriteError},
+    rbac::rbac_manager::RBACManager,
     thing::thing_manager::ThingManager,
     type_::{
         Capability, Independent, KindAPI, ObjectTypeAPI, Ordering, OwnerAPI, PlayerAPI, TypeAPI, TypeQLSyntax,
@@ -1548,6 +1549,9 @@ impl TypeManager {
         for annotation in TypeReader::get_type_annotations_declared(snapshot, type_)? {
             self.unset_type_annotation(snapshot, type_, annotation.into().category())?;
         }
+        RBACManager::delete_accesses_on_type(snapshot, type_)
+            .map_err(|typedb_source| Box::new(ConceptWriteError::RBACError { typedb_source }))?;
+
         self.unset_supertype(snapshot, type_)?;
         TypeWriter::storage_delete_label(snapshot, type_);
         TypeWriter::storage_delete_vertex(snapshot, type_);

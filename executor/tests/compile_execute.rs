@@ -19,6 +19,7 @@ use compiler::{
     },
 };
 use concept::{
+    rbac::rbac_manager::RBACManager,
     thing::{statistics::Statistics, thing_manager::ThingManager},
     type_::type_manager::TypeManager,
 };
@@ -64,10 +65,20 @@ fn setup(
 
     let query_manager = QueryManager::new(None);
     let function_manager = FunctionManager::new(Arc::new(DefinitionKeyGenerator::new()), None);
+    let rbac_manager = RBACManager::new(Arc::new(RBACVertexGenerator::new()), None);
     let mut snapshot = storage.clone().open_snapshot_schema();
     let define = typeql::parse_query(schema).unwrap().into_structure().into_schema();
     query_manager
-        .execute_schema(&mut snapshot, &type_manager, &thing_manager, &function_manager, &define, schema, None)
+        .execute_schema(
+            &mut snapshot,
+            &type_manager,
+            &thing_manager,
+            &function_manager,
+            &rbac_manager,
+            &define,
+            schema,
+            None,
+        )
         .unwrap();
     snapshot.commit(&mut CommitProfile::disabled()).unwrap();
 

@@ -7,7 +7,9 @@
 use std::{
     collections::{BTreeMap, VecDeque},
     ffi::OsString,
-    fmt, fs, io, mem,
+    fmt, fs,
+    hash::Hash,
+    io, mem,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard, RwLock, TryLockError,
@@ -17,6 +19,7 @@ use std::{
 };
 
 use concept::{
+    rbac::rbac_cache::RBACCache,
     thing::{
         cleanup::{CleanupIntervals, CleanupRecord},
         statistics::{Statistics, StatisticsError, deltas::CommitDeltas},
@@ -77,6 +80,20 @@ pub(super) struct Schema {
     pub(super) thing_statistics: Arc<Statistics>,
     pub(super) type_cache: Arc<TypeCache>,
     pub(super) function_cache: Arc<FunctionCache>,
+    pub(super) rbac_cache: Arc<RBACCache>,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub struct DatabaseUid(u64);
+
+impl DatabaseUid {
+    pub fn new(id: u64) -> DatabaseUid {
+        Self(id)
+    }
+
+    pub fn as_u64(&self) -> u64 {
+        self.0
+    }
 }
 
 type ReservationRequestId = u64;
@@ -199,6 +216,10 @@ impl<D> Database<D> {
 
     pub fn name_arc(&self) -> Arc<str> {
         self.name.clone()
+    }
+
+    pub fn rbac_cache(&self) -> Arc<RBACCache> {
+        self.schema.read().expect("Schema lock is poisoned").rbac_cache.clone()
     }
 
     // Must be called before serving write transactions in case the storage was modified with
@@ -378,7 +399,9 @@ impl Database<WALClient> {
             .map_err(|error| FunctionCacheInitialise { typedb_source: *error })?,
         );
 
-        let schema = Arc::new(RwLock::new(Schema { thing_statistics, type_cache, function_cache }));
+        let rbac_cache = Arc::new(RBACCache::new(storage.clone(), SequenceNumber::MIN));
+
+        let schema = Arc::new(RwLock::new(Schema { thing_statistics, type_cache, function_cache, rbac_cache }));
         let schema_write_transaction_exclusivity = Arc::new(Mutex::new(SchemaWriteTransactionState::new()));
 
         let query_cache = Arc::new(QueryCache::new());
@@ -520,6 +543,7 @@ impl Database<WALClient> {
             )
             .map_err(|error| FunctionCacheInitialise { typedb_source: *error })?,
         );
+        let rbac_cache = Arc::new(RBACCache::new(storage.clone(), wal_last_sequence_number));
 
         let checkpoint_sequence_number = match checkpoint {
             None => SequenceNumber::MIN,
@@ -531,7 +555,7 @@ impl Database<WALClient> {
             }
         };
 
-        let schema = Arc::new(RwLock::new(Schema { thing_statistics, type_cache, function_cache }));
+        let schema = Arc::new(RwLock::new(Schema { thing_statistics, type_cache, function_cache, rbac_cache }));
         let schema_write_transaction_exclusivity = Arc::new(Mutex::new(SchemaWriteTransactionState::new()));
 
         let query_cache = Arc::new(QueryCache::new());
@@ -595,6 +619,14 @@ impl Database<WALClient> {
         database.prepare_for_writes().map_err(|typedb_source| DatabaseOpenError::Encoding { source: typedb_source })?;
         event!(Level::TRACE, "Finished loading database '{}'", &name);
         Ok(database)
+    }
+
+    pub fn database_id(&self) -> DatabaseUid {
+        // TODO: Replace with one read from the properties file.
+        use std::hash::{DefaultHasher, Hasher};
+        let mut s = DefaultHasher::new();
+        self.name.hash(&mut s);
+        DatabaseUid(s.finish() >> 1)
     }
 
     fn checkpoint(&self) -> Result<(), CheckpointCreateError> {

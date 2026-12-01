@@ -9,6 +9,7 @@
 use answer::Type;
 use concept::{
     error::ConceptReadError,
+    rbac::RBACAccess,
     type_::{
         ObjectTypeAPI, Ordering, OwnerAPI, PlayerAPI, TypeAPI, attribute_type::AttributeType, entity_type::EntityType,
         object_type::ObjectType, owns::Owns, plays::Plays, relates::Relates, relation_type::RelationType,
@@ -16,15 +17,15 @@ use concept::{
     },
 };
 use encoding::{
-    graph::definition::definition_key::DefinitionKey,
+    graph::{definition::definition_key::DefinitionKey, rbac::RBACAccessRW},
     value::{label::Label, value_type::ValueType},
 };
 use error::typedb_error;
-use storage::snapshot::{ReadableSnapshot, WritableSnapshot};
+use storage::snapshot::ReadableSnapshot;
 use typeql::{
     TypeRef, TypeRefAny,
     common::{Span, Spanned, error::TypeQLError},
-    schema::definable::struct_::Field,
+    schema::definable::{rbac::RBACAccessTarget, struct_::Field},
     type_::{BuiltinValueType, NamedType, NamedTypeAny, NamedTypeOptional},
 };
 
@@ -88,7 +89,7 @@ pub(crate) fn get_struct_field_value_type_optionality(
 }
 
 pub(crate) fn resolve_typeql_type(
-    snapshot: &impl WritableSnapshot,
+    snapshot: &impl ReadableSnapshot,
     type_manager: &TypeManager,
     label: &Label,
 ) -> Result<Type, Box<SymbolResolutionError>> {
@@ -106,7 +107,7 @@ pub(crate) fn resolve_typeql_type(
 }
 
 pub(crate) fn try_resolve_typeql_type(
-    snapshot: &impl WritableSnapshot,
+    snapshot: &impl ReadableSnapshot,
     type_manager: &TypeManager,
     label: &Label,
 ) -> Result<Option<Type>, Box<ConceptReadError>> {
@@ -543,6 +544,52 @@ pub(crate) fn try_resolve_plays_role_label(
         None => object_type.get_plays_role_name(snapshot, type_manager, label.name.as_str()),
     }
 }
+pub(crate) fn resolve_rbac_access(
+    snapshot: &impl ReadableSnapshot,
+    type_manager: &TypeManager,
+    access_kind: RBACAccessRW,
+    target: &RBACAccessTarget,
+) -> Result<RBACAccess, Box<SymbolResolutionError>> {
+    match target {
+        RBACAccessTarget::Label { label, .. } => {
+            let type_label = Label::parse_from(checked_identifier(&label.ident)?, label.span());
+            resolve_rbac_type_access(snapshot, type_manager, access_kind, &type_label)
+        }
+        RBACAccessTarget::ScopedLabel { label, span } => {
+            let checked_scope = checked_identifier(&label.scope.ident)?;
+            let checked_name = checked_identifier(&label.name.ident)?;
+            let role_type_label = Label::build_scoped(checked_name, checked_scope, *span);
+            let role_type = resolve_role_type(snapshot, type_manager, &role_type_label)?;
+            match access_kind {
+                RBACAccessRW::Read => Ok(RBACAccess::ReadRoleType(role_type)),
+                RBACAccessRW::Write => Ok(RBACAccess::WriteRoleType(role_type)),
+            }
+        }
+    }
+}
+
+pub(crate) fn resolve_rbac_type_access(
+    snapshot: &impl ReadableSnapshot,
+    type_manager: &TypeManager,
+    access_kind: RBACAccessRW,
+    type_label: &Label,
+) -> Result<RBACAccess, Box<SymbolResolutionError>> {
+    let resolved_type = resolve_typeql_type(snapshot, type_manager, &type_label)?;
+    let access = match (access_kind, resolved_type) {
+        (RBACAccessRW::Read, Type::Entity(t)) => RBACAccess::ReadObject(ObjectType::Entity(t)),
+        (RBACAccessRW::Write, Type::Entity(t)) => RBACAccess::WriteObject(ObjectType::Entity(t)),
+
+        (RBACAccessRW::Read, Type::Relation(t)) => RBACAccess::ReadObject(ObjectType::Relation(t)),
+        (RBACAccessRW::Write, Type::Relation(t)) => RBACAccess::WriteObject(ObjectType::Relation(t)),
+
+        (RBACAccessRW::Read, Type::Attribute(t)) => RBACAccess::ReadAttribute(t),
+        (RBACAccessRW::Write, Type::Attribute(t)) => RBACAccess::WriteAttribute(t),
+
+        (RBACAccessRW::Read, Type::RoleType(t)) => RBACAccess::ReadRoleType(t),
+        (RBACAccessRW::Write, Type::RoleType(t)) => RBACAccess::WriteRoleType(t),
+    };
+    Ok(access)
+}
 
 typedb_error! {
     pub SymbolResolutionError(component = "Symbol resolution", prefix = "SYR") {
@@ -562,5 +609,6 @@ typedb_error! {
         UnexpectedConceptRead(15, "Unexpected concept read error.", typedb_source: Box<ConceptReadError>, source_span: Option<Span>),
         IllegalKeywordAsIdentifier(16, "The reserved keyword '{identifier}' cannot be used as an identifier.", identifier: typeql::Identifier, source_span: Option<Span>),
         SubNotFound(17, "The type '{subtype_label}' does not subtype '{supertype_label}'.", subtype_label: Label, supertype_label: Label, source_span: Option<Span>),
+        RBACRoleNotFound(18, "The RBAC role '{name}' was not found.", name: String, source_span: Option<Span>),
     }
 }

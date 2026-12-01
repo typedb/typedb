@@ -9,6 +9,7 @@ use std::collections::HashSet;
 use answer::Type as TypeEnum;
 use concept::{
     error::{ConceptReadError, ConceptWriteError},
+    rbac::{RBACError, rbac_manager::RBACManager},
     thing::thing_manager::ThingManager,
     type_::{
         Capability, KindAPI, Ordering, OwnerAPI, PlayerAPI, TypeAPI,
@@ -24,7 +25,7 @@ use concept::{
     },
 };
 use encoding::{
-    graph::{definition::r#struct::StructDefinitionField, type_::Kind},
+    graph::{definition::r#struct::StructDefinitionField, rbac::RBACAccessRW, type_::Kind},
     value::{label::Label, value_type::ValueType},
 };
 use error::typedb_error;
@@ -38,6 +39,7 @@ use typeql::{
     query::schema::Define,
     schema::definable::{
         Struct, Type,
+        rbac::{RBACAccess, RBACAccessTarget},
         struct_::Field,
         type_::{Capability as TypeQLCapability, CapabilityBase, capability::Relates as TypeQLRelates},
     },
@@ -48,9 +50,9 @@ use typeql::{
 use crate::{
     definable_resolution::{
         SymbolResolutionError, filter_variants, get_struct_field_value_type_optionality, resolve_attribute_type,
-        resolve_relates, resolve_relates_declared, resolve_role_type, resolve_struct_definition_key,
-        resolve_typeql_type, resolve_value_type, try_resolve_typeql_type, type_ref_to_label_and_ordering,
-        type_to_object_type,
+        resolve_rbac_access, resolve_relates, resolve_relates_declared, resolve_role_type,
+        resolve_struct_definition_key, resolve_typeql_type, resolve_value_type, try_resolve_typeql_type,
+        type_ref_to_label_and_ordering, type_to_object_type,
     },
     definable_status::{
         DefinableStatus, DefinableStatusMode, get_capability_annotation_status, get_owns_status, get_plays_status,
@@ -84,12 +86,14 @@ pub(crate) fn execute(
     type_manager: &TypeManager,
     thing_manager: &ThingManager,
     function_manager: &FunctionManager,
+    rbac_manager: &RBACManager,
     define: &Define,
     storage_counters: StorageCounters,
 ) -> Result<(), DefineError> {
     process_struct_definitions(snapshot, type_manager, &define.definables)?;
-    process_type_definitions(snapshot, type_manager, thing_manager, &define.definables, storage_counters)?;
+    process_type_definitions(snapshot, type_manager, thing_manager, &define.definables, storage_counters.clone())?;
     process_function_definitions(snapshot, function_manager, &define.definables)?;
+    process_role_definitions(snapshot, type_manager, rbac_manager, &define.definables, storage_counters.clone())?;
     Ok(())
 }
 
@@ -148,6 +152,67 @@ fn process_function_definitions(
             .define_functions(snapshot, functions)
             .map_err(|err| DefineError::FunctionDefinition { typedb_source: *err })?;
     }
+    Ok(())
+}
+
+fn process_role_definitions(
+    snapshot: &mut impl WritableSnapshot,
+    type_manager: &TypeManager,
+    rbac_manager: &RBACManager,
+    definables: &[Definable],
+    storage_counters: StorageCounters,
+) -> Result<(), DefineError> {
+    filter_variants!(Definable::RBACDeclaration : definables).try_for_each(|rbac| {
+        if rbac.kind.is_some() {
+            let role_name = checked_identifier(&rbac.identifier)?;
+            let existing_opt =
+                rbac_manager.get_rbac_role(snapshot, role_name, storage_counters.clone()).map_err(|typedb_source| {
+                    DefineError::CreateRBACRole {
+                        role_name: role_name.to_owned(),
+                        source_span: rbac.span(),
+                        typedb_source,
+                    }
+                })?;
+            if existing_opt.is_some() {
+                // Idempotence
+                return Ok(());
+            }
+            rbac_manager.create_rbac_role(snapshot, role_name, storage_counters.clone()).map_err(|typedb_source| {
+                DefineError::CreateRBACRole { role_name: role_name.to_owned(), source_span: rbac.span(), typedb_source }
+            })?;
+        }
+        Ok(())
+    })?;
+    filter_variants!(Definable::RBACDeclaration : definables).try_for_each(|rbac| {
+        let role_name = checked_identifier(&rbac.identifier)?;
+        let resolved_role = rbac_manager
+            .get_rbac_role(snapshot, &role_name, storage_counters.clone())
+            .map_err(|typedb_source| DefineError::UnexpectedRBACManagementError { typedb_source })?
+            .ok_or_else(|| DefineError::SymbolResolution {
+                typedb_source: Box::new(SymbolResolutionError::RBACRoleNotFound {
+                    name: role_name.to_owned(),
+                    source_span: rbac.identifier.span(),
+                }),
+            })?;
+        rbac.type_access.iter().try_for_each(|typeql_access| {
+            let (access_kind, targets) = match typeql_access {
+                RBACAccess::Read(targets) => (RBACAccessRW::Read, targets),
+                RBACAccess::Write(targets) => (RBACAccessRW::Write, targets),
+            };
+            targets.iter().try_for_each(|target| {
+                let access = resolve_rbac_access(snapshot, type_manager, access_kind, &target)
+                    .map_err(|typedb_source| DefineError::SymbolResolution { typedb_source })?;
+                rbac_manager.set_rbac_access(snapshot, resolved_role, access, storage_counters.clone()).map_err(
+                    |typedb_source| DefineError::CreateRBACAccess {
+                        role_name: role_name.to_owned(),
+                        target: target.clone(),
+                        source_span: target.span(),
+                        typedb_source,
+                    },
+                )
+            })
+        })
+    })?;
     Ok(())
 }
 
@@ -1420,5 +1485,21 @@ typedb_error! {
             typedb_source: FunctionError
         ),
         IllegalKeywordAsIdentifier(31, "The reserved keyword \"{identifier}\" cannot be used as an identifier.", identifier: typeql::Identifier),
+        CreateRBACRole(
+            32,
+            "An error occurred when creating the RBAC role: '{role_name}'",
+            role_name: String,
+            source_span: Option<Span>,
+            typedb_source: Box<RBACError>
+        ),
+        CreateRBACAccess(
+            33,
+            "An error occurred when granting the RBAC role: '{role_name}' access to: '{target}'",
+            role_name: String,
+            target: RBACAccessTarget,
+            source_span: Option<Span>,
+            typedb_source: Box<RBACError>
+        ),
+        UnexpectedRBACManagementError(34, "RBAC management error. ", typedb_source: Box<RBACError>),
     }
 }
