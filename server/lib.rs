@@ -581,7 +581,8 @@ impl Server {
 
     async fn print_unless_blocked(message: String) {
         let (printed_sender, printed) = oneshot::channel();
-        thread::spawn(move || {
+        // A print that stays blocked keeps the standard output locked: anything printed after it blocks too
+        let _ = thread::Builder::new().spawn(move || {
             safe_println!("{message}");
             let _ = printed_sender.send(());
         });

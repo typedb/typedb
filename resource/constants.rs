@@ -56,13 +56,14 @@ pub mod server {
     pub const SYSTEM_FILE_PREFIX: &str = system_file_prefix!();
 
     pub const GRPC_CONNECTION_KEEPALIVE: Duration = Duration::from_secs(2 * SECONDS_IN_HOUR);
-    pub const SHUTDOWN_MESSAGE_TIMEOUT: Duration = Duration::from_secs(1);
 
     pub const GRPC_MAX_MESSAGE_SIZE: usize = GB as usize;
 
     pub const HTTP_MAX_MESSAGE_SIZE: usize = GB as usize;
 
     pub const MAX_CONCURRENT_IMPORTS: usize = 8;
+
+    pub const SHUTDOWN_MESSAGE_TIMEOUT: Duration = Duration::from_secs(1);
 
     // TODO: Maybe we start moving these options to separate crates?
     pub const DEFAULT_PREFETCH_SIZE: usize = 32;
