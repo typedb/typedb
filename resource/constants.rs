@@ -56,6 +56,7 @@ pub mod server {
     pub const SYSTEM_FILE_PREFIX: &str = system_file_prefix!();
 
     pub const GRPC_CONNECTION_KEEPALIVE: Duration = Duration::from_secs(2 * SECONDS_IN_HOUR);
+    pub const SHUTDOWN_MESSAGE_TIMEOUT: Duration = Duration::from_secs(1);
 
     pub const GRPC_MAX_MESSAGE_SIZE: usize = GB as usize;
 

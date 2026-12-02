@@ -14,6 +14,7 @@ use std::{
     path::{Path, PathBuf},
     pin::Pin,
     sync::Arc,
+    thread,
 };
 
 use axum_server::{Handle, tls_rustls::RustlsConfig};
@@ -27,14 +28,20 @@ use resource::{
         common::{GB, STUDIO_URL},
         server::{
             DISTRIBUTION_INFO, GRPC_CONNECTION_KEEPALIVE, GRPC_MAX_MESSAGE_SIZE, HTTP_MAX_MESSAGE_SIZE,
-            SERVER_ID_ALPHABET, SERVER_ID_FILE_NAME, SERVER_ID_LENGTH,
+            SERVER_ID_ALPHABET, SERVER_ID_FILE_NAME, SERVER_ID_LENGTH, SHUTDOWN_MESSAGE_TIMEOUT,
         },
     },
     distribution_info::DistributionInfo,
     server_info::{EndpointInfo, ServingInfo},
     system_info::SystemInfo,
 };
-use tokio::sync::watch::{Receiver, Sender, channel};
+use tokio::{
+    sync::{
+        oneshot,
+        watch::{Receiver, Sender, channel},
+    },
+    time::timeout,
+};
 use tracing::info;
 
 use crate::{
@@ -559,7 +566,7 @@ impl Server {
     fn spawn_shutdown_handler(shutdown_sender: Sender<()>) {
         tokio::spawn(async move {
             let initial_signal = Self::wait_for_shutdown_signal().await;
-            safe_println!("\nReceived {initial_signal}. Initiating shutdown...");
+            Self::print_unless_blocked(format!("\nReceived {initial_signal}. Initiating shutdown...")).await;
             shutdown_sender.send(()).expect("Expected a successful shutdown signal");
 
             tokio::spawn(Self::forced_shutdown_handler());
@@ -568,8 +575,17 @@ impl Server {
 
     async fn forced_shutdown_handler() {
         let forced_signal = Self::wait_for_shutdown_signal().await;
-        safe_println!("\nReceived {forced_signal}. Forcing shutdown...");
+        Self::print_unless_blocked(format!("\nReceived {forced_signal}. Forcing shutdown...")).await;
         std::process::exit(1);
+    }
+
+    async fn print_unless_blocked(message: String) {
+        let (printed_sender, printed) = oneshot::channel();
+        thread::spawn(move || {
+            safe_println!("{message}");
+            let _ = printed_sender.send(());
+        });
+        let _ = timeout(SHUTDOWN_MESSAGE_TIMEOUT, printed).await;
     }
 
     async fn wait_for_shutdown_signal() -> &'static str {
