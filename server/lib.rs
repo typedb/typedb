@@ -566,10 +566,10 @@ impl Server {
     fn spawn_shutdown_handler(shutdown_sender: Sender<()>) {
         tokio::spawn(async move {
             let initial_signal = Self::wait_for_shutdown_signal().await;
+            tokio::spawn(Self::forced_shutdown_handler());
+
             Self::print_unless_blocked(format!("\nReceived {initial_signal}. Initiating shutdown...")).await;
             shutdown_sender.send(()).expect("Expected a successful shutdown signal");
-
-            tokio::spawn(Self::forced_shutdown_handler());
         });
     }
 
