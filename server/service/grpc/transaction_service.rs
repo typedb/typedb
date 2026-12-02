@@ -307,7 +307,10 @@ impl TransactionService {
         next: Option<Result<typedb_protocol::transaction::Client, Status>>,
     ) -> Result<ControlFlow<(), ()>, Status> {
         match next {
-            None => Ok(Break(())),
+            None => {
+                self.close_at_request_stream_end().await;
+                Ok(Break(()))
+            }
             Some(Err(error)) => {
                 event!(Level::DEBUG, ?error, "GRPC error");
                 Ok(Break(()))
@@ -671,6 +674,15 @@ impl TransactionService {
 
     async fn handle_close(&mut self, _close_req: typedb_protocol::transaction::close::Req) {
         self.close_transaction().await;
+    }
+
+    async fn close_at_request_stream_end(&mut self) {
+        if !self.is_open {
+            return;
+        }
+        let action = self.new_action(ActionKind::TransactionClose).start().await;
+        self.close_transaction().await;
+        action.succeed();
     }
 
     async fn force_close(&mut self, reason: ForcedActionReason) {

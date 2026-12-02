@@ -783,7 +783,7 @@ async fn grpc_actions_are_logged() {
     assert_eq!(closed.transaction_id, opened.transaction_id);
     assert_eq!(closed.accessor, admin);
     assert_eq!(closed.database_name.as_deref(), Some(database));
-    assert_eq!(closed.forced_by, Some(ForcedActionReason::ConnectionEnd));
+    assert_eq!(closed.forced_by, None);
 
     let transaction = GrpcTransaction::open(&mut client, token, database, write).await;
     let pipelined = event_logger.await_last(ActionKind::TransactionOpen, 3).await;
