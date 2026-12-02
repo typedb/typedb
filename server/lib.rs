@@ -39,6 +39,7 @@ use tracing::info;
 
 use crate::{
     error::ServerOpenError,
+    event_logging::EventLogger,
     parameters::config::{Config, EncryptionConfig, StorageConfig},
     service::{
         admin::transport::{self, AdminPath},
@@ -49,6 +50,7 @@ use crate::{
 
 pub mod authentication;
 pub mod error;
+pub mod event_logging;
 pub mod parameters;
 pub mod service;
 pub mod state;
@@ -339,7 +341,7 @@ impl Server {
             .status()
             .await
             .map_err(|typedb_source| ServerOpenError::ServerState { typedb_source })?;
-        Self::print_serving_information(&server_status, &config.server.encryption);
+        Self::print_serving_information(&server_status, &config.server.encryption, server_state.event_logger());
         if distribution_info.is_default_distribution() {
             Self::log_ready();
         }
@@ -396,7 +398,7 @@ impl Server {
             .merge(http::typedb_service::HTTPTypeDBService::create_unprotected_router(http_service))
             .layer(http::typedb_service::HTTPTypeDBService::create_cors_layer())
             .layer(axum::extract::DefaultBodyLimit::max(HTTP_MAX_MESSAGE_SIZE))
-            .into_make_service();
+            .into_make_service_with_connect_info::<SocketAddr>();
 
         let shutdown_handle = Handle::new();
         let shutdown_handle_clone = shutdown_handle.clone();
@@ -453,7 +455,11 @@ impl Server {
         }
     }
 
-    pub fn print_serving_information(server_status: &BoxServerStatus, encryption_config: &EncryptionConfig) {
+    pub fn print_serving_information(
+        server_status: &BoxServerStatus,
+        encryption_config: &EncryptionConfig,
+        event_logger: &dyn EventLogger,
+    ) {
         let info = ServingInfo {
             grpc: EndpointInfo {
                 listen: server_status.grpc_listen_address().map(str::to_string),
@@ -475,6 +481,9 @@ impl Server {
             safe_println!("TLS: disabled");
             safe_println!("  WARNING: TLS NOT ENABLED. Credentials are transmitted unencrypted in plaintext.");
             safe_println!("  Drivers must be configured to connect *without TLS*.");
+        }
+        if let Some(description) = event_logger.description() {
+            safe_println!("\n{description}");
         }
 
         let grpc_connect_address =
