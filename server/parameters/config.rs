@@ -298,9 +298,16 @@ impl ConfigBuilder {
     pub fn from_file(path: PathBuf) -> Result<Self, ConfigError> {
         let mut raw_yaml = String::new();
         let resolved_path = Self::resolve_path_from_executable(&path);
-        File::open(&resolved_path).and_then(|mut file| file.read_to_string(&mut raw_yaml)).map_err(|source| {
-            ConfigError::ErrorReadingConfigFile { path: resolved_path.display().to_string(), source: Arc::new(source) }
-        })?;
+        File::open(resolved_path.clone())
+            .map_err(|source| ConfigError::ErrorReadingConfigFile {
+                source: Arc::new(source),
+                path: resolved_path.display().to_string(),
+            })?
+            .read_to_string(&mut raw_yaml)
+            .map_err(|source| ConfigError::ErrorReadingConfigFile {
+                source: Arc::new(source),
+                path: resolved_path.display().to_string(),
+            })?;
         serde_yaml2::from_str::<Config>(raw_yaml.as_str())
             .map_err(|source| ConfigError::ErrorParsingYaml { source: Arc::new(source) })
             .map(|config| Self { config, raw_yaml })
