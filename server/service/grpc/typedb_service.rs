@@ -39,8 +39,8 @@ use crate::{
                 database::{database_delete_res, database_schema_res, database_type_schema_res},
                 database_manager::{database_all_res, database_contains_res, database_create_res, database_get_res},
                 permissions::{
-                    database_permission_to_proto, grant_permission_res, list_permissions_res, role_permission_to_proto,
-                    system_permission_to_proto,
+                    database_permission_to_proto, list_permissions_res, list_roles_res, manage_permissions_res,
+                    manage_roles_res, system_permission_to_proto,
                 },
                 server::server_version_res,
                 server_manager::{servers_all_res, servers_get_res},
@@ -362,20 +362,16 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
             .await
     }
 
-    async fn grant(
+    async fn grant_permission(
         &self,
-        request: Request<typedb_protocol::permissions::grant_permission::Req>,
-    ) -> Result<Response<typedb_protocol::permissions::grant_permission::Res>, Status> {
-        run_with_diagnostics_async(
-            self.server_state.diagnostics_manager(),
-            None::<&str>,
-            ActionKind::GrantPermission,
-            || async {
-                let accessor = Accessor::from_extensions(&request.extensions()).map_err(|typedb_source| {
-                    LocalServerStateError::AuthenticationError { typedb_source }.into_status()
-                })?;
-                let message = request.into_inner();
-
+        request: Request<typedb_protocol::permissions::manage_permissions::Req>,
+    ) -> Result<Response<typedb_protocol::permissions::manage_permissions::Res>, Status> {
+        let origin = ActionOrigin::grpc(request.extensions());
+        let accessor = Accessor::from_extensions(&request.extensions())
+            .map_err(|typedb_source| LocalServerStateError::AuthenticationError { typedb_source }.into_status())?;
+        let message = request.into_inner();
+        self.new_action(ActionKind::ManagePermissions, origin)
+            .run(|| async {
                 let grantee_proto = message.grantee.ok_or_else(|| {
                     ProtocolError::MissingField {
                         name: "grantee",
@@ -385,9 +381,9 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
                 })?;
                 let grantee = parse_grantee(grantee_proto).map_err(|e| e.into_status())?;
 
-                let permission_proto = message.granted.ok_or_else(|| {
+                let permission_proto = message.permission.ok_or_else(|| {
                     ProtocolError::MissingField {
-                        name: "granted",
+                        name: "permission",
                         description: "Grant request must specify a permission.",
                     }
                     .into_status()
@@ -417,7 +413,7 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
                     Some(ManagePermissions(_)) => self
                         .server_state
                         .permissions()
-                        .grant_system_permission(&accessor, grantee, SystemPermission::GrantPermissions)
+                        .grant_system_permission(&accessor, grantee, SystemPermission::ManagePermissions)
                         .await
                         .map_err(|e| e.into_status()),
                     Some(TxRead(p)) => {
@@ -446,7 +442,7 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
                             .await
                             .map_err(|e| e.into_status())
                     }
-                    Some(ModifyTypes(p)) => {
+                    Some(SchemaTypes(p)) => {
                         let db_name = p.database.ok_or_else(missing_database)?.name;
                         self.server_state
                             .permissions()
@@ -454,7 +450,7 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
                             .await
                             .map_err(|e| e.into_status())
                     }
-                    Some(ModifyRoles(p)) => {
+                    Some(SchemaRoles(p)) => {
                         let db_name = p.database.ok_or_else(missing_database)?.name;
                         self.server_state
                             .permissions()
@@ -462,29 +458,11 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
                             .await
                             .map_err(|e| e.into_status())
                     }
-                    Some(GrantRoles(p)) => {
+                    Some(ManageRoles(p)) => {
                         let db_name = p.database.ok_or_else(missing_database)?.name;
                         self.server_state
                             .permissions()
-                            .grant_database_permission(&accessor, grantee, &db_name, DatabasePermission::GrantRoles)
-                            .await
-                            .map_err(|e| e.into_status())
-                    }
-                    Some(HasRole(p)) => {
-                        let db_name = p.database.ok_or_else(missing_database)?.name;
-                        let role_name = p
-                            .role
-                            .ok_or_else(|| {
-                                ProtocolError::MissingField {
-                                    name: "role",
-                                    description: "Role permission must specify a role.",
-                                }
-                                .into_status()
-                            })?
-                            .role;
-                        self.server_state
-                            .permissions()
-                            .grant_role(&accessor, grantee, &db_name, &role_name)
+                            .grant_database_permission(&accessor, grantee, &db_name, DatabasePermission::ManageRoles)
                             .await
                             .map_err(|e| e.into_status())
                     }
@@ -494,26 +472,136 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
                     }
                     .into_status()),
                 }
-                .map(|_| Response::new(grant_permission_res()))
-            },
-        )
-        .await
+                .map(|_| Response::new(manage_permissions_res()))
+            })
+            .await
+    }
+
+    async fn revoke_permission(
+        &self,
+        request: Request<typedb_protocol::permissions::manage_permissions::Req>,
+    ) -> Result<Response<typedb_protocol::permissions::manage_permissions::Res>, Status> {
+        let origin = ActionOrigin::grpc(request.extensions());
+        let accessor = Accessor::from_extensions(&request.extensions())
+            .map_err(|typedb_source| LocalServerStateError::AuthenticationError { typedb_source }.into_status())?;
+        let message = request.into_inner();
+        self.new_action(ActionKind::ManagePermissions, origin)
+            .run(|| async {
+                let grantee_proto = message.grantee.ok_or_else(|| {
+                    ProtocolError::MissingField {
+                        name: "grantee",
+                        description: "Revoke request must specify a grantee.",
+                    }
+                    .into_status()
+                })?;
+                let grantee = parse_grantee(grantee_proto).map_err(|e| e.into_status())?;
+
+                let permission_proto = message.permission.ok_or_else(|| {
+                    ProtocolError::MissingField {
+                        name: "permission",
+                        description: "Revoke request must specify a permission.",
+                    }
+                    .into_status()
+                })?;
+
+                use typedb_protocol::permissions::permission::Permission::*;
+                let missing_database = || {
+                    ProtocolError::MissingField {
+                        name: "database",
+                        description: "Database permission must specify a database.",
+                    }
+                    .into_status()
+                };
+                match permission_proto.permission {
+                    Some(ManageUsers(_)) => self
+                        .server_state
+                        .permissions()
+                        .revoke_system_permission(&accessor, grantee, SystemPermission::ManageUsers)
+                        .await
+                        .map_err(|e| e.into_status()),
+                    Some(ManageDatabases(_)) => self
+                        .server_state
+                        .permissions()
+                        .revoke_system_permission(&accessor, grantee, SystemPermission::ManageDatabases)
+                        .await
+                        .map_err(|e| e.into_status()),
+                    Some(ManagePermissions(_)) => self
+                        .server_state
+                        .permissions()
+                        .revoke_system_permission(&accessor, grantee, SystemPermission::ManagePermissions)
+                        .await
+                        .map_err(|e| e.into_status()),
+                    Some(TxRead(p)) => {
+                        let db_name = p.database.ok_or_else(missing_database)?.name;
+                        self.server_state
+                            .permissions()
+                            .revoke_database_permission(
+                                &accessor,
+                                grantee,
+                                &db_name,
+                                DatabasePermission::TransactionRead,
+                            )
+                            .await
+                            .map_err(|e| e.into_status())
+                    }
+                    Some(TxWrite(p)) => {
+                        let db_name = p.database.ok_or_else(missing_database)?.name;
+                        self.server_state
+                            .permissions()
+                            .revoke_database_permission(
+                                &accessor,
+                                grantee,
+                                &db_name,
+                                DatabasePermission::TransactionWrite,
+                            )
+                            .await
+                            .map_err(|e| e.into_status())
+                    }
+                    Some(SchemaTypes(p)) => {
+                        let db_name = p.database.ok_or_else(missing_database)?.name;
+                        self.server_state
+                            .permissions()
+                            .revoke_database_permission(&accessor, grantee, &db_name, DatabasePermission::SchemaTypes)
+                            .await
+                            .map_err(|e| e.into_status())
+                    }
+                    Some(SchemaRoles(p)) => {
+                        let db_name = p.database.ok_or_else(missing_database)?.name;
+                        self.server_state
+                            .permissions()
+                            .revoke_database_permission(&accessor, grantee, &db_name, DatabasePermission::SchemaRoles)
+                            .await
+                            .map_err(|e| e.into_status())
+                    }
+                    Some(ManageRoles(p)) => {
+                        let db_name = p.database.ok_or_else(missing_database)?.name;
+                        self.server_state
+                            .permissions()
+                            .revoke_database_permission(&accessor, grantee, &db_name, DatabasePermission::ManageRoles)
+                            .await
+                            .map_err(|e| e.into_status())
+                    }
+                    None => Err(ProtocolError::MissingField {
+                        name: "permission",
+                        description: "Revoke request must specify a permission type.",
+                    }
+                    .into_status()),
+                }
+                .map(|_| Response::new(manage_permissions_res()))
+            })
+            .await
     }
 
     async fn list_permissions(
         &self,
         request: Request<typedb_protocol::permissions::list_permissions::Req>,
     ) -> Result<Response<typedb_protocol::permissions::list_permissions::Res>, Status> {
-        run_with_diagnostics_async(
-            self.server_state.diagnostics_manager(),
-            None::<&str>,
-            ActionKind::ListPermissions,
-            || async {
-                let accessor = Accessor::from_extensions(&request.extensions()).map_err(|typedb_source| {
-                    LocalServerStateError::AuthenticationError { typedb_source }.into_status()
-                })?;
-                let message = request.into_inner();
-
+        let origin = ActionOrigin::grpc(request.extensions());
+        let accessor = Accessor::from_extensions(&request.extensions())
+            .map_err(|typedb_source| LocalServerStateError::AuthenticationError { typedb_source }.into_status())?;
+        let message = request.into_inner();
+        self.new_action(ActionKind::ListPermissions, origin)
+            .run(|| async {
                 let grantee_proto = message.grantee.ok_or_else(|| {
                     ProtocolError::MissingField {
                         name: "grantee",
@@ -542,42 +630,195 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
                         .await
                         .map_err(|e| e.into_status())?;
                     granted.extend(db_perms.into_iter().map(|p| database_permission_to_proto(p, db_name.clone())));
-
-                    let role_names = self
-                        .server_state
-                        .permissions()
-                        .list_database_role_names_for(&accessor, grantee.clone(), db_name)
-                        .await
-                        .map_err(|e| e.into_status())?;
-                    granted.extend(
-                        role_names.into_iter().map(|role_name| role_permission_to_proto(role_name, db_name.clone())),
-                    );
                 }
 
                 Ok(Response::new(list_permissions_res(granted)))
-            },
-        )
-        .await
+            })
+            .await
+    }
+
+    async fn grant_role(
+        &self,
+        request: Request<typedb_protocol::permissions::manage_roles::Req>,
+    ) -> Result<Response<typedb_protocol::permissions::manage_roles::Res>, Status> {
+        let origin = ActionOrigin::grpc(request.extensions());
+        let accessor = Accessor::from_extensions(&request.extensions())
+            .map_err(|typedb_source| LocalServerStateError::AuthenticationError { typedb_source }.into_status())?;
+        let message = request.into_inner();
+        self.new_action(ActionKind::ManagePermissions, origin)
+            .run(|| async {
+                let grantee = parse_grantee(message.grantee.ok_or_else(|| {
+                    ProtocolError::MissingField {
+                        name: "grantee",
+                        description: "Grant role request must specify a grantee.",
+                    }
+                    .into_status()
+                })?)
+                .map_err(|e| e.into_status())?;
+                let db_name = message
+                    .database
+                    .ok_or_else(|| {
+                        ProtocolError::MissingField {
+                            name: "database",
+                            description: "Grant role request must specify a database.",
+                        }
+                        .into_status()
+                    })?
+                    .name;
+                let role_name = message
+                    .role
+                    .ok_or_else(|| {
+                        ProtocolError::MissingField {
+                            name: "role",
+                            description: "Grant role request must specify a role.",
+                        }
+                        .into_status()
+                    })?
+                    .name;
+                self.server_state
+                    .permissions()
+                    .grant_role(&accessor, grantee, &db_name, &role_name)
+                    .await
+                    .map(|_| Response::new(manage_roles_res()))
+                    .map_err(|e| e.into_status())
+            })
+            .await
+    }
+
+    async fn revoke_role(
+        &self,
+        request: Request<typedb_protocol::permissions::manage_roles::Req>,
+    ) -> Result<Response<typedb_protocol::permissions::manage_roles::Res>, Status> {
+        let origin = ActionOrigin::grpc(request.extensions());
+        let accessor = Accessor::from_extensions(&request.extensions())
+            .map_err(|typedb_source| LocalServerStateError::AuthenticationError { typedb_source }.into_status())?;
+        let message = request.into_inner();
+        self.new_action(ActionKind::ManagePermissions, origin)
+            .run(|| async {
+                let grantee = parse_grantee(message.grantee.ok_or_else(|| {
+                    ProtocolError::MissingField {
+                        name: "grantee",
+                        description: "Revoke role request must specify a grantee.",
+                    }
+                    .into_status()
+                })?)
+                .map_err(|e| e.into_status())?;
+                let db_name = message
+                    .database
+                    .ok_or_else(|| {
+                        ProtocolError::MissingField {
+                            name: "database",
+                            description: "Revoke role request must specify a database.",
+                        }
+                        .into_status()
+                    })?
+                    .name;
+                let role_name = message
+                    .role
+                    .ok_or_else(|| {
+                        ProtocolError::MissingField {
+                            name: "role",
+                            description: "Revoke role request must specify a role.",
+                        }
+                        .into_status()
+                    })?
+                    .name;
+                self.server_state
+                    .permissions()
+                    .revoke_role(&accessor, grantee, &db_name, &role_name)
+                    .await
+                    .map(|_| Response::new(manage_roles_res()))
+                    .map_err(|e| e.into_status())
+            })
+            .await
+    }
+
+    async fn list_roles(
+        &self,
+        request: Request<typedb_protocol::permissions::list_roles::Req>,
+    ) -> Result<Response<typedb_protocol::permissions::list_roles::Res>, Status> {
+        let origin = ActionOrigin::grpc(request.extensions());
+        let accessor = Accessor::from_extensions(&request.extensions())
+            .map_err(|typedb_source| LocalServerStateError::AuthenticationError { typedb_source }.into_status())?;
+        let message = request.into_inner();
+        self.new_action(ActionKind::ListPermissions, origin)
+            .run(|| async {
+                let grantee = parse_grantee(message.grantee.ok_or_else(|| {
+                    ProtocolError::MissingField {
+                        name: "grantee",
+                        description: "List roles request must specify a grantee.",
+                    }
+                    .into_status()
+                })?)
+                .map_err(|e| e.into_status())?;
+                let db_name = message
+                    .database
+                    .ok_or_else(|| {
+                        ProtocolError::MissingField {
+                            name: "database",
+                            description: "List roles request must specify a database.",
+                        }
+                        .into_status()
+                    })?
+                    .name;
+                let role_names = self
+                    .server_state
+                    .permissions()
+                    .list_database_role_names_for(&accessor, grantee, &db_name)
+                    .await
+                    .map_err(|e| e.into_status())?;
+                let roles = role_names.into_iter().map(|name| typedb_protocol::permissions::Role { name }).collect();
+                Ok(Response::new(list_roles_res(roles)))
+            })
+            .await
+    }
+
+    async fn create_user_group(
+        &self,
+        request: Request<typedb_protocol::user_group::manage_user_groups::Req>,
+    ) -> Result<Response<typedb_protocol::user_group::manage_user_groups::Res>, Status> {
+        error::todo_must_implement!("todo")
+    }
+
+    async fn delete_user_group(
+        &self,
+        request: Request<typedb_protocol::user_group::manage_user_groups::Req>,
+    ) -> Result<Response<typedb_protocol::user_group::manage_user_groups::Res>, Status> {
+        error::todo_must_implement!("todo")
+    }
+
+    async fn add_user_group_member(
+        &self,
+        request: Request<typedb_protocol::user_group::manage_user_group_members::Req>,
+    ) -> Result<Response<typedb_protocol::user_group::manage_user_group_members::Res>, Status> {
+        error::todo_must_implement!("todo")
+    }
+
+    async fn remove_user_group_member(
+        &self,
+        request: Request<typedb_protocol::user_group::manage_user_group_members::Req>,
+    ) -> Result<Response<typedb_protocol::user_group::manage_user_group_members::Res>, Status> {
+        error::todo_must_implement!("todo")
     }
 
     async fn list_user_groups(
         &self,
-        request: Request<typedb_protocol::permissions::list_user_groups::Req>,
-    ) -> Result<Response<typedb_protocol::permissions::list_user_groups::Res>, Status> {
+        request: Request<typedb_protocol::user_group::list_user_groups::Req>,
+    ) -> Result<Response<typedb_protocol::user_group::list_user_groups::Res>, Status> {
         error::todo_must_implement!("todo")
     }
 
     async fn list_user_group_membership(
         &self,
-        request: Request<typedb_protocol::permissions::list_user_group_membership::Req>,
-    ) -> Result<Response<typedb_protocol::permissions::list_user_group_membership::Res>, Status> {
+        request: Request<typedb_protocol::user_group::list_user_group_membership::Req>,
+    ) -> Result<Response<typedb_protocol::user_group::list_user_group_membership::Res>, Status> {
         error::todo_must_implement!("todo")
     }
 
     async fn list_user_group_members(
         &self,
-        request: Request<typedb_protocol::permissions::list_user_group_members::Req>,
-    ) -> Result<Response<typedb_protocol::permissions::list_user_group_members::Res>, Status> {
+        request: Request<typedb_protocol::user_group::list_user_group_members::Req>,
+    ) -> Result<Response<typedb_protocol::user_group::list_user_group_members::Res>, Status> {
         error::todo_must_implement!("todo")
     }
 
@@ -635,12 +876,9 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
         &self,
         request: Request<typedb_protocol::database_manager::create::Req>,
     ) -> Result<Response<typedb_protocol::database_manager::create::Res>, Status> {
-<<<<<<< HEAD
         let origin = ActionOrigin::grpc(request.extensions());
-=======
         let accessor = Accessor::from_extensions(&request.extensions())
             .map_err(|typedb_source| LocalServerStateError::AuthenticationError { typedb_source }.into_status())?;
->>>>>>> 8fa63a0a8 (Squash: Implement granting & revoking permissions & roles)
         let name = request.into_inner().name;
         self.new_action(ActionKind::DatabasesCreate, origin)
             .with_database(name.clone())
@@ -686,24 +924,14 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
         &self,
         request: Request<typedb_protocol::database::schema::Req>,
     ) -> Result<Response<typedb_protocol::database::schema::Res>, Status> {
-<<<<<<< HEAD
         let origin = ActionOrigin::grpc(request.extensions());
+        let accessor = Accessor::from_extensions(&request.extensions())
+            .map_err(|typedb_source| LocalServerStateError::AuthenticationError { typedb_source }.into_status())?;
         let name = request.into_inner().name;
         self.new_action(ActionKind::DatabaseSchema, origin)
             .with_database(name.clone())
             .run(|| async {
-                match self.server_state.databases().schema(&name).await {
-=======
-        let accessor = Accessor::from_extensions(&request.extensions())
-            .map_err(|typedb_source| LocalServerStateError::AuthenticationError { typedb_source }.into_status())?;
-        let name = request.into_inner().name;
-        run_with_diagnostics_async(
-            self.server_state.diagnostics_manager(),
-            Some(name.clone()),
-            ActionKind::DatabaseSchema,
-            || async {
                 match self.server_state.databases().schema(&accessor, &name).await {
->>>>>>> 8fa63a0a8 (Squash: Implement granting & revoking permissions & roles)
                     Ok(schema) => Ok(Response::new(database_schema_res(schema))),
                     Err(err) => Err(err.into_status()),
                 }
@@ -715,24 +943,15 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
         &self,
         request: Request<typedb_protocol::database::type_schema::Req>,
     ) -> Result<Response<typedb_protocol::database::type_schema::Res>, Status> {
-<<<<<<< HEAD
+        let accessor = Accessor::from_extensions(&request.extensions())
+            .map_err(|typedb_source| LocalServerStateError::AuthenticationError { typedb_source }.into_status())?;
         let origin = ActionOrigin::grpc(request.extensions());
         let name = request.into_inner().name;
+
         self.new_action(ActionKind::DatabaseTypeSchema, origin)
             .with_database(name.clone())
             .run(|| async {
-                match self.server_state.databases().type_schema(&name).await {
-=======
-        let accessor = Accessor::from_extensions(&request.extensions())
-            .map_err(|typedb_source| LocalServerStateError::AuthenticationError { typedb_source }.into_status())?;
-        let name = request.into_inner().name;
-        run_with_diagnostics_async(
-            self.server_state.diagnostics_manager(),
-            Some(name.clone()),
-            ActionKind::DatabaseTypeSchema,
-            || async {
                 match self.server_state.databases().type_schema(&accessor, &name).await {
->>>>>>> 8fa63a0a8 (Squash: Implement granting & revoking permissions & roles)
                     Ok(schema) => Ok(Response::new(database_type_schema_res(schema))),
                     Err(err) => Err(err.into_status()),
                 }
@@ -744,19 +963,16 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
         &self,
         request: Request<typedb_protocol::database::delete::Req>,
     ) -> Result<Response<typedb_protocol::database::delete::Res>, Status> {
-<<<<<<< HEAD
         let origin = ActionOrigin::grpc(request.extensions());
-=======
         let accessor = Accessor::from_extensions(&request.extensions())
             .map_err(|typedb_source| LocalServerStateError::AuthenticationError { typedb_source }.into_status())?;
->>>>>>> 8fa63a0a8 (Squash: Implement granting & revoking permissions & roles)
         let name = request.into_inner().name;
         self.new_action(ActionKind::DatabaseDelete, origin)
             .with_database(name.clone())
             .run(|| async {
                 self.server_state
                     .databases()
-                    .delete(accessor, &name)
+                    .delete(&accessor, &name)
                     .await
                     .map(|_| Response::new(database_delete_res()))
                     .map_err(|err| err.into_status())
@@ -770,12 +986,8 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
         &self,
         request: Request<typedb_protocol::database::export::Req>,
     ) -> Result<Response<Self::database_exportStream>, Status> {
-<<<<<<< HEAD
         let origin = ActionOrigin::grpc(request.extensions());
-        let Accessor(accessor) = Accessor::from_extensions(&request.extensions())
-=======
         let accessor = Accessor::from_extensions(&request.extensions())
->>>>>>> 8fa63a0a8 (Squash: Implement granting & revoking permissions & roles)
             .map_err(|typedb_source| LocalServerStateError::AuthenticationError { typedb_source }.into_status())?;
         let database_name = request
             .into_inner()
@@ -807,12 +1019,8 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
         &self,
         request: Request<Streaming<TransactionClientProto>>,
     ) -> Result<Response<Self::transactionStream>, Status> {
-<<<<<<< HEAD
         let origin = ActionOrigin::grpc(request.extensions());
-        let Accessor(accessor) = Accessor::from_extensions(&request.extensions())
-=======
         let accessor = Accessor::from_extensions(&request.extensions())
->>>>>>> 8fa63a0a8 (Squash: Implement granting & revoking permissions & roles)
             .map_err(|typedb_source| LocalServerStateError::AuthenticationError { typedb_source }.into_status())?;
         let request_stream = request.into_inner();
         let (response_sender, response_receiver) = channel(TRANSACTION_REQUEST_BUFFER_SIZE);

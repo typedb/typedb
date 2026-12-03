@@ -393,7 +393,7 @@ pub(crate) mod permissions {
             SystemPermission::ManageDatabases => {
                 permission::Permission::ManageDatabases(permission::ManageDatabases {})
             }
-            SystemPermission::GrantPermissions => {
+            SystemPermission::ManagePermissions => {
                 permission::Permission::ManagePermissions(permission::ManagePermissions {})
             }
         };
@@ -410,33 +410,33 @@ pub(crate) mod permissions {
                 permission::Permission::TxWrite(permission::TransactionWrite { database: db })
             }
             DatabasePermission::SchemaTypes => {
-                permission::Permission::ModifyTypes(permission::ModifySchemaTypes { database: db })
+                permission::Permission::SchemaTypes(permission::SchemaTypes { database: db })
             }
             DatabasePermission::SchemaRoles => {
-                permission::Permission::ModifyRoles(permission::ModifySchemaRoles { database: db })
+                permission::Permission::SchemaRoles(permission::SchemaRoles { database: db })
             }
-            DatabasePermission::GrantRoles => {
-                permission::Permission::GrantRoles(permission::GrantRoles { database: db })
+            DatabasePermission::ManageRoles => {
+                permission::Permission::ManageRoles(permission::ManageRoles { database: db })
             }
         };
         permissions::Permission { permission: Some(p) }
     }
 
-    pub(crate) fn role_permission_to_proto(role_name: String, db_name: String) -> permissions::Permission {
-        let p = permission::Permission::HasRole(permission::SchemaDefinedRole {
-            database: Some(database(db_name)),
-            role: Some(permissions::Role { role: role_name }),
-        });
-        permissions::Permission { permission: Some(p) }
-    }
-
-    pub(crate) fn grant_permission_res() -> typedb_protocol::permissions::grant_permission::Res {
-        typedb_protocol::permissions::grant_permission::Res {}
+    pub(crate) fn manage_permissions_res() -> typedb_protocol::permissions::manage_permissions::Res {
+        typedb_protocol::permissions::manage_permissions::Res {}
     }
 
     pub(crate) fn list_permissions_res(
         granted: Vec<permissions::Permission>,
     ) -> typedb_protocol::permissions::list_permissions::Res {
         typedb_protocol::permissions::list_permissions::Res { granted }
+    }
+
+    pub(crate) fn manage_roles_res() -> typedb_protocol::permissions::manage_roles::Res {
+        typedb_protocol::permissions::manage_roles::Res {}
+    }
+
+    pub(crate) fn list_roles_res(roles: Vec<permissions::Role>) -> typedb_protocol::permissions::list_roles::Res {
+        typedb_protocol::permissions::list_roles::Res { role: roles }
     }
 }

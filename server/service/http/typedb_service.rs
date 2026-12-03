@@ -17,7 +17,7 @@ use diagnostics::metrics::ActionKind;
 use http::StatusCode;
 use options::{QueryOptions, TransactionOptions};
 use resource::constants::common::SECONDS_IN_MINUTE;
-use system::concepts::{Credential, User};
+use system::concepts::{Credential, DatabasePermission, Grantee, SystemPermission, User, UserGroup};
 use tokio::{
     sync::{
         RwLock,
@@ -41,6 +41,11 @@ use crate::{
                 authentication::{SigninPayload, encode_token},
                 body::{JsonBody, PlainTextBody},
                 database::{DatabasePath, encode_database, encode_databases},
+                permission::{
+                    PermissionPayload, PermissionsResponse, RolePayload, RolesResponse, UserGroupPath,
+                    encode_database_permission, encode_permissions, encode_role_entry, encode_roles,
+                    encode_system_permission,
+                },
                 query::{GivenRowsHttp, QueryOptionsPayload, QueryPayload, TransactionQueryPayload},
                 server::encode_servers,
                 transaction::{TransactionOpenPayload, TransactionPath, encode_transaction},
@@ -104,11 +109,11 @@ impl HTTPTypeDBService {
     async fn run_transaction_action(
         &self,
         action: Action,
-        accessor: String,
+        accessor: Accessor,
         uuid: Uuid,
         request: TransactionRequest,
     ) -> Result<TransactionServiceResponse, HttpServiceError> {
-        let (action, transaction) = self.get_owned_transaction(action, &accessor, uuid).await?;
+        let (action, transaction) = self.get_owned_transaction(action, accessor.username(), uuid).await?;
         action
             .run(|| async {
                 Self::transaction_request(&transaction, request, true).await.and_then(Self::try_get_response)
@@ -266,6 +271,18 @@ impl HTTPTypeDBService {
             .route("/:version/users/:username", post(Self::users_create))
             .route("/:version/users/:username", put(Self::users_update))
             .route("/:version/users/:username", delete(Self::users_delete))
+            .route("/:version/users/:username/permissions", get(Self::users_permissions))
+            .route("/:version/users/:username/permissions", post(Self::users_grant))
+            .route("/:version/users/:username/permissions", delete(Self::users_revoke))
+            .route("/:version/users/:username/roles", get(Self::users_list_roles))
+            .route("/:version/users/:username/roles", post(Self::users_grant_role))
+            .route("/:version/users/:username/roles", delete(Self::users_revoke_role))
+            .route("/:version/user-groups/:group-name/permissions", get(Self::user_groups_permissions))
+            .route("/:version/user-groups/:group-name/permissions", post(Self::user_groups_grant))
+            .route("/:version/user-groups/:group-name/permissions", delete(Self::user_groups_revoke))
+            .route("/:version/user-groups/:group-name/roles", get(Self::user_groups_list_roles))
+            .route("/:version/user-groups/:group-name/roles", post(Self::user_groups_grant_role))
+            .route("/:version/user-groups/:group-name/roles", delete(Self::user_groups_revoke_role))
             .route("/:version/transactions/open", post(Self::transaction_open))
             .route("/:version/transactions/:transaction-id/commit", post(Self::transactions_commit))
             .route("/:version/transactions/:transaction-id/close", post(Self::transactions_close))
@@ -438,7 +455,7 @@ impl HTTPTypeDBService {
                 service
                     .server_state
                     .databases()
-                    .delete(accessor, &database_path.database_name)
+                    .delete(&accessor, &database_path.database_name)
                     .await
                     .map_err(|typedb_source| HttpServiceError::State { typedb_source })
             })
@@ -605,6 +622,376 @@ impl HTTPTypeDBService {
             .await
     }
 
+    async fn users_permissions(
+        _version: ProtocolVersion,
+        State(service): State<Arc<HTTPTypeDBService>>,
+        origin: ActionOrigin,
+        accessor: Accessor,
+        user_path: UserPath,
+    ) -> impl IntoResponse {
+        let grantee = Grantee::User(User::new(user_path.username));
+        Self::list_permissions(&service, origin, &accessor, grantee).await
+    }
+
+    async fn users_grant(
+        _version: ProtocolVersion,
+        State(service): State<Arc<HTTPTypeDBService>>,
+        origin: ActionOrigin,
+        accessor: Accessor,
+        user_path: UserPath,
+        JsonBody(payload): JsonBody<PermissionPayload>,
+    ) -> impl IntoResponse {
+        let grantee = Grantee::User(User::new(user_path.username));
+        Self::grant(&service, origin, &accessor, grantee, payload).await
+    }
+
+    async fn user_groups_permissions(
+        _version: ProtocolVersion,
+        State(service): State<Arc<HTTPTypeDBService>>,
+        origin: ActionOrigin,
+        accessor: Accessor,
+        group_path: UserGroupPath,
+    ) -> impl IntoResponse {
+        let grantee = Grantee::UserGroup(UserGroup { name: group_path.group_name });
+        Self::list_permissions(&service, origin, &accessor, grantee).await
+    }
+
+    async fn user_groups_grant(
+        _version: ProtocolVersion,
+        State(service): State<Arc<HTTPTypeDBService>>,
+        origin: ActionOrigin,
+        accessor: Accessor,
+        group_path: UserGroupPath,
+        JsonBody(payload): JsonBody<PermissionPayload>,
+    ) -> impl IntoResponse {
+        let grantee = Grantee::UserGroup(UserGroup { name: group_path.group_name });
+        Self::grant(&service, origin, &accessor, grantee, payload).await
+    }
+
+    async fn users_revoke(
+        _version: ProtocolVersion,
+        State(service): State<Arc<HTTPTypeDBService>>,
+        origin: ActionOrigin,
+        accessor: Accessor,
+        user_path: UserPath,
+        JsonBody(payload): JsonBody<PermissionPayload>,
+    ) -> impl IntoResponse {
+        let grantee = Grantee::User(User::new(user_path.username));
+        Self::revoke(&service, origin, &accessor, grantee, payload).await
+    }
+
+    async fn users_list_roles(
+        _version: ProtocolVersion,
+        State(service): State<Arc<HTTPTypeDBService>>,
+        origin: ActionOrigin,
+        accessor: Accessor,
+        user_path: UserPath,
+    ) -> impl IntoResponse {
+        let grantee = Grantee::User(User::new(user_path.username));
+        Self::list_roles(&service, origin, &accessor, grantee).await
+    }
+
+    async fn users_grant_role(
+        _version: ProtocolVersion,
+        State(service): State<Arc<HTTPTypeDBService>>,
+        origin: ActionOrigin,
+        accessor: Accessor,
+        user_path: UserPath,
+        JsonBody(payload): JsonBody<RolePayload>,
+    ) -> impl IntoResponse {
+        let grantee = Grantee::User(User::new(user_path.username));
+        Self::grant_role(&service, origin, &accessor, grantee, payload).await
+    }
+
+    async fn users_revoke_role(
+        _version: ProtocolVersion,
+        State(service): State<Arc<HTTPTypeDBService>>,
+        origin: ActionOrigin,
+        accessor: Accessor,
+        user_path: UserPath,
+        JsonBody(payload): JsonBody<RolePayload>,
+    ) -> impl IntoResponse {
+        let grantee = Grantee::User(User::new(user_path.username));
+        Self::revoke_role(&service, origin, &accessor, grantee, payload).await
+    }
+
+    async fn user_groups_revoke(
+        _version: ProtocolVersion,
+        State(service): State<Arc<HTTPTypeDBService>>,
+        origin: ActionOrigin,
+        accessor: Accessor,
+        group_path: UserGroupPath,
+        JsonBody(payload): JsonBody<PermissionPayload>,
+    ) -> impl IntoResponse {
+        let grantee = Grantee::UserGroup(UserGroup { name: group_path.group_name });
+        Self::revoke(&service, origin, &accessor, grantee, payload).await
+    }
+
+    async fn user_groups_list_roles(
+        _version: ProtocolVersion,
+        State(service): State<Arc<HTTPTypeDBService>>,
+        origin: ActionOrigin,
+        accessor: Accessor,
+        group_path: UserGroupPath,
+    ) -> impl IntoResponse {
+        let grantee = Grantee::UserGroup(UserGroup { name: group_path.group_name });
+        Self::list_roles(&service, origin, &accessor, grantee).await
+    }
+
+    async fn user_groups_grant_role(
+        _version: ProtocolVersion,
+        State(service): State<Arc<HTTPTypeDBService>>,
+        origin: ActionOrigin,
+        accessor: Accessor,
+        group_path: UserGroupPath,
+        JsonBody(payload): JsonBody<RolePayload>,
+    ) -> impl IntoResponse {
+        let grantee = Grantee::UserGroup(UserGroup { name: group_path.group_name });
+        Self::grant_role(&service, origin, &accessor, grantee, payload).await
+    }
+
+    async fn user_groups_revoke_role(
+        _version: ProtocolVersion,
+        State(service): State<Arc<HTTPTypeDBService>>,
+        origin: ActionOrigin,
+        accessor: Accessor,
+        group_path: UserGroupPath,
+        JsonBody(payload): JsonBody<RolePayload>,
+    ) -> impl IntoResponse {
+        let grantee = Grantee::UserGroup(UserGroup { name: group_path.group_name });
+        Self::revoke_role(&service, origin, &accessor, grantee, payload).await
+    }
+
+    async fn grant(
+        service: &HTTPTypeDBService,
+        origin: ActionOrigin,
+        accessor: &Accessor,
+        grantee: Grantee,
+        payload: PermissionPayload,
+    ) -> Result<(), HttpServiceError> {
+        service
+            .new_action(ActionKind::ManagePermissions, origin)
+            .run(|| async {
+                let permissions = service.server_state.permissions();
+                match payload {
+                    PermissionPayload::ManageUsers => {
+                        permissions.grant_system_permission(accessor, grantee, SystemPermission::ManageUsers).await
+                    }
+                    PermissionPayload::ManageDatabases => {
+                        permissions.grant_system_permission(accessor, grantee, SystemPermission::ManageDatabases).await
+                    }
+                    PermissionPayload::ManagePermissions => {
+                        permissions
+                            .grant_system_permission(accessor, grantee, SystemPermission::ManagePermissions)
+                            .await
+                    }
+                    PermissionPayload::TxRead { database } => {
+                        permissions
+                            .grant_database_permission(
+                                accessor,
+                                grantee,
+                                &database,
+                                DatabasePermission::TransactionRead,
+                            )
+                            .await
+                    }
+                    PermissionPayload::TxWrite { database } => {
+                        permissions
+                            .grant_database_permission(
+                                accessor,
+                                grantee,
+                                &database,
+                                DatabasePermission::TransactionWrite,
+                            )
+                            .await
+                    }
+                    PermissionPayload::ModifyTypes { database } => {
+                        permissions
+                            .grant_database_permission(accessor, grantee, &database, DatabasePermission::SchemaTypes)
+                            .await
+                    }
+                    PermissionPayload::ModifyRoles { database } => {
+                        permissions
+                            .grant_database_permission(accessor, grantee, &database, DatabasePermission::SchemaRoles)
+                            .await
+                    }
+                    PermissionPayload::GrantRoles { database } => {
+                        permissions
+                            .grant_database_permission(accessor, grantee, &database, DatabasePermission::ManageRoles)
+                            .await
+                    }
+                }
+                .map_err(|typedb_source| HttpServiceError::State { typedb_source })
+            })
+            .await
+    }
+
+    async fn list_permissions(
+        service: &HTTPTypeDBService,
+        origin: ActionOrigin,
+        accessor: &Accessor,
+        grantee: Grantee,
+    ) -> Result<JsonBody<PermissionsResponse>, HttpServiceError> {
+        service
+            .new_action(ActionKind::ListPermissions, origin)
+            .run(|| async {
+                let to_http_error = |typedb_source| HttpServiceError::State { typedb_source };
+                let permissions = service.server_state.permissions();
+                let mut granted = Vec::new();
+
+                let system_permissions =
+                    permissions.list_system_permissions(accessor, grantee.clone()).await.map_err(to_http_error)?;
+                granted.extend(system_permissions.into_iter().map(encode_system_permission));
+
+                let database_names = service.server_state.databases().all().await.map_err(to_http_error)?;
+                for database_name in &database_names {
+                    let database_permissions = permissions
+                        .list_database_permissions(accessor, grantee.clone(), database_name)
+                        .await
+                        .map_err(to_http_error)?;
+                    granted.extend(
+                        database_permissions
+                            .into_iter()
+                            .map(|permission| encode_database_permission(permission, database_name.clone())),
+                    );
+                }
+
+                Ok(JsonBody(encode_permissions(granted)))
+            })
+            .await
+    }
+
+    async fn revoke(
+        service: &HTTPTypeDBService,
+        origin: ActionOrigin,
+        accessor: &Accessor,
+        grantee: Grantee,
+        payload: PermissionPayload,
+    ) -> Result<(), HttpServiceError> {
+        service
+            .new_action(ActionKind::ManagePermissions, origin)
+            .run(|| async {
+                let permissions = service.server_state.permissions();
+                match payload {
+                    PermissionPayload::ManageUsers => {
+                        permissions.revoke_system_permission(accessor, grantee, SystemPermission::ManageUsers).await
+                    }
+                    PermissionPayload::ManageDatabases => {
+                        permissions.revoke_system_permission(accessor, grantee, SystemPermission::ManageDatabases).await
+                    }
+                    PermissionPayload::ManagePermissions => {
+                        permissions
+                            .revoke_system_permission(accessor, grantee, SystemPermission::ManagePermissions)
+                            .await
+                    }
+                    PermissionPayload::TxRead { database } => {
+                        permissions
+                            .revoke_database_permission(
+                                accessor,
+                                grantee,
+                                &database,
+                                DatabasePermission::TransactionRead,
+                            )
+                            .await
+                    }
+                    PermissionPayload::TxWrite { database } => {
+                        permissions
+                            .revoke_database_permission(
+                                accessor,
+                                grantee,
+                                &database,
+                                DatabasePermission::TransactionWrite,
+                            )
+                            .await
+                    }
+                    PermissionPayload::ModifyTypes { database } => {
+                        permissions
+                            .revoke_database_permission(accessor, grantee, &database, DatabasePermission::SchemaTypes)
+                            .await
+                    }
+                    PermissionPayload::ModifyRoles { database } => {
+                        permissions
+                            .revoke_database_permission(accessor, grantee, &database, DatabasePermission::SchemaRoles)
+                            .await
+                    }
+                    PermissionPayload::GrantRoles { database } => {
+                        permissions
+                            .revoke_database_permission(accessor, grantee, &database, DatabasePermission::ManageRoles)
+                            .await
+                    }
+                }
+                .map_err(|typedb_source| HttpServiceError::State { typedb_source })
+            })
+            .await
+    }
+
+    async fn grant_role(
+        service: &HTTPTypeDBService,
+        origin: ActionOrigin,
+        accessor: &Accessor,
+        grantee: Grantee,
+        payload: RolePayload,
+    ) -> Result<(), HttpServiceError> {
+        service
+            .new_action(ActionKind::ManagePermissions, origin)
+            .run(|| async {
+                service
+                    .server_state
+                    .permissions()
+                    .grant_role(accessor, grantee, &payload.database, &payload.role)
+                    .await
+                    .map_err(|typedb_source| HttpServiceError::State { typedb_source })
+            })
+            .await
+    }
+
+    async fn revoke_role(
+        service: &HTTPTypeDBService,
+        origin: ActionOrigin,
+        accessor: &Accessor,
+        grantee: Grantee,
+        payload: RolePayload,
+    ) -> Result<(), HttpServiceError> {
+        service
+            .new_action(ActionKind::ManagePermissions, origin)
+            .run(|| async {
+                service
+                    .server_state
+                    .permissions()
+                    .revoke_role(accessor, grantee, &payload.database, &payload.role)
+                    .await
+                    .map_err(|typedb_source| HttpServiceError::State { typedb_source })
+            })
+            .await
+    }
+
+    async fn list_roles(
+        service: &HTTPTypeDBService,
+        origin: ActionOrigin,
+        accessor: &Accessor,
+        grantee: Grantee,
+    ) -> Result<JsonBody<RolesResponse>, HttpServiceError> {
+        service
+            .new_action(ActionKind::ListPermissions, origin)
+            .run(|| async {
+                let to_http_error = |typedb_source| HttpServiceError::State { typedb_source };
+                let permissions = service.server_state.permissions();
+                let mut roles = Vec::new();
+
+                let database_names = service.server_state.databases().all().await.map_err(to_http_error)?;
+                for database_name in &database_names {
+                    let role_names = permissions
+                        .list_database_role_names_for(accessor, grantee.clone(), database_name)
+                        .await
+                        .map_err(to_http_error)?;
+                    roles.extend(role_names.into_iter().map(|role| encode_role_entry(role, database_name.clone())));
+                }
+
+                Ok(JsonBody(encode_roles(roles)))
+            })
+            .await
+    }
+
     async fn transaction_open(
         _version: ProtocolVersion,
         State(service): State<Arc<HTTPTypeDBService>>,
@@ -620,7 +1007,7 @@ impl HTTPTypeDBService {
             .run(|| async {
                 let (transaction_info, _processing_time) = Self::transaction_new(
                     &service,
-                    accessor,
+                    &accessor,
                     payload,
                     Some(TransactionOpener { origin, transaction_id: uuid }),
                 )
@@ -659,7 +1046,7 @@ impl HTTPTypeDBService {
             .with_database(transaction.database_name.clone())
             .with_transaction_id(uuid)
             .run(|| async {
-                if accessor.username() != transaction.owner() {
+                if accessor.username() != transaction.owner {
                     return Err(HttpServiceError::operation_not_permitted());
                 }
                 Self::transaction_request(&transaction, TransactionRequest::Close, false).await
@@ -700,7 +1087,8 @@ impl HTTPTypeDBService {
         JsonBody(payload): JsonBody<TransactionQueryPayload>,
     ) -> impl IntoResponse {
         let action = service.new_action(ActionKind::TransactionQuery, origin).with_query(&payload.query);
-        let (action, transaction) = service.get_owned_transaction(action, &accessor, path.transaction_id).await?;
+        let (action, transaction) =
+            service.get_owned_transaction(action, accessor.username(), path.transaction_id).await?;
         action
             .run_delegating_start(|start| async {
                 let given_rows = payload.given_rows.map(Into::into);
@@ -722,14 +1110,14 @@ impl HTTPTypeDBService {
             .with_database(payload.transaction_open_payload.database_name.as_str())
             .with_query(&payload.query);
         action
-            .run_delegating_start(|start| Self::run_oneshot_query(&service, accessor, payload, start))
+            .run_delegating_start(|start| Self::run_oneshot_query(&service, &accessor, payload, start))
             .await
             .map(TransactionServiceResponse::Query)
     }
 
     async fn run_oneshot_query(
         service: &HTTPTypeDBService,
-        accessor: String,
+        accessor: &Accessor,
         payload: QueryPayload,
         start: Option<ActionStartHandle>,
     ) -> Result<QueryAnswer, HttpServiceError> {

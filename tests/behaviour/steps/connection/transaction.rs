@@ -202,11 +202,11 @@ async fn test_schema_export(context: &mut Context, types_syntax: &str) {
                 let re_exported_syntax = get_types_syntax(reimport.clone());
                 assert_eq!(re_exported_syntax, types_syntax);
                 drop(reimport);
-                state.databases().delete(admin_accessor(), REIMPORT_DB).await.unwrap();
+                state.databases().delete(&admin_accessor(), REIMPORT_DB).await.unwrap();
             }
             Err(err) => {
                 drop(reimport);
-                state.databases().delete(admin_accessor(), REIMPORT_DB).await.unwrap();
+                state.databases().delete(&admin_accessor(), REIMPORT_DB).await.unwrap();
                 panic!("Failed to execute schema re-import: {}", err);
             }
         }

@@ -57,12 +57,15 @@ typedb_error! {
     pub PermissionManagementError(component = "Permission management", prefix = "UPM") {
         UnexpectedSystemDB(1, "An unexpected error occurred during permission management.", typedb_source: SystemDBError),
         UnexpectedDataCommit(2, "An unexpected error occurred during permission management.", typedb_source: DataCommitError),
-        DatabaseNotFound(3, "The referenced database '{database}' was not found.", database: String),
-        RoleNotFound(5, "The referenced role '{role}' was not found in the database '{database}'.", database: String, role: String),
+        UnexpectedNoRowsUpdated(3, "Unexpected: the write-query modified no rows."),
 
-        GranteeDidNotHaveRevokedSystemPermission(6, "Grantee did not have the revoked system permission.", grantee: Grantee, permission: SystemPermission),
-        GranteeDidNotHaveRevokedDatabasePermission(7, "Grantee did not have the revoked database permission.", grantee: Grantee, permission: DatabasePermission),
-        GranteeDidNotHaveRevokedRole(8, "Grantee did not have the revoked role.", grantee: Grantee, role: SchemaDefinedRole),
+        DatabaseNotFound(4, "The referenced database '{database}' was not found.", database: String),
+        RoleNotFound(5, "The referenced role '{role}' was not found in the database '{database}'.", database: String, role: String),
+        GranteeNotFound(6, "The grantee '{grantee}' was not found'.", grantee: Grantee),
+
+        GranteeDidNotHaveRevokedSystemPermission(7, "Grantee did not have the revoked system permission.", grantee: Grantee, permission: SystemPermission),
+        GranteeDidNotHaveRevokedDatabasePermission(8, "Grantee did not have the revoked database permission.", grantee: Grantee, permission: DatabasePermission),
+        GranteeDidNotHaveRevokedRole(9, "Grantee did not have the revoked role.", grantee: Grantee, role: SchemaDefinedRole),
     }
 }
 

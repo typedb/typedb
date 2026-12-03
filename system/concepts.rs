@@ -66,7 +66,7 @@ pub enum Grantee {
 pub enum SystemPermission {
     ManageDatabases,
     ManageUsers,
-    GrantPermissions,
+    ManagePermissions,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
@@ -75,7 +75,7 @@ pub enum DatabasePermission {
     TransactionWrite,
     SchemaTypes,
     SchemaRoles,
-    GrantRoles,
+    ManageRoles,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
@@ -120,7 +120,7 @@ impl SystemPermission {
         match label {
             "manage-databases" => Some(SystemPermission::ManageDatabases),
             "manage-users" => Some(SystemPermission::ManageUsers),
-            "grant-permissions" => Some(SystemPermission::GrantPermissions),
+            "manage-permissions" => Some(SystemPermission::ManagePermissions),
             other => {
                 tracing::warn!("Unrecognised label for system-permission: {other}");
                 None
@@ -132,14 +132,14 @@ impl SystemPermission {
         match self {
             SystemPermission::ManageDatabases => "manage-databases",
             SystemPermission::ManageUsers => "manage-users",
-            SystemPermission::GrantPermissions => "grant-permissions",
+            SystemPermission::ManagePermissions => "manage-permissions",
         }
     }
 }
 
 impl fmt::Display for DatabasePermission {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.type_to_typeql_string())
+        f.write_str(self.to_typeql_label())
     }
 }
 
@@ -150,21 +150,21 @@ impl DatabasePermission {
             "transaction-write" => Some(DatabasePermission::TransactionWrite),
             "schema-types" => Some(DatabasePermission::SchemaTypes),
             "schema-roles" => Some(DatabasePermission::SchemaRoles),
-            "grant-roles" => Some(DatabasePermission::GrantRoles),
+            "manage-roles" => Some(DatabasePermission::ManageRoles),
             other => {
-                tracing::warn!("Unrecognised label for system-permission: {other}");
+                tracing::warn!("Unrecognised label for database-permission: {other}");
                 None
             }
         }
     }
 
-    pub(crate) fn type_to_typeql_string(&self) -> &str {
+    pub(crate) fn to_typeql_label(&self) -> &str {
         match self {
-            DatabasePermission::TransactionRead { .. } => "transaction-read",
-            DatabasePermission::TransactionWrite { .. } => "transaction-write",
-            DatabasePermission::SchemaTypes { .. } => "schema-types",
-            DatabasePermission::SchemaRoles { .. } => "schema-roles",
-            DatabasePermission::GrantRoles { .. } => "grant-roles",
+            DatabasePermission::TransactionRead => "transaction-read",
+            DatabasePermission::TransactionWrite => "transaction-write",
+            DatabasePermission::SchemaTypes => "schema-types",
+            DatabasePermission::SchemaRoles => "schema-roles",
+            DatabasePermission::ManageRoles => "manage-roles",
         }
     }
 }

@@ -6149,7 +6149,7 @@ dependencies = [
 [[package]]
 name = "typedb-protocol"
 version = "0.0.0"
-source = "git+https://github.com/krishnangovindraj/typedb-protocol?rev=e70aeb3fc83e7afa63dcfe15c7d3f79ce64b822b#e70aeb3fc83e7afa63dcfe15c7d3f79ce64b822b"
+source = "git+https://github.com/krishnangovindraj/typedb-protocol?rev=7c81cf2530f36f12f9c2948736ad75376829daca#7c81cf2530f36f12f9c2948736ad75376829daca"
 dependencies = [
  "prost",
  "tonic",

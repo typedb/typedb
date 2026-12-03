@@ -61,6 +61,8 @@ pub trait DatabaseOperator: Debug + Send + Sync {
 
     async fn create_unrestricted(&self, name: &str) -> Result<(), ArcServerStateError>;
 
+    async fn delete(&self, accessor: &Accessor, name: &str) -> Result<(), ArcServerStateError>;
+
     async fn spawn_import_service(&self, service: DatabaseImportService)
     -> Result<JoinHandle<()>, ArcServerStateError>;
 
@@ -94,8 +96,6 @@ pub trait DatabaseOperator: Debug + Send + Sync {
         open_sequence_number: DurabilitySequenceNumber,
         snapshot_id: SnapshotId,
     ) -> Result<bool, ArcServerStateError>;
-
-    async fn delete(&self, accessor: Accessor, name: &str) -> Result<(), ArcServerStateError>;
 
     async fn prepare_for_writes(&self) -> Result<(), Box<DatabaseOpenError>>;
 }
@@ -297,6 +297,13 @@ impl DatabaseOperator for LocalDatabaseOperator {
             .map_err(|err| arc_server_state_err(LocalServerStateError::DatabaseCannotBeCreated { typedb_source: *err }))
     }
 
+    async fn delete(&self, accessor: &Accessor, name: &str) -> Result<(), ArcServerStateError> {
+        self.permission_operator.validate_system_permission(&accessor, &SystemPermission::ManageDatabases).await?;
+        self.database_manager
+            .delete_database(name)
+            .map_err(|err| arc_server_state_err(LocalServerStateError::DatabaseCannotBeDeleted { typedb_source: err }))
+    }
+
     async fn spawn_import_service(
         &self,
         service: DatabaseImportService,
@@ -401,13 +408,6 @@ impl DatabaseOperator for LocalDatabaseOperator {
         database.commit_record_exists(open_sequence_number, snapshot_id).map_err(|err| {
             arc_server_state_err(LocalServerStateError::DatabaseCommitRecordExistsFailed { typedb_source: *err })
         })
-    }
-
-    async fn delete(&self, accessor: Accessor, name: &str) -> Result<(), ArcServerStateError> {
-        self.permission_operator.validate_system_permission(&accessor, &SystemPermission::ManageDatabases).await?;
-        self.database_manager
-            .delete_database(name)
-            .map_err(|err| arc_server_state_err(LocalServerStateError::DatabaseCannotBeDeleted { typedb_source: err }))
     }
 
     async fn prepare_for_writes(&self) -> Result<(), Box<DatabaseOpenError>> {

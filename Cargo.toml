@@ -587,7 +587,7 @@
 			default-features = false
 			features = []
 			git = "https://github.com/krishnangovindraj/typedb-protocol"
-			rev = "e70aeb3fc83e7afa63dcfe15c7d3f79ce64b822b"
+			rev = "7c81cf2530f36f12f9c2948736ad75376829daca"
 
 		[workspace.dependencies.typeql]
 			default-features = false

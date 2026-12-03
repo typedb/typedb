@@ -69,8 +69,8 @@ use typeql::query::{Pipeline as TypeQLPipeline, SchemaQuery};
 use uuid::Uuid;
 
 use crate::{
-    event_logging::ForcedActionReason,
     authentication::Accessor,
+    event_logging::ForcedActionReason,
     service::{
         QueryType, TransactionType,
         action::{Action, ActionOrigin, StartedAction},

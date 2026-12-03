@@ -46,18 +46,19 @@ define
     user-group plays abstract-permission:grantee;
 
     ## system permissions
-    relation system-permission sub abstract-permission;
+    relation system-permission @abstract,
+        sub abstract-permission;
 
     relation manage-databases sub system-permission;
     relation manage-users sub system-permission;
-    relation grant-permissions sub system-permission;
+    relation manage-permissions sub system-permission;
 
     ## database permissions
     relation database-permission @abstract,
         sub abstract-permission,
         owns database-id @card(1);
 
-    relation grant-roles sub database-permission;
+    relation manage-roles sub database-permission;
     relation transaction-read sub database-permission;
     relation transaction-write sub database-permission;
     relation schema-types sub database-permission;

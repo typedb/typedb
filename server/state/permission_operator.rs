@@ -238,7 +238,7 @@ impl PermissionOperator for LocalPermissionOperator {
         grantee: Grantee,
         permission: SystemPermission,
     ) -> Result<(), ArcServerStateError> {
-        self.validate_system_permission(&accessor, &SystemPermission::GrantPermissions).await?;
+        self.validate_system_permission(&accessor, &SystemPermission::ManagePermissions).await?;
         let permission_manager = self.get_permission_manager().map_err(arc_server_state_err)?;
         permission_manager.grant_system_permission(&grantee, &permission).map_err(|typedb_source| {
             arc_server_state_err(LocalServerStateError::SystemPermissionCannotBeGranted {
@@ -256,10 +256,10 @@ impl PermissionOperator for LocalPermissionOperator {
     ) -> Result<HashSet<SystemPermission>, ArcServerStateError> {
         match &grantee {
             Grantee::UserGroup(_) => {
-                self.validate_system_permission(accessor, &SystemPermission::GrantPermissions).await?
+                self.validate_system_permission(accessor, &SystemPermission::ManagePermissions).await?
             }
             Grantee::User(user) => {
-                self.validate_is_self_or_has(accessor, user.name.as_str(), &SystemPermission::GrantPermissions).await?
+                self.validate_is_self_or_has(accessor, user.name.as_str(), &SystemPermission::ManagePermissions).await?
             }
         }
         let permission_manager = self.get_permission_manager().map_err(arc_server_state_err)?;
@@ -277,7 +277,7 @@ impl PermissionOperator for LocalPermissionOperator {
         grantee: Grantee,
         permission: SystemPermission,
     ) -> Result<(), ArcServerStateError> {
-        self.validate_system_permission(&accessor, &SystemPermission::GrantPermissions).await?;
+        self.validate_system_permission(&accessor, &SystemPermission::ManagePermissions).await?;
         let permission_manager = self.get_permission_manager().map_err(arc_server_state_err)?;
         permission_manager.revoke_system_permission(&grantee, &permission).map_err(|typedb_source| {
             arc_server_state_err(LocalServerStateError::SystemPermissionCannotBeRevoked {
@@ -295,7 +295,7 @@ impl PermissionOperator for LocalPermissionOperator {
         database: &str,
         permission: DatabasePermission,
     ) -> Result<(), ArcServerStateError> {
-        self.validate_system_permission(&accessor, &SystemPermission::GrantPermissions).await?;
+        self.validate_system_permission(&accessor, &SystemPermission::ManagePermissions).await?;
         let database_id = self.resolve_database_for_permissions(database).map_err(|typedb_source| {
             LocalServerStateError::DatabasePermissionCannotBeGranted {
                 typedb_source,
@@ -323,10 +323,10 @@ impl PermissionOperator for LocalPermissionOperator {
     ) -> Result<HashSet<DatabasePermission>, ArcServerStateError> {
         match &grantee {
             Grantee::UserGroup(_) => {
-                self.validate_system_permission(accessor, &SystemPermission::GrantPermissions).await?
+                self.validate_system_permission(accessor, &SystemPermission::ManagePermissions).await?
             }
             Grantee::User(user) => {
-                self.validate_is_self_or_has(accessor, user.name.as_str(), &SystemPermission::GrantPermissions).await?
+                self.validate_is_self_or_has(accessor, user.name.as_str(), &SystemPermission::ManagePermissions).await?
             }
         }
         let database_id = self.resolve_database_for_permissions(database).map_err(|typedb_source| {
@@ -356,7 +356,7 @@ impl PermissionOperator for LocalPermissionOperator {
         database: &str,
         permission: DatabasePermission,
     ) -> Result<(), ArcServerStateError> {
-        self.validate_system_permission(&accessor, &SystemPermission::GrantPermissions).await?;
+        self.validate_system_permission(&accessor, &SystemPermission::ManagePermissions).await?;
         let database_id = self.resolve_database_for_permissions(database).map_err(|typedb_source| {
             LocalServerStateError::DatabasePermissionCannotBeRevoked {
                 typedb_source,
@@ -391,7 +391,7 @@ impl PermissionOperator for LocalPermissionOperator {
                 role: role.to_owned(),
             })
         })?;
-        self.validate_database_permission(accessor, &database_id, &DatabasePermission::GrantRoles).await?;
+        self.validate_database_permission(accessor, &database_id, &DatabasePermission::ManageRoles).await?;
         let map_err = |typedb_source| {
             arc_server_state_err(LocalServerStateError::RoleCannotBeGranted {
                 typedb_source,
@@ -412,13 +412,12 @@ impl PermissionOperator for LocalPermissionOperator {
         grantee: Grantee,
         database: &str,
     ) -> Result<HashSet<SchemaDefinedRole>, ArcServerStateError> {
-        // TODO: Check permissions
         match &grantee {
             Grantee::UserGroup(_) => {
-                self.validate_system_permission(accessor, &SystemPermission::GrantPermissions).await?
+                self.validate_system_permission(accessor, &SystemPermission::ManagePermissions).await?
             }
             Grantee::User(user) => {
-                self.validate_is_self_or_has(accessor, user.name.as_str(), &SystemPermission::GrantPermissions).await?
+                self.validate_is_self_or_has(accessor, user.name.as_str(), &SystemPermission::ManagePermissions).await?
             }
         }
         let database_id = self.resolve_database_for_permissions(database).map_err(|typedb_source| {
@@ -453,7 +452,7 @@ impl PermissionOperator for LocalPermissionOperator {
                 role: role.to_owned(),
             })
         })?;
-        self.validate_database_permission(accessor, &database_id, &DatabasePermission::GrantRoles).await?;
+        self.validate_database_permission(accessor, &database_id, &DatabasePermission::ManageRoles).await?;
         let map_err = |typedb_source| {
             arc_server_state_err(LocalServerStateError::RoleCannotBeRevoked {
                 typedb_source,
@@ -474,7 +473,7 @@ impl PermissionOperator for LocalPermissionOperator {
         grantee: Grantee,
         database: &str,
     ) -> Result<HashSet<String>, ArcServerStateError> {
-        // TODO: Check permissions
+        // list_database_roles_for also checks permissions
         let roles = self.list_database_roles_for(&accessor, grantee.clone(), &database).await?;
         let Some(db) = self.database_manager.database(database) else {
             return Err(arc_server_state_err(LocalServerStateError::RolesCannotBeListed {
@@ -487,11 +486,9 @@ impl PermissionOperator for LocalPermissionOperator {
         let role_names = roles
             .into_iter()
             .map(|sdr| RBACRole::new(RBACRoleVertex::new(sdr.role_id)))
-            .map(|role| {
-                rbac_cache
-                    .get_role_name(&role)
-                    .map(|name| name.to_owned())
-                    .unwrap_or("<Unreachable: Please report error getting role name.>".to_owned())
+            .filter_map(|role| {
+                // Dangling role-assignments can be None.
+                rbac_cache.get_role_name(&role).map(|name| name.to_owned())
             })
             .collect();
 

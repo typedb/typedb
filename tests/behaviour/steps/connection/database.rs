@@ -27,7 +27,7 @@ async fn server_delete_database(
     name: String,
     may_error: params::MayError,
 ) {
-    may_error.check(state.databases().delete(accessor.clone(), &name).await);
+    may_error.check(state.databases().delete(accessor, &name).await);
 }
 
 #[apply(generic_step)]
@@ -70,7 +70,7 @@ pub async fn connection_reset_database(context: &mut Context, name: String) {
     let state = context.server_state();
     let accessor = context.active_connection().unwrap();
     if state.databases().contains(&name).await.unwrap() {
-        state.databases().delete(accessor.clone(), &name).await.unwrap();
+        state.databases().delete(&accessor, &name).await.unwrap();
     }
     state.databases().create(accessor, &name).await.unwrap();
 }

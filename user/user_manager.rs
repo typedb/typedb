@@ -58,18 +58,8 @@ impl UserManager {
         }
         let create_result = self
             .transaction_util
-            .write_transaction(|snapshot, type_mgr, thing_mgr, fn_mgr, query_mgr, _db, _tx_opts| {
-                user_repository::create(
-                    snapshot,
-                    &type_mgr,
-                    thing_mgr.clone(),
-                    fn_mgr.clone(),
-                    &query_mgr,
-                    user,
-                    credential,
-                    user_uuid,
-                    credential_uuid,
-                )
+            .write_transaction(|snapshot, tx_managers| {
+                user_repository::create(snapshot, &tx_managers, user, credential, user_uuid, credential_uuid)
             })
             .1;
         match create_result {
@@ -91,17 +81,8 @@ impl UserManager {
 
         let update_result = self
             .transaction_util
-            .write_transaction(|snapshot, type_mgr, thing_mgr, fn_mgr, query_mgr, _db, _tx_opts| {
-                user_repository::update(
-                    snapshot,
-                    &type_mgr,
-                    thing_mgr.clone(),
-                    fn_mgr.clone(),
-                    &query_mgr,
-                    username,
-                    user,
-                    credential,
-                )
+            .write_transaction(|snapshot, tx_managers| {
+                user_repository::update(snapshot, &tx_managers, username, user, credential)
             })
             .1;
         match update_result {
@@ -121,9 +102,7 @@ impl UserManager {
 
         let delete_result = self
             .transaction_util
-            .write_transaction(|snapshot, type_mgr, thing_mgr, fn_mgr, query_mgr, _db, _tx_opts| {
-                user_repository::delete(snapshot, &type_mgr, thing_mgr.clone(), fn_mgr.clone(), &query_mgr, username)
-            })
+            .write_transaction(|snapshot, tx_managers| user_repository::delete(snapshot, &tx_managers, username))
             .1;
         match delete_result {
             Ok(Ok(())) => Ok(()),

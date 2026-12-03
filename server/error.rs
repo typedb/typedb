@@ -491,9 +491,11 @@ fn rbac_origin(error: &RBACError) -> ErrorOrigin {
 fn permission_management_origin(error: &PermissionManagementError) -> ErrorOrigin {
     match error {
         PermissionManagementError::UnexpectedSystemDB { .. }
-        | PermissionManagementError::UnexpectedDataCommit { .. } => ErrorOrigin::System,
+        | PermissionManagementError::UnexpectedDataCommit { .. }
+        | PermissionManagementError::UnexpectedNoRowsUpdated { .. } => ErrorOrigin::System,
         PermissionManagementError::DatabaseNotFound { .. }
         | PermissionManagementError::RoleNotFound { .. }
+        | PermissionManagementError::GranteeNotFound { .. }
         | PermissionManagementError::GranteeDidNotHaveRevokedSystemPermission { .. }
         | PermissionManagementError::GranteeDidNotHaveRevokedDatabasePermission { .. }
         | PermissionManagementError::GranteeDidNotHaveRevokedRole { .. } => ErrorOrigin::Request,
