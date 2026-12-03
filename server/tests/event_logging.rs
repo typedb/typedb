@@ -952,6 +952,7 @@ async fn grpc_transaction_closes_are_logged_with_their_reasons() {
     };
     let transaction = lost_runtime.spawn(lost_open).await.unwrap();
     let opened = event_logger.await_last(ActionKind::TransactionOpen, opened_before + 1).await;
+    // The connection dies with its runtime before the request stream can end, so the server sees a broken stream
     lost_runtime.shutdown_background();
     assert_eq!(await_reason(opened).await, Some(ForcedActionReason::ConnectionEnd));
     drop(transaction);
