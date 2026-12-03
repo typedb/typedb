@@ -448,7 +448,7 @@ impl<Durability> MVCCStorage<Durability> {
         self.keyspaces.get(keyspace_id)
     }
 
-    fn metadata(&self) -> StorageMetadata {
+    pub fn metadata(&self) -> StorageMetadata {
         StorageMetadata::new(
             self.snapshot_watermark(),
             SequenceNumber::new(self.earliest_uncleaned.load(Ordering::Relaxed)),
