@@ -34,7 +34,7 @@ use isolation_manager::IsolationConflict;
 use iterator::MVCCReadError;
 use keyspace::KeyspaceDeleteError;
 use lending_iterator::LendingIterator;
-use logger::{error, result::ResultExt};
+use logger::result::ResultExt;
 use resource::{
     constants::{
         snapshot::{BUFFER_KEY_INLINE, BUFFER_VALUE_INLINE},
@@ -43,7 +43,7 @@ use resource::{
     profile::{CommitProfile, StorageCounters},
 };
 use rocksdb::WriteBatch;
-use tracing::trace;
+use tracing::{debug, error, trace};
 use versioning::ExtendableVersion;
 
 use crate::{
@@ -650,6 +650,10 @@ impl<Durability> MVCCStorage<Durability> {
         let mut batches =
             BTreeMap::from_iter(self.keyspaces.iter().map(|keyspace| (keyspace.id(), WriteBatch::default())));
 
+        let mut delete_range: Option<(MvccKeyByteArray, MvccKeyByteArray)> = None;
+        let mut deleted_range_count = 0;
+        let mut deleted_key_count = 0;
+
         for (prefix, range) in ranges {
             let keyspace_id = prefix.keyspace_id();
             let batch = batches.get_mut(&keyspace_id).unwrap_or_else(|| {
@@ -673,11 +677,28 @@ impl<Durability> MVCCStorage<Durability> {
                 let deleted = mvcc_key.sequence_number() <= cleanup_until && mvcc_key.operation().is_delete();
 
                 if overwritten || deleted {
-                    batch.delete(k);
+                    deleted_key_count += 1;
+                    if let Some((_, end)) = &mut delete_range {
+                        end.set(k);
+                    } else {
+                        let k = MvccKeyByteArray::copy(k);
+                        delete_range = Some((k.clone(), k));
+                    }
+                } else {
+                    if let Some((start, end)) = delete_range.take() {
+                        deleted_range_count += 1;
+                        batch.delete_range(start, end);
+                    }
                 }
-                last_seen = Some(Bytes::<MVCC_KEY_INLINE_SIZE>::copy(mvcc_key.key()));
+
+                match &mut last_seen {
+                    None => last_seen = Some(MvccKeyByteArray::copy(mvcc_key.key())),
+                    Some(last_seen) => last_seen.set(mvcc_key.key()),
+                }
             }
         }
+
+        debug!("Deleted {deleted_key_count} keys across {deleted_range_count} ranges.");
 
         for (keyspace_id, batch) in batches {
             self.get_keyspace(keyspace_id)
