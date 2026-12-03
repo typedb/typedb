@@ -16,13 +16,12 @@ use tracing_subscriber::{
     fmt::{SubscriberBuilder, writer::Tee},
 };
 
+pub use crate::stdio::print_async_timeout;
 use crate::{log_panic::log_panic, stdio::safe_stderr};
 
 mod log_panic;
 pub mod result;
 mod stdio;
-
-pub use stdio::print_async_timeout;
 
 pub fn initialise_logging_global(logdir: &PathBuf) {
     debug_assert!(logdir.is_absolute());
