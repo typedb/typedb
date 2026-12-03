@@ -349,7 +349,7 @@ impl Server {
         Self::log_hardware_info(config.storage.data_directory);
 
         // Until this handler is registered, the kernel ends the process on SIGTERM and SIGINT even if its startup
-        // output is blocked. After it, a blocked print would keep the server from stopping without `print_async_timeout`
+        // output is blocked. After it, a blocked print must not keep the server from stopping: use `print_async_timeout`
         Self::spawn_shutdown_handler(shutdown_sender);
         try_join_all(servers).await.map(|_| ())
     }
