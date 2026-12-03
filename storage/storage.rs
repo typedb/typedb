@@ -650,7 +650,6 @@ impl<Durability> MVCCStorage<Durability> {
         let mut batches =
             BTreeMap::from_iter(self.keyspaces.iter().map(|keyspace| (keyspace.id(), WriteBatch::default())));
 
-        let mut delete_range: Option<(MvccKeyByteArray, MvccKeyByteArray)> = None;
         let mut deleted_range_count = 0;
         let mut deleted_key_count = 0;
 
@@ -666,6 +665,7 @@ impl<Durability> MVCCStorage<Durability> {
                 StorageCounters::DISABLED,
             );
 
+            let mut delete_range: Option<(MvccKeyByteArray, MvccKeyByteArray)> = None;
             let mut last_seen = None;
             while let Some(raw) = it.next() {
                 let (k, _) =
@@ -695,6 +695,11 @@ impl<Durability> MVCCStorage<Durability> {
                     None => last_seen = Some(MvccKeyByteArray::copy(mvcc_key.key())),
                     Some(last_seen) => last_seen.set(mvcc_key.key()),
                 }
+            }
+
+            if let Some((start, end)) = delete_range.take() {
+                deleted_range_count += 1;
+                batch.delete_range(start, end);
             }
         }
 
