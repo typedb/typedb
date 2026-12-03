@@ -22,6 +22,8 @@ mod log_panic;
 pub mod result;
 mod stdio;
 
+pub use stdio::print_async_timeout;
+
 pub fn initialise_logging_global(logdir: &PathBuf) {
     debug_assert!(logdir.is_absolute());
     let filter = EnvFilter::builder()

@@ -14,14 +14,13 @@ use std::{
     path::{Path, PathBuf},
     pin::Pin,
     sync::Arc,
-    thread,
 };
 
 use axum_server::{Handle, tls_rustls::RustlsConfig};
 use concurrency::{TokioTaskSpawner, TokioTaskTracker};
 use database::database_manager::ImportOwnership;
 use futures::future::try_join_all;
-use logger::safe_println;
+use logger::{print_async_timeout, safe_println};
 use rand::prelude::SliceRandom;
 use resource::{
     constants::{
@@ -35,13 +34,7 @@ use resource::{
     server_info::{EndpointInfo, ServingInfo},
     system_info::SystemInfo,
 };
-use tokio::{
-    sync::{
-        oneshot,
-        watch::{Receiver, Sender, channel},
-    },
-    time::timeout,
-};
+use tokio::sync::watch::{Receiver, Sender, channel};
 use tracing::info;
 
 use crate::{
@@ -355,6 +348,8 @@ impl Server {
 
         Self::log_hardware_info(config.storage.data_directory);
 
+        // Until this handler is registered, kernel ends end the process on SIGTERM and SIGINT even
+        // if its startup output is blocked
         Self::spawn_shutdown_handler(shutdown_sender);
         try_join_all(servers).await.map(|_| ())
     }
@@ -568,25 +563,19 @@ impl Server {
             let initial_signal = Self::wait_for_shutdown_signal().await;
             tokio::spawn(Self::forced_shutdown_handler());
 
-            Self::print_unless_blocked(format!("\nReceived {initial_signal}. Initiating shutdown...")).await;
+            print_async_timeout(
+                format!("\nReceived {initial_signal}. Initiating shutdown..."),
+                SHUTDOWN_MESSAGE_TIMEOUT,
+            )
+            .await;
             shutdown_sender.send(()).expect("Expected a successful shutdown signal");
         });
     }
 
     async fn forced_shutdown_handler() {
         let forced_signal = Self::wait_for_shutdown_signal().await;
-        Self::print_unless_blocked(format!("\nReceived {forced_signal}. Forcing shutdown...")).await;
+        print_async_timeout(format!("\nReceived {forced_signal}. Forcing shutdown..."), SHUTDOWN_MESSAGE_TIMEOUT).await;
         std::process::exit(1);
-    }
-
-    async fn print_unless_blocked(message: String) {
-        let (printed_sender, printed) = oneshot::channel();
-        // A print that stays blocked keeps the standard output locked: anything printed after it blocks too
-        let _ = thread::Builder::new().spawn(move || {
-            safe_println!("{message}");
-            let _ = printed_sender.send(());
-        });
-        let _ = timeout(SHUTDOWN_MESSAGE_TIMEOUT, printed).await;
     }
 
     async fn wait_for_shutdown_signal() -> &'static str {

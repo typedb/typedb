@@ -14,6 +14,7 @@ rust_library(
         "*.rs",
     ]),
     deps = [
+        "@crates//:tokio",
         "@crates//:tracing",
         "@crates//:tracing-appender",
         "@crates//:tracing-subscriber",

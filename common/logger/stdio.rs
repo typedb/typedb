@@ -6,7 +6,13 @@
 
 //! Output to stdout and stderr that never panics: unlike `println!` and `eprintln!`, a failed write is dropped.
 
-use std::io::{self, Write};
+use std::{
+    io::{self, Write},
+    thread,
+    time::Duration,
+};
+
+use tokio::{sync::oneshot, time::timeout};
 
 /// Writes a line to stdout like `println!`, but never panics when stdout is unwritable.
 #[macro_export]
@@ -15,6 +21,17 @@ macro_rules! safe_println {
         use ::std::io::Write as _;
         let _ = ::std::writeln!(::std::io::stdout().lock(), $($arg)*);
     }};
+}
+
+/// Writes a line to stdout like `safe_println!`, but waits for it no longer than `time_limit`: a write to a stdout
+/// that nobody reads does not return. Such a write keeps stdout locked, so anything printed after it blocks too.
+pub async fn print_async_timeout(message: String, time_limit: Duration) {
+    let (printed_sender, printed) = oneshot::channel();
+    let _ = thread::Builder::new().spawn(move || {
+        safe_println!("{message}");
+        let _ = printed_sender.send(());
+    });
+    let _ = timeout(time_limit, printed).await;
 }
 
 /// Writes a line to stderr like `eprintln!`, but never panics when stderr is unwritable.
