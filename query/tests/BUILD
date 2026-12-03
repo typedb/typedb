@@ -19,7 +19,7 @@ deps = [
     "//function",
     "//ir",
     "//query:query",
-        "//resource",
+    "//resource",
     "//storage",
     "@typeql//rust:typeql",
 

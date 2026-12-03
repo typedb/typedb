@@ -65,7 +65,7 @@ fn setup(
 
     let query_manager = QueryManager::new(None);
     let function_manager = FunctionManager::new(Arc::new(DefinitionKeyGenerator::new()), None);
-    let rbac_manager = RBACManager::new(Arc::new(RBACVertexGenerator::new()), None);
+    let rbac_manager = RBACManager::new(None);
     let mut snapshot = storage.clone().open_snapshot_schema();
     let define = typeql::parse_query(schema).unwrap().into_structure().into_schema();
     query_manager

@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use concept::rbac::rbac_manager::RBACManager;
-use encoding::graph::{definition::definition_key_generator::DefinitionKeyGenerator, rbac::RBACVertexGenerator};
+use encoding::graph::definition::definition_key_generator::DefinitionKeyGenerator;
 use function::function_manager::FunctionManager;
 use query::query_manager::QueryManager;
 use resource::profile::CommitProfile;
@@ -23,7 +23,7 @@ fn basic() {
     let mut snapshot = storage.clone().open_snapshot_schema();
     let query_manager = QueryManager::new(None);
     let function_manager = FunctionManager::new(Arc::new(DefinitionKeyGenerator::new()), None);
-    let rbac_manager = RBACManager::new(Arc::new(RBACVertexGenerator::new()), None);
+    let rbac_manager = RBACManager::new(None);
 
     let query_str = r#"
     define

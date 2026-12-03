@@ -27,7 +27,7 @@ fn define_schema(
 ) {
     let mut snapshot = storage.clone().open_snapshot_schema();
     let query_manager = QueryManager::new(None);
-    let rbac_manager = RBACManager::new(Arc::new(RBACVertexGenerator::new()), None);
+    let rbac_manager = RBACManager::new(None);
 
     let query_str = r#"
     define

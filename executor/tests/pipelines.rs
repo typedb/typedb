@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use concept::{rbac::rbac_manager::RBACManager, thing::thing_manager::ThingManager, type_::type_manager::TypeManager};
 use encoding::{
-    graph::{definition::definition_key_generator::DefinitionKeyGenerator, rbac::RBACVertexGenerator},
+    graph::definition::definition_key_generator::DefinitionKeyGenerator,
     value::{label::Label, value::Value},
 };
 use executor::{
@@ -42,7 +42,7 @@ fn setup_common() -> Context {
 
     let (type_manager, thing_manager) = load_managers(storage.clone(), None);
     let function_manager = Arc::new(FunctionManager::new(Arc::new(DefinitionKeyGenerator::new()), None));
-    let rbac_manager = RBACManager::new(Arc::new(RBACVertexGenerator::new()), None);
+    let rbac_manager = RBACManager::new(None);
     let query_manager = QueryManager::new(None);
     let schema = r#"
     define

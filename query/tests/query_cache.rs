@@ -11,10 +11,7 @@ use concept::{
     thing::{statistics::Statistics, thing_manager::ThingManager},
     type_::type_manager::TypeManager,
 };
-use encoding::{
-    graph::{definition::definition_key_generator::DefinitionKeyGenerator, rbac::RBACVertexGenerator},
-    value::label::Label,
-};
+use encoding::{graph::definition::definition_key_generator::DefinitionKeyGenerator, value::label::Label};
 use function::function_manager::FunctionManager;
 use ir::translation::pipeline::TranslatedPipeline;
 use query::{
@@ -51,7 +48,7 @@ fn setup() -> Context {
     setup_concept_storage(&mut storage);
     let (type_manager, thing_manager) = load_managers(storage.clone(), None);
     let function_manager = Arc::new(FunctionManager::new(Arc::new(DefinitionKeyGenerator::new()), None));
-    let rbac_manager = RBACManager::new(Arc::new(RBACVertexGenerator::new()), None);
+    let rbac_manager = RBACManager::new(None);
     let mut snapshot = storage.clone().open_snapshot_schema();
     let define = typeql::parse_query(SCHEMA).unwrap().into_structure().into_schema();
     QueryManager::new(None)
