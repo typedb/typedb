@@ -775,11 +775,13 @@ typedb_error! {
 
 /// MVCC keys are made of three parts: the [KEY][SEQ][OP]
 pub struct MVCCKey<'bytes> {
-    bytes: Bytes<'bytes, MVCC_KEY_INLINE_SIZE>,
+    bytes: MvccKeyBytes<'bytes>,
 }
 
 // byte array inline size can be adjusted to avoid allocation since these key are often short-lived
 const MVCC_KEY_INLINE_SIZE: usize = 128;
+type MvccKeyBytes<'a> = Bytes<'a, MVCC_KEY_INLINE_SIZE>;
+type MvccKeyByteArray = ByteArray<MVCC_KEY_INLINE_SIZE>;
 
 impl<'bytes> MVCCKey<'bytes> {
     const OPERATION_START_NEGATIVE_OFFSET: usize = StorageOperation::serialised_len();
