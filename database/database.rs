@@ -54,7 +54,9 @@ use storage::{
     MVCCStorage, StorageDeleteError, StorageOpenError, StorageResetError,
     durability_client::{DurabilityClient, DurabilityClientError, WALClient},
     keyspace::rocks_resources::RocksResources,
-    recovery::checkpoint::{CheckpointCreateError, CheckpointLoadError, CheckpointReader, CheckpointWriter},
+    recovery::checkpoint::{
+        CheckpointCreateError, CheckpointLoadError, CheckpointReader, CheckpointWriter, StorageMetadata,
+    },
     sequence_number::SequenceNumber,
     snapshot::snapshot_id::SnapshotId,
 };
@@ -392,7 +394,7 @@ impl Database<WALClient> {
             commit_deltas_queue.clone(),
         );
 
-        let checkpoint_fn = make_checkpoint_fn(name.to_owned(), path.to_owned(), SequenceNumber::MIN, storage.clone());
+        let checkpoint_fn = make_checkpoint_fn(name.to_owned(), path.to_owned(), storage.metadata(), storage.clone());
 
         let cleanup_queue = Arc::<RwLock<BTreeMap<SequenceNumber, CleanupIntervals>>>::default();
         let cleanup_fn =
@@ -521,14 +523,11 @@ impl Database<WALClient> {
             .map_err(|error| FunctionCacheInitialise { typedb_source: *error })?,
         );
 
-        let checkpoint_sequence_number = match checkpoint {
-            None => SequenceNumber::MIN,
-            Some(checkpoint) => {
-                checkpoint
-                    .read_metadata()
-                    .map_err(|err| CheckpointLoad { name: name.to_string(), typedb_source: err })?
-                    .watermark
-            }
+        let checkpoint_metadata = match checkpoint {
+            None => StorageMetadata::new(SequenceNumber::MIN, SequenceNumber::MIN),
+            Some(checkpoint) => checkpoint
+                .read_metadata()
+                .map_err(|err| CheckpointLoad { name: name.to_string(), typedb_source: err })?,
         };
 
         let schema = Arc::new(RwLock::new(Schema { thing_statistics, type_cache, function_cache }));
@@ -544,8 +543,7 @@ impl Database<WALClient> {
             query_cache.clone(),
             commit_deltas_queue.clone(),
         );
-        let checkpoint_fn =
-            make_checkpoint_fn(name.to_owned(), path.to_owned(), checkpoint_sequence_number, storage.clone());
+        let checkpoint_fn = make_checkpoint_fn(name.to_owned(), path.to_owned(), checkpoint_metadata, storage.clone());
 
         let earliest_uncleaned = storage.earliest_uncleaned();
         let cleanup_queue = if let MvccCleanupStrategy::Disabled = cleanup_strategy {
@@ -588,7 +586,7 @@ impl Database<WALClient> {
             },
         };
 
-        if checkpoint_sequence_number < wal_last_sequence_number {
+        if checkpoint_metadata.watermark < wal_last_sequence_number {
             database.checkpoint().map_err(|err| CheckpointCreate { name: name.to_string(), source: err })?;
         }
 
@@ -707,14 +705,17 @@ impl Database<WALClient> {
 fn make_checkpoint_fn(
     database_name: String,
     path: PathBuf,
-    mut prev_checkpoint: SequenceNumber,
+    mut prev_checkpoint_metadata: StorageMetadata,
     storage: Arc<MVCCStorage<WALClient>>,
 ) -> impl FnMut() {
     move || {
         let watermark = storage.snapshot_watermark();
-        if prev_checkpoint < watermark {
+        let earliest_uncleaned = storage.earliest_uncleaned();
+        if prev_checkpoint_metadata.watermark < watermark
+            || prev_checkpoint_metadata.cleanup_sequence_number.unwrap_or(SequenceNumber::MIN) < earliest_uncleaned
+        {
             checkpoint_storage(&database_name, &path, &storage).unwrap();
-            prev_checkpoint = watermark;
+            prev_checkpoint_metadata = StorageMetadata::new(watermark, earliest_uncleaned);
         }
     }
 }
@@ -825,19 +826,26 @@ fn make_cleanup_fn(
         Box::new(move || {
             debug!("Running cleanup for database {}", database_name);
             let start = std::time::Instant::now();
+
+            let range_start = storage.earliest_uncleaned();
+
             let statistics_watermark = schema.read().unwrap().thing_statistics.sequence_number;
             let earliest_possible_reader = storage.earliest_possible_reader();
-            let watermark = SequenceNumber::min(statistics_watermark, earliest_possible_reader);
+            let range_end = SequenceNumber::min(statistics_watermark, earliest_possible_reader);
+
+            if range_start >= range_end {
+                return;
+            }
 
             let range = {
                 let mut queue = cleanup_queue.write().unwrap();
-                let tail_including_watermark = queue.split_off(&watermark);
+                let tail_including_watermark = queue.split_off(&range_end);
                 mem::replace(&mut *queue, tail_including_watermark)
             };
 
             let ranges = {
-                let contains_start = range.contains_key(&storage.earliest_uncleaned());
-                let contains_end = range.contains_key(&watermark.previous());
+                let contains_start = range.contains_key(&range_start);
+                let contains_end = range.contains_key(&range_end.previous());
                 let all_consecutive = range.keys().tuple_windows().all(|(a, &b)| a.next() == b);
                 if contains_start && contains_end && all_consecutive {
                     range.into_values().fold(CleanupIntervals::default(), CleanupIntervals::merge)
@@ -847,7 +855,7 @@ fn make_cleanup_fn(
                 }
             };
 
-            if let Err(error) = storage.mvcc_cleanup(watermark, ranges) {
+            if let Err(error) = storage.mvcc_cleanup(range_end, ranges) {
                 error!("Cleanup failed: {:?}", error);
             }
             debug!("Finished cleanup for database {} in {:?}", database_name, start.elapsed());

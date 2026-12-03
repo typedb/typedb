@@ -34,7 +34,7 @@ use isolation_manager::IsolationConflict;
 use iterator::MVCCReadError;
 use keyspace::KeyspaceDeleteError;
 use lending_iterator::LendingIterator;
-use logger::{error, result::ResultExt};
+use logger::result::ResultExt;
 use resource::{
     constants::{
         snapshot::{BUFFER_KEY_INLINE, BUFFER_VALUE_INLINE},
@@ -43,7 +43,7 @@ use resource::{
     profile::{CommitProfile, StorageCounters},
 };
 use rocksdb::WriteBatch;
-use tracing::trace;
+use tracing::{debug, error, trace};
 use versioning::ExtendableVersion;
 
 use crate::{
@@ -448,7 +448,7 @@ impl<Durability> MVCCStorage<Durability> {
         self.keyspaces.get(keyspace_id)
     }
 
-    fn metadata(&self) -> StorageMetadata {
+    pub fn metadata(&self) -> StorageMetadata {
         StorageMetadata::new(
             self.snapshot_watermark(),
             SequenceNumber::new(self.earliest_uncleaned.load(Ordering::Relaxed)),
@@ -650,6 +650,9 @@ impl<Durability> MVCCStorage<Durability> {
         let mut batches =
             BTreeMap::from_iter(self.keyspaces.iter().map(|keyspace| (keyspace.id(), WriteBatch::default())));
 
+        let mut deleted_range_count = 0;
+        let mut deleted_key_count = 0;
+
         for (prefix, range) in ranges {
             let keyspace_id = prefix.keyspace_id();
             let batch = batches.get_mut(&keyspace_id).unwrap_or_else(|| {
@@ -662,6 +665,7 @@ impl<Durability> MVCCStorage<Durability> {
                 StorageCounters::DISABLED,
             );
 
+            let mut delete_range_start: Option<MvccKeyByteArray> = None;
             let mut last_seen = None;
             while let Some(raw) = it.next() {
                 let (k, _) =
@@ -673,11 +677,38 @@ impl<Durability> MVCCStorage<Durability> {
                 let deleted = mvcc_key.sequence_number() <= cleanup_until && mvcc_key.operation().is_delete();
 
                 if overwritten || deleted {
-                    batch.delete(k);
+                    deleted_key_count += 1;
+                    if delete_range_start.is_none() {
+                        delete_range_start = Some(MvccKeyByteArray::copy(k));
+                    }
+                } else {
+                    if let Some(start) = delete_range_start.take() {
+                        deleted_range_count += 1;
+                        batch.delete_range(&*start, k);
+                    }
                 }
-                last_seen = Some(Bytes::<MVCC_KEY_INLINE_SIZE>::copy(mvcc_key.key()));
+
+                match &mut last_seen {
+                    None => last_seen = Some(MvccKeyByteArray::copy(mvcc_key.key())),
+                    Some(last_seen) => last_seen.set(mvcc_key.key()),
+                }
+            }
+
+            if let Some(start) = delete_range_start.take() {
+                deleted_range_count += 1;
+                let mut end = match last_seen {
+                    Some(last) => last,
+                    None => {
+                        debug_assert!(false, "in a delete range without having seen any keys!");
+                        start.clone()
+                    }
+                };
+                end.increment().ok();
+                batch.delete_range(start, end);
             }
         }
+
+        debug!("Deleted {deleted_key_count} keys across {deleted_range_count} ranges.");
 
         for (keyspace_id, batch) in batches {
             self.get_keyspace(keyspace_id)
@@ -775,11 +806,13 @@ typedb_error! {
 
 /// MVCC keys are made of three parts: the [KEY][SEQ][OP]
 pub struct MVCCKey<'bytes> {
-    bytes: Bytes<'bytes, MVCC_KEY_INLINE_SIZE>,
+    bytes: MvccKeyBytes<'bytes>,
 }
 
 // byte array inline size can be adjusted to avoid allocation since these key are often short-lived
 const MVCC_KEY_INLINE_SIZE: usize = 128;
+type MvccKeyBytes<'a> = Bytes<'a, MVCC_KEY_INLINE_SIZE>;
+type MvccKeyByteArray = ByteArray<MVCC_KEY_INLINE_SIZE>;
 
 impl<'bytes> MVCCKey<'bytes> {
     const OPERATION_START_NEGATIVE_OFFSET: usize = StorageOperation::serialised_len();
