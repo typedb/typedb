@@ -665,7 +665,7 @@ impl<Durability> MVCCStorage<Durability> {
                 StorageCounters::DISABLED,
             );
 
-            let mut delete_range: Option<(MvccKeyByteArray, MvccKeyByteArray)> = None;
+            let mut delete_range_start: Option<MvccKeyByteArray> = None;
             let mut last_seen = None;
             while let Some(raw) = it.next() {
                 let (k, _) =
@@ -678,16 +678,13 @@ impl<Durability> MVCCStorage<Durability> {
 
                 if overwritten || deleted {
                     deleted_key_count += 1;
-                    if let Some((_, end)) = &mut delete_range {
-                        end.set(k);
-                    } else {
-                        let k = MvccKeyByteArray::copy(k);
-                        delete_range = Some((k.clone(), k));
+                    if delete_range_start.is_none() {
+                        delete_range_start = Some(MvccKeyByteArray::copy(k));
                     }
                 } else {
-                    if let Some((start, end)) = delete_range.take() {
+                    if let Some(start) = delete_range_start.take() {
                         deleted_range_count += 1;
-                        batch.delete_range(start, end);
+                        batch.delete_range(&*start, k);
                     }
                 }
 
@@ -697,8 +694,16 @@ impl<Durability> MVCCStorage<Durability> {
                 }
             }
 
-            if let Some((start, end)) = delete_range.take() {
+            if let Some(start) = delete_range_start.take() {
                 deleted_range_count += 1;
+                let mut end = match last_seen {
+                    Some(last) => last,
+                    None => {
+                        debug_assert!(false, "in a delete range without having seen any keys!");
+                        start.clone()
+                    }
+                };
+                end.increment().ok();
                 batch.delete_range(start, end);
             }
         }
