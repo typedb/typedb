@@ -612,6 +612,8 @@ pub enum ActionKind {
     OneshotQuery,
     ManagePermissions,
     ListPermissions,
+    ManageRoles,
+    ListRoles,
 }
 
 impl ActionKind {
@@ -647,6 +649,8 @@ impl ActionKind {
             (Self::OneshotQuery, ActionInfo::default()),
             (Self::ManagePermissions, ActionInfo::default()),
             (Self::ListPermissions, ActionInfo::default()),
+            (Self::ManageRoles, ActionInfo::default()),
+            (Self::ListRoles, ActionInfo::default()),
         ])
     }
 
@@ -682,6 +686,8 @@ impl ActionKind {
             ActionKind::OneshotQuery => "oneshot_queries",
             ActionKind::ManagePermissions => "manage_permissions",
             ActionKind::ListPermissions => "list_permissions",
+            ActionKind::ManageRoles => "manage_roles",
+            ActionKind::ListRoles => "list_roles",
         }
     }
 
@@ -726,6 +732,8 @@ impl fmt::Display for ActionKind {
             ActionKind::OneshotQuery => write!(f, "ONESHOT_QUERY"),
             ActionKind::ManagePermissions => write!(f, "MANAGE_PERMISSIONS"),
             ActionKind::ListPermissions => write!(f, "LIST_PERMISSIONS"),
+            ActionKind::ManageRoles => write!(f, "MANAGE_ROLES"),
+            ActionKind::ListRoles => write!(f, "LIST_ROLES"),
         }
     }
 }

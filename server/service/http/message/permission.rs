@@ -32,7 +32,7 @@ pub enum PermissionPayload {
     TxWrite { database: String },
     ModifyTypes { database: String },
     ModifyRoles { database: String },
-    GrantRoles { database: String },
+    ManageRoles { database: String },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -55,7 +55,7 @@ pub(crate) fn encode_database_permission(permission: DatabasePermission, databas
         DatabasePermission::TransactionWrite => PermissionPayload::TxWrite { database },
         DatabasePermission::SchemaTypes => PermissionPayload::ModifyTypes { database },
         DatabasePermission::SchemaRoles => PermissionPayload::ModifyRoles { database },
-        DatabasePermission::ManageRoles => PermissionPayload::GrantRoles { database },
+        DatabasePermission::ManageRoles => PermissionPayload::ManageRoles { database },
     }
 }
 

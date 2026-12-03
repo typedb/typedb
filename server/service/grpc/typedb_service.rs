@@ -645,7 +645,7 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
         let accessor = Accessor::from_extensions(&request.extensions())
             .map_err(|typedb_source| LocalServerStateError::AuthenticationError { typedb_source }.into_status())?;
         let message = request.into_inner();
-        self.new_action(ActionKind::ManagePermissions, origin)
+        self.new_action(ActionKind::ManageRoles, origin)
             .run(|| async {
                 let grantee = parse_grantee(message.grantee.ok_or_else(|| {
                     ProtocolError::MissingField {
@@ -693,7 +693,7 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
         let accessor = Accessor::from_extensions(&request.extensions())
             .map_err(|typedb_source| LocalServerStateError::AuthenticationError { typedb_source }.into_status())?;
         let message = request.into_inner();
-        self.new_action(ActionKind::ManagePermissions, origin)
+        self.new_action(ActionKind::ManageRoles, origin)
             .run(|| async {
                 let grantee = parse_grantee(message.grantee.ok_or_else(|| {
                     ProtocolError::MissingField {
@@ -741,7 +741,7 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
         let accessor = Accessor::from_extensions(&request.extensions())
             .map_err(|typedb_source| LocalServerStateError::AuthenticationError { typedb_source }.into_status())?;
         let message = request.into_inner();
-        self.new_action(ActionKind::ListPermissions, origin)
+        self.new_action(ActionKind::ListRoles, origin)
             .run(|| async {
                 let grantee = parse_grantee(message.grantee.ok_or_else(|| {
                     ProtocolError::MissingField {

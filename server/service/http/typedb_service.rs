@@ -815,7 +815,7 @@ impl HTTPTypeDBService {
                             .grant_database_permission(accessor, grantee, &database, DatabasePermission::SchemaRoles)
                             .await
                     }
-                    PermissionPayload::GrantRoles { database } => {
+                    PermissionPayload::ManageRoles { database } => {
                         permissions
                             .grant_database_permission(accessor, grantee, &database, DatabasePermission::ManageRoles)
                             .await
@@ -914,7 +914,7 @@ impl HTTPTypeDBService {
                             .revoke_database_permission(accessor, grantee, &database, DatabasePermission::SchemaRoles)
                             .await
                     }
-                    PermissionPayload::GrantRoles { database } => {
+                    PermissionPayload::ManageRoles { database } => {
                         permissions
                             .revoke_database_permission(accessor, grantee, &database, DatabasePermission::ManageRoles)
                             .await
@@ -933,7 +933,7 @@ impl HTTPTypeDBService {
         payload: RolePayload,
     ) -> Result<(), HttpServiceError> {
         service
-            .new_action(ActionKind::ManagePermissions, origin)
+            .new_action(ActionKind::ManageRoles, origin)
             .run(|| async {
                 service
                     .server_state
@@ -953,7 +953,7 @@ impl HTTPTypeDBService {
         payload: RolePayload,
     ) -> Result<(), HttpServiceError> {
         service
-            .new_action(ActionKind::ManagePermissions, origin)
+            .new_action(ActionKind::ManageRoles, origin)
             .run(|| async {
                 service
                     .server_state
@@ -972,7 +972,7 @@ impl HTTPTypeDBService {
         grantee: Grantee,
     ) -> Result<JsonBody<RolesResponse>, HttpServiceError> {
         service
-            .new_action(ActionKind::ListPermissions, origin)
+            .new_action(ActionKind::ListRoles, origin)
             .run(|| async {
                 let to_http_error = |typedb_source| HttpServiceError::State { typedb_source };
                 let permissions = service.server_state.permissions();
