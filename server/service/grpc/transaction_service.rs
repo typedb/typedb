@@ -307,9 +307,13 @@ impl TransactionService {
         next: Option<Result<typedb_protocol::transaction::Client, Status>>,
     ) -> Result<ControlFlow<(), ()>, Status> {
         match next {
-            None => Ok(Break(())),
+            None => {
+                self.requested_close().await;
+                Ok(Break(()))
+            }
             Some(Err(error)) => {
                 event!(Level::DEBUG, ?error, "GRPC error");
+                self.force_close(ForcedActionReason::ConnectionEnd).await;
                 Ok(Break(()))
             }
             Some(Ok(message)) => {
@@ -391,13 +395,9 @@ impl TransactionService {
                     .run(|| async { self.handle_rollback(request_id, rollback_req).await })
                     .await
             }
-            (true, typedb_protocol::transaction::req::Req::CloseReq(close_req)) => {
-                self.new_action(ActionKind::TransactionClose)
-                    .run(|| async {
-                        self.handle_close(close_req).await;
-                        Ok(Break(()))
-                    })
-                    .await
+            (true, typedb_protocol::transaction::req::Req::CloseReq(_)) => {
+                self.requested_close().await;
+                Ok(Break(()))
             }
             (false, req) => {
                 let status = ProtocolError::TransactionClosed {}.into_status();
@@ -669,15 +669,23 @@ impl TransactionService {
         Ok(Continue(()))
     }
 
-    async fn handle_close(&mut self, _close_req: typedb_protocol::transaction::close::Req) {
-        self.close_transaction().await;
+    async fn requested_close(&mut self) {
+        self.close(None).await
     }
 
     async fn force_close(&mut self, reason: ForcedActionReason) {
+        self.close(Some(reason)).await
+    }
+
+    async fn close(&mut self, forced_by: Option<ForcedActionReason>) {
         if !self.is_open {
             return;
         }
-        let action = self.new_action(ActionKind::TransactionClose).forced_by(reason).start().await;
+        let mut action = self.new_action(ActionKind::TransactionClose);
+        if let Some(reason) = forced_by {
+            action = action.forced_by(reason);
+        }
+        let action = action.start().await;
         self.close_transaction().await;
         action.succeed();
     }

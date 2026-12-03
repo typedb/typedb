@@ -386,9 +386,13 @@ fn oneshot_query(database: &str, transaction_type: &str, query: &str) -> serde_j
 }
 
 fn password_credentials(password: &str) -> TokenCreateReq {
+    user_credentials(DEFAULT_USER_NAME, password)
+}
+
+fn user_credentials(username: &str, password: &str) -> TokenCreateReq {
     TokenCreateReq {
         credentials: Some(Credentials::Password(Password {
-            username: DEFAULT_USER_NAME.to_owned(),
+            username: username.to_owned(),
             password: password.to_owned(),
         })),
     }
@@ -419,6 +423,17 @@ impl GrpcTransaction {
         Self::start(client, token, Self::open_req(database, type_)).await
     }
 
+    async fn open_logged(
+        client: &mut TypeDbClient<Channel>,
+        token: &str,
+        open_req: TransactionReqKind,
+        event_logger: &RecordingEventLogger,
+    ) -> (Self, RecordedEvent) {
+        let opened_before = event_logger.events(ActionKind::TransactionOpen).len();
+        let transaction = Self::start(client, token, open_req).await;
+        (transaction, event_logger.await_last(ActionKind::TransactionOpen, opened_before + 1).await)
+    }
+
     async fn start(client: &mut TypeDbClient<Channel>, token: &str, first_req: TransactionReqKind) -> Self {
         let (request_sender, request_receiver) = mpsc::channel(16);
         let this = Self { request_sender };
@@ -445,10 +460,18 @@ impl GrpcTransaction {
     }
 
     fn open_req(database: &str, type_: i32) -> TransactionReqKind {
+        Self::open_req_with_timeout(database, type_, None)
+    }
+
+    fn open_req_with_timeout(database: &str, type_: i32, timeout: Option<Duration>) -> TransactionReqKind {
+        let options = timeout.map(|timeout| typedb_protocol::options::Transaction {
+            transaction_timeout_millis: Some(timeout.as_millis() as u64),
+            ..Default::default()
+        });
         TransactionReqKind::OpenReq(typedb_protocol::transaction::open::Req {
             database: database.to_owned(),
             r#type: type_,
-            options: None,
+            options,
             network_latency_millis: 0,
         })
     }
@@ -783,7 +806,7 @@ async fn grpc_actions_are_logged() {
     assert_eq!(closed.transaction_id, opened.transaction_id);
     assert_eq!(closed.accessor, admin);
     assert_eq!(closed.database_name.as_deref(), Some(database));
-    assert_eq!(closed.forced_by, Some(ForcedActionReason::ConnectionEnd));
+    assert_eq!(closed.forced_by, None);
 
     let transaction = GrpcTransaction::open(&mut client, token, database, write).await;
     let pipelined = event_logger.await_last(ActionKind::TransactionOpen, 3).await;
@@ -856,6 +879,90 @@ async fn grpc_actions_are_logged() {
     event_logger.assert_consistent();
     event_logger.assert_all_ended();
     drop(transaction);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn grpc_transaction_closes_are_logged_with_their_reasons() {
+    let server = RecordedServer::start().await;
+    let event_logger = server.event_logger.clone();
+    let database = "closes_grpc";
+    let http_token = server.sign_in().await;
+    let http_token = Some(http_token.as_str());
+    server.create_database_of_people(http_token, database).await;
+    let guest = "guest";
+    let guest_user = serde_json::json!({ "password": "secret" });
+    assert_eq!(server.http("POST", &format!("/v1/users/{guest}"), http_token, Some(guest_user)).await.status, 200);
+
+    let mut client = server.grpc_client().await;
+    let token = client.connection_open(connection_open_req(DEFAULT_USER_PASSWORD)).await.unwrap().into_inner();
+    let token = token.authentication.expect("Expected a token").token;
+    let token = token.as_str();
+    let read = typedb_protocol::transaction::Type::Read as i32;
+    let write = typedb_protocol::transaction::Type::Write as i32;
+    let open = || GrpcTransaction::open_req(database, read);
+    let await_reason = |opened: RecordedEvent| {
+        let event_logger = event_logger.clone();
+        async move {
+            let closed = event_logger.await_close(opened.transaction_id).await;
+            assert!(closed.is_success, "{closed:?}");
+            assert!(closed.has_started, "{closed:?}");
+            closed.forced_by
+        }
+    };
+
+    let (transaction, opened) = GrpcTransaction::open_logged(&mut client, token, open(), &event_logger).await;
+    transaction.close().await;
+    assert_eq!(await_reason(opened).await, None);
+
+    let (transaction, opened) = GrpcTransaction::open_logged(&mut client, token, open(), &event_logger).await;
+    drop(transaction);
+    assert_eq!(await_reason(opened).await, None);
+
+    let (transaction, opened) = GrpcTransaction::open_logged(&mut client, token, open(), &event_logger).await;
+    transaction.query("match $p isa person;").await;
+    event_logger.await_query("match $p isa person;").await;
+    drop(transaction);
+    assert_eq!(await_reason(opened).await, None);
+
+    let timeout = Some(Duration::from_millis(100));
+    let short_lived = GrpcTransaction::open_req_with_timeout(database, read, timeout);
+    let (transaction, opened) = GrpcTransaction::open_logged(&mut client, token, short_lived, &event_logger).await;
+    assert_eq!(await_reason(opened.clone()).await, Some(ForcedActionReason::Timeout));
+    drop(transaction);
+
+    let write_open = GrpcTransaction::open_req(database, write);
+    let (transaction, opened) = GrpcTransaction::open_logged(&mut client, token, write_open, &event_logger).await;
+    transaction.send(vec![GrpcTransaction::open_req(database, read)]).await;
+    assert_eq!(await_reason(opened).await, Some(ForcedActionReason::RequestFailure));
+    drop(transaction);
+
+    let guest_token = client.authentication_token_create(user_credentials(guest, "secret")).await.unwrap();
+    let guest_token = guest_token.into_inner().token;
+    let (transaction, opened) = GrpcTransaction::open_logged(&mut client, &guest_token, open(), &event_logger).await;
+    assert_eq!(server.http("DELETE", &format!("/v1/users/{guest}"), http_token, None).await.status, 200);
+    assert_eq!(await_reason(opened).await, Some(ForcedActionReason::ServerStateChange));
+    drop(transaction);
+
+    let lost_runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+    let opened_before = event_logger.events(ActionKind::TransactionOpen).len();
+    let (grpc_address, lost_token, open_req) = (server.server.grpc_address, token.to_owned(), open());
+    let lost_open = async move {
+        let mut lost_client = TypeDbClient::connect(format!("http://{grpc_address}")).await.unwrap();
+        GrpcTransaction::start(&mut lost_client, &lost_token, open_req).await
+    };
+    let transaction = lost_runtime.spawn(lost_open).await.unwrap();
+    let opened = event_logger.await_last(ActionKind::TransactionOpen, opened_before + 1).await;
+    // The connection dies with its runtime before the request stream can end, so the server sees a broken stream
+    lost_runtime.shutdown_background();
+    assert_eq!(await_reason(opened).await, Some(ForcedActionReason::ConnectionEnd));
+    drop(transaction);
+
+    let (transaction, opened) = GrpcTransaction::open_logged(&mut client, token, open(), &event_logger).await;
+    event_logger.assert_consistent();
+    server.stop().await;
+    assert_eq!(await_reason(opened).await, Some(ForcedActionReason::Shutdown));
+    drop(transaction);
+    event_logger.assert_consistent();
 }
 
 #[tokio::test(flavor = "multi_thread")]
