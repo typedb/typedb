@@ -41,10 +41,11 @@ pub struct DatabaseProperties {
 impl DatabaseProperties {
     const FILENAME: &'static str = "properties.yml";
     const SERVER_PROPERTIES_FILE_VERSION: ServerSupportedVersion =
-        ServerSupportedVersion(ExtendableVersion { version: 1, extension: 1 });
+        ServerSupportedVersion(ExtendableVersion { version: 1, extension: 0 });
 
     pub(crate) fn values_for_pre_properties_database() -> Self {
         let database_id = DatabaseUid::next_random();
+        // Use the current one, because that's what we're creating.
         let properties_file_version = Self::SERVER_PROPERTIES_FILE_VERSION.0.clone();
         let wal = WALProperties::values_for_pre_properties_database();
         let storage = StorageProperties::values_for_pre_properties_database();

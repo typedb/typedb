@@ -19,7 +19,7 @@ impl WALProperties {
         ServerSupportedVersion(ExtendableVersion { version: WAL_VERSION_VERSION, extension: WAL_VERSION_EXTENSION });
 
     pub fn values_for_pre_properties_database() -> Self {
-        Self { version: ExtendableVersion { version: 1, extension: 1 } }
+        Self { version: ExtendableVersion { version: 1, extension: 0 } }
     }
 
     pub fn create_for_new_database() -> Self {

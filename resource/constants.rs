@@ -169,10 +169,10 @@ pub mod storage {
     pub const COMMIT_WAIT_FOR_FSYNC: bool = true;
 
     pub const WAL_VERSION_VERSION: u16 = 1;
-    pub const WAL_VERSION_EXTENSION: u16 = 1;
+    pub const WAL_VERSION_EXTENSION: u16 = 0;
 
     pub const STORAGE_VERSION_VERSION: u16 = 1;
-    pub const STORAGE_VERSION_EXTENSION: u16 = 1;
+    pub const STORAGE_VERSION_EXTENSION: u16 = 0;
 }
 
 pub mod encoding {
