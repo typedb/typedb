@@ -825,19 +825,26 @@ fn make_cleanup_fn(
         Box::new(move || {
             debug!("Running cleanup for database {}", database_name);
             let start = std::time::Instant::now();
+
+            let range_start = storage.earliest_uncleaned();
+
             let statistics_watermark = schema.read().unwrap().thing_statistics.sequence_number;
             let earliest_possible_reader = storage.earliest_possible_reader();
-            let watermark = SequenceNumber::min(statistics_watermark, earliest_possible_reader);
+            let range_end = SequenceNumber::min(statistics_watermark, earliest_possible_reader);
+
+            if range_start >= range_end {
+                return;
+            }
 
             let range = {
                 let mut queue = cleanup_queue.write().unwrap();
-                let tail_including_watermark = queue.split_off(&watermark);
+                let tail_including_watermark = queue.split_off(&range_end);
                 mem::replace(&mut *queue, tail_including_watermark)
             };
 
             let ranges = {
-                let contains_start = range.contains_key(&storage.earliest_uncleaned());
-                let contains_end = range.contains_key(&watermark.previous());
+                let contains_start = range.contains_key(&range_start);
+                let contains_end = range.contains_key(&range_end.previous());
                 let all_consecutive = range.keys().tuple_windows().all(|(a, &b)| a.next() == b);
                 if contains_start && contains_end && all_consecutive {
                     range.into_values().fold(CleanupIntervals::default(), CleanupIntervals::merge)
@@ -847,7 +854,7 @@ fn make_cleanup_fn(
                 }
             };
 
-            if let Err(error) = storage.mvcc_cleanup(watermark, ranges) {
+            if let Err(error) = storage.mvcc_cleanup(range_end, ranges) {
                 error!("Cleanup failed: {:?}", error);
             }
             debug!("Finished cleanup for database {} in {:?}", database_name, start.elapsed());
