@@ -3000,6 +3000,7 @@ dependencies = [
 name = "logger"
 version = "0.0.0"
 dependencies = [
+ "tokio",
  "tracing",
  "tracing-appender",
  "tracing-subscriber",

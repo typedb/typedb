@@ -16,6 +16,7 @@ use tracing_subscriber::{
     fmt::{SubscriberBuilder, writer::Tee},
 };
 
+pub use crate::stdio::print_async_timeout;
 use crate::{log_panic::log_panic, stdio::safe_stderr};
 
 mod log_panic;

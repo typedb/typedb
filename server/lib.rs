@@ -20,14 +20,14 @@ use axum_server::{Handle, tls_rustls::RustlsConfig};
 use concurrency::{TokioTaskSpawner, TokioTaskTracker};
 use database::database_manager::ImportOwnership;
 use futures::future::try_join_all;
-use logger::safe_println;
+use logger::{print_async_timeout, safe_println};
 use rand::prelude::SliceRandom;
 use resource::{
     constants::{
         common::{GB, STUDIO_URL},
         server::{
             DISTRIBUTION_INFO, GRPC_CONNECTION_KEEPALIVE, GRPC_MAX_MESSAGE_SIZE, HTTP_MAX_MESSAGE_SIZE,
-            SERVER_ID_ALPHABET, SERVER_ID_FILE_NAME, SERVER_ID_LENGTH,
+            SERVER_ID_ALPHABET, SERVER_ID_FILE_NAME, SERVER_ID_LENGTH, SHUTDOWN_MESSAGE_TIMEOUT,
         },
     },
     distribution_info::DistributionInfo,
@@ -348,6 +348,8 @@ impl Server {
 
         Self::log_hardware_info(config.storage.data_directory);
 
+        // Until this handler is registered, the kernel ends the process on SIGTERM and SIGINT even if its startup
+        // output is blocked. After it, a blocked print must not keep the server from stopping: use `print_async_timeout`
         Self::spawn_shutdown_handler(shutdown_sender);
         try_join_all(servers).await.map(|_| ())
     }
@@ -559,16 +561,20 @@ impl Server {
     fn spawn_shutdown_handler(shutdown_sender: Sender<()>) {
         tokio::spawn(async move {
             let initial_signal = Self::wait_for_shutdown_signal().await;
-            safe_println!("\nReceived {initial_signal}. Initiating shutdown...");
-            shutdown_sender.send(()).expect("Expected a successful shutdown signal");
-
             tokio::spawn(Self::forced_shutdown_handler());
+
+            print_async_timeout(
+                format!("\nReceived {initial_signal}. Initiating shutdown..."),
+                SHUTDOWN_MESSAGE_TIMEOUT,
+            )
+            .await;
+            shutdown_sender.send(()).expect("Expected a successful shutdown signal");
         });
     }
 
     async fn forced_shutdown_handler() {
         let forced_signal = Self::wait_for_shutdown_signal().await;
-        safe_println!("\nReceived {forced_signal}. Forcing shutdown...");
+        print_async_timeout(format!("\nReceived {forced_signal}. Forcing shutdown..."), SHUTDOWN_MESSAGE_TIMEOUT).await;
         std::process::exit(1);
     }
 
