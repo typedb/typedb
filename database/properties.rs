@@ -12,23 +12,11 @@ use std::{
 };
 
 use durability::properties::WALProperties;
-use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use storage::properties::StorageProperties;
 use versioning::{ExtendableVersion, IncompatibleVersion, ServerSupportedVersion};
 
-use crate::database::DatabaseOpenError;
-
-#[derive(Debug, Serialize, Deserialize, Eq, PartialEq)]
-#[serde(transparent)]
-pub struct DatabaseUid(u64);
-
-impl DatabaseUid {
-    fn next_random() -> Self {
-        // Keep within i64 range so we can store in a TypeDB integer.
-        Self(rand::thread_rng().next_u64() >> 1)
-    }
-}
+use crate::database::{DatabaseOpenError, DatabaseUid};
 
 #[derive(Debug, Serialize, Deserialize, Eq, PartialEq)]
 pub struct DatabaseProperties {
@@ -42,6 +30,10 @@ impl DatabaseProperties {
     const FILENAME: &'static str = "properties.yml";
     const SERVER_PROPERTIES_FILE_VERSION: ServerSupportedVersion =
         ServerSupportedVersion(ExtendableVersion { version: 1, extension: 1 });
+
+    pub(crate) fn database_id(&self) -> DatabaseUid {
+        self.database_id
+    }
 
     pub(crate) fn values_for_pre_properties_database() -> Self {
         let database_id = DatabaseUid::next_random();

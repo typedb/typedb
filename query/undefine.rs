@@ -7,6 +7,7 @@
 use answer::Type as TypeEnum;
 use concept::{
     error::{ConceptReadError, ConceptWriteError},
+    rbac::{RBACError, rbac_manager::RBACManager},
     thing::thing_manager::ThingManager,
     type_::{
         Capability, KindAPI, Ordering, OwnerAPI, PlayerAPI, TypeAPI,
@@ -19,26 +20,32 @@ use concept::{
     },
 };
 use encoding::{
-    graph::type_::Kind,
+    graph::{rbac::RBACAccessRW, type_::Kind},
     value::{label::Label, value_type::ValueType},
 };
 use error::typedb_error;
 use function::{FunctionError, function_manager::FunctionManager};
 use ir::{LiteralParseError, translation::tokens::translate_annotation_category};
+use resource::profile::StorageCounters;
 use storage::snapshot::{ReadableSnapshot, WritableSnapshot};
 use typeql::{
+    Identifier as TypeQLIdentifier,
     common::{Span, Spanned, error::TypeQLError, token::Keyword},
     query::schema::Undefine,
     schema::{
-        definable::type_::{
-            CapabilityBase,
-            capability::{
-                Alias as TypeQLAlias, Owns as TypeQLOwns, Plays as TypeQLPlays, Relates as TypeQLRelates,
-                Sub as TypeQLSub, ValueType as TypeQLValueType,
+        definable::{
+            rbac::RBACAccess as TypeQLRBACAccess,
+            type_::{
+                CapabilityBase,
+                capability::{
+                    Alias as TypeQLAlias, Owns as TypeQLOwns, Plays as TypeQLPlays, Relates as TypeQLRelates,
+                    Sub as TypeQLSub, ValueType as TypeQLValueType,
+                },
             },
         },
         undefinable::{
-            AnnotationCapability, AnnotationType, CapabilityType, Function, Specialise, Struct, Undefinable,
+            AnnotationCapability, AnnotationType, CapabilityType, Function, RBACAccessFrom, Specialise, Struct,
+            Undefinable,
         },
     },
     type_::Label as TypeQLLabel,
@@ -47,8 +54,8 @@ use typeql::{
 use crate::{
     definable_resolution::{
         SymbolResolutionError, filter_variants, resolve_attribute_type, resolve_object_type, resolve_owns_declared,
-        resolve_plays_declared, resolve_relates, resolve_relates_declared, resolve_relation_type, resolve_role_type,
-        resolve_struct_definition_key, resolve_type, resolve_typeql_type, resolve_value_type,
+        resolve_plays_declared, resolve_rbac_access, resolve_relates, resolve_relates_declared, resolve_relation_type,
+        resolve_role_type, resolve_struct_definition_key, resolve_type, resolve_typeql_type, resolve_value_type,
         type_ref_to_label_and_ordering, type_to_object_type,
     },
     definable_status::{
@@ -70,8 +77,10 @@ pub(crate) fn execute(
     type_manager: &TypeManager,
     thing_manager: &ThingManager,
     function_manager: &FunctionManager,
+    rbac_manager: &RBACManager,
     undefine: &Undefine,
 ) -> Result<(), UndefineError> {
+    process_role_undefinitions(snapshot, type_manager, rbac_manager, &undefine.undefinables)?;
     process_function_undefinitions(snapshot, function_manager, &undefine.undefinables)?;
     process_specialise_undefinitions(snapshot, type_manager, thing_manager, &undefine.undefinables)?;
     process_capability_annotation_undefinitions(snapshot, type_manager, thing_manager, &undefine.undefinables)?;
@@ -920,6 +929,70 @@ fn undefine_struct(
     })
 }
 
+fn process_role_undefinitions(
+    snapshot: &mut impl WritableSnapshot,
+    type_manager: &TypeManager,
+    rbac_manager: &RBACManager,
+    undefinables: &[Undefinable],
+) -> Result<(), UndefineError> {
+    // Process removed accesses before processsing deleted role vertices
+    filter_variants!(Undefinable::RBACAccess : undefinables)
+        .try_for_each(|rbac_access| undefine_rbac_access(snapshot, type_manager, rbac_manager, rbac_access))?;
+    filter_variants!(Undefinable::RBACRole : undefinables)
+        .try_for_each(|identifier| undefine_rbac_role(snapshot, rbac_manager, identifier))?;
+    Ok(())
+}
+
+fn undefine_rbac_role(
+    snapshot: &mut impl WritableSnapshot,
+    rbac_manager: &RBACManager,
+    identifier: &TypeQLIdentifier,
+) -> Result<(), UndefineError> {
+    let role_name = checked_identifier(&identifier)?;
+    let resolved_role = rbac_manager
+        .get_rbac_role(snapshot, &role_name, StorageCounters::DISABLED)
+        .map_err(|typedb_source| UndefineError::UnexpectedRBACManagementError { typedb_source })?
+        .ok_or_else(|| UndefineError::DefinitionResolution {
+            typedb_source: Box::new(SymbolResolutionError::RBACRoleNotFound {
+                name: role_name.to_owned(),
+                source_span: identifier.span(),
+            }),
+        })?;
+    rbac_manager.delete_rbac_role(snapshot, resolved_role, StorageCounters::DISABLED).map_err(|typedb_source| {
+        UndefineError::RBACRoleDeleteError { name: role_name.to_owned(), typedb_source, source_span: identifier.span() }
+    })?;
+    Ok(())
+}
+
+fn undefine_rbac_access(
+    snapshot: &mut impl WritableSnapshot,
+    type_manager: &TypeManager,
+    rbac_manager: &RBACManager,
+    rbac_access: &RBACAccessFrom,
+) -> Result<(), UndefineError> {
+    let role_name = checked_identifier(&rbac_access.from)?;
+    let resolved_role = rbac_manager
+        .get_rbac_role(snapshot, &role_name, StorageCounters::DISABLED)
+        .map_err(|typedb_source| UndefineError::UnexpectedRBACManagementError { typedb_source })?
+        .ok_or_else(|| UndefineError::DefinitionResolution {
+            typedb_source: Box::new(SymbolResolutionError::RBACRoleNotFound {
+                name: role_name.to_owned(),
+                source_span: rbac_access.from.span(),
+            }),
+        })?;
+    let (access_kind, targets) = match &rbac_access.access {
+        TypeQLRBACAccess::Read(target) => (RBACAccessRW::Read, target),
+        TypeQLRBACAccess::Write(target) => (RBACAccessRW::Write, target),
+    };
+    targets.iter().try_for_each(|target| {
+        let access = resolve_rbac_access(snapshot, type_manager, access_kind, &target)
+            .map_err(|typedb_source| UndefineError::DefinitionResolution { typedb_source })?;
+        rbac_manager.unset_rbac_access(snapshot, &resolved_role, access, StorageCounters::DISABLED).map_err(
+            |typedb_source| UndefineError::RBACAccessRemoveError { source_span: rbac_access.span(), typedb_source },
+        )
+    })
+}
+
 fn check_can_and_need_undefine_sub<T: TypeAPI>(
     snapshot: &impl ReadableSnapshot,
     type_manager: &TypeManager,
@@ -1268,5 +1341,19 @@ typedb_error! {
             identifier: typeql::Identifier,
             source_span: Option<Span>,
         ),
+        RBACRoleDeleteError(
+            38,
+            "Error deleting the RBAC role '{name}'.",
+            name: String,
+            source_span: Option<Span>,
+            typedb_source: Box<RBACError>
+        ),
+        RBACAccessRemoveError(
+            39,
+            "Error removing RBAC access.",
+            source_span: Option<Span>,
+            typedb_source: Box<RBACError>
+        ),
+        UnexpectedRBACManagementError(40, "RBAC management error. ", typedb_source: Box<RBACError>),
     }
 }

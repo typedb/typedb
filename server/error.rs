@@ -8,6 +8,7 @@ use std::{fmt::Debug, io, net::SocketAddr, sync::Arc};
 
 use concept::{
     error::{ConceptReadError, ConceptWriteError},
+    rbac::RBACError,
     type_::type_manager::type_cache::TypeCacheCreateError,
 };
 use database::{
@@ -409,6 +410,8 @@ fn concept_write_origin(error: &ConceptWriteError) -> ErrorOrigin {
 
         ConceptWriteError::ConceptRead { typedb_source } => concept_read_origin(typedb_source),
 
+        ConceptWriteError::RBACError { typedb_source } => rbac_origin(typedb_source),
+
         ConceptWriteError::UnimplementedLanguageFeatureCascade { .. } => ErrorOrigin::Request,
     }
 }
@@ -426,6 +429,18 @@ fn function_read_origin(error: &FunctionReadError) -> ErrorOrigin {
     match error {
         FunctionReadError::FunctionRetrieval { .. } | FunctionReadError::FunctionsScan { .. } => ErrorOrigin::System,
         FunctionReadError::FunctionIDNotFound { .. } | FunctionReadError::FormatError { .. } => ErrorOrigin::Internal,
+    }
+}
+
+fn rbac_origin(error: &RBACError) -> ErrorOrigin {
+    match error {
+        RBACError::SnapshotGet { .. }
+        | RBACError::SnapshotIterate { .. }
+        | RBACError::CreateRBACRoleEncoding { .. } => ErrorOrigin::System,
+
+        RBACError::RBACRoleAlreadyExists { .. } | RBACError::RBACRoleDidNotHaveRemovedAccess { .. } => {
+            ErrorOrigin::Request
+        }
     }
 }
 

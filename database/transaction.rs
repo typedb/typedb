@@ -6,7 +6,6 @@
 
 use std::{
     fmt::Formatter,
-    mem,
     ops::Deref,
     sync::{Arc, mpsc::RecvTimeoutError},
     time::Duration,
@@ -15,6 +14,7 @@ use std::{
 pub use concept::thing::cleanup::{CleanupIntervals, CleanupRecord};
 use concept::{
     error::{ConceptReadError, ConceptWriteError},
+    rbac::{rbac_cache::RBACCache, rbac_manager::RBACManager},
     thing::{
         statistics::{StatisticsError, deltas::CommitDeltas},
         thing_manager::{ConceptPersistenceGuarantees, ThingManager},
@@ -62,6 +62,7 @@ pub struct TransactionRead<D> {
     pub type_manager: Arc<TypeManager>,
     pub thing_manager: Arc<ThingManager>,
     pub function_manager: Arc<FunctionManager>,
+    pub rbac_manager: Arc<RBACManager>,
     pub query_manager: Arc<QueryManager>,
     pub database: DatabaseDropGuard<D>,
     pub transaction_options: TransactionOptions,
@@ -92,6 +93,7 @@ impl<D: DurabilityClient> TransactionRead<D> {
             database.definition_key_generator.clone(),
             Some(schema.function_cache.clone()),
         ));
+        let rbac_manager = Arc::new(RBACManager::new(Some(schema.rbac_cache.clone())));
         let query_manager = Arc::new(QueryManager::new(Some(database.query_cache.clone())));
 
         drop(schema);
@@ -103,6 +105,7 @@ impl<D: DurabilityClient> TransactionRead<D> {
             type_manager,
             thing_manager,
             function_manager,
+            rbac_manager,
             query_manager,
             database: DatabaseDropGuard::new(database),
             transaction_options,
@@ -137,6 +140,7 @@ pub struct TransactionWrite<D> {
     pub type_manager: Arc<TypeManager>,
     pub thing_manager: Arc<ThingManager>,
     pub function_manager: Arc<FunctionManager>,
+    pub rbac_manager: Arc<RBACManager>,
     pub query_manager: Arc<QueryManager>,
     pub database: DatabaseDropGuard<D>,
     pub transaction_options: TransactionOptions,
@@ -173,6 +177,7 @@ impl<D: DurabilityClient> TransactionWrite<D> {
             database.definition_key_generator.clone(),
             Some(schema.function_cache.clone()),
         ));
+        let rbac_manager = Arc::new(RBACManager::new(Some(schema.rbac_cache.clone())));
         let query_manager = Arc::new(QueryManager::new(Some(database.query_cache.clone())));
         drop(schema);
 
@@ -183,6 +188,7 @@ impl<D: DurabilityClient> TransactionWrite<D> {
             type_manager,
             thing_manager,
             function_manager,
+            rbac_manager,
             query_manager,
             database: DatabaseDropGuard::new_with_fn(database, Database::release_write_transaction),
             transaction_options,
@@ -195,6 +201,7 @@ impl<D: DurabilityClient> TransactionWrite<D> {
         type_manager: Arc<TypeManager>,
         thing_manager: Arc<ThingManager>,
         function_manager: Arc<FunctionManager>,
+        rbac_manager: Arc<RBACManager>,
         query_manager: Arc<QueryManager>,
         database: DatabaseDropGuard<D>,
         transaction_options: TransactionOptions,
@@ -205,6 +212,7 @@ impl<D: DurabilityClient> TransactionWrite<D> {
             type_manager,
             thing_manager,
             function_manager,
+            rbac_manager,
             query_manager,
             database,
             transaction_options,
@@ -264,6 +272,7 @@ pub struct TransactionSchema<D> {
     pub type_manager: Arc<TypeManager>,
     pub thing_manager: Arc<ThingManager>,
     pub function_manager: Arc<FunctionManager>,
+    pub rbac_manager: Arc<RBACManager>,
     pub query_manager: Arc<QueryManager>,
     pub database: DatabaseDropGuard<D>,
     pub transaction_options: TransactionOptions,
@@ -291,6 +300,7 @@ impl<D: DurabilityClient> TransactionSchema<D> {
             )
         };
         let function_manager = Arc::new(FunctionManager::new(database.definition_key_generator.clone(), None));
+        let rbac_manager = Arc::new(RBACManager::new(None));
         let query_manager = Arc::new(QueryManager::new(None));
 
         let enable_transaction_profiling =
@@ -300,6 +310,7 @@ impl<D: DurabilityClient> TransactionSchema<D> {
             type_manager,
             thing_manager: Arc::new(thing_manager),
             function_manager,
+            rbac_manager,
             query_manager,
             database: DatabaseDropGuard::new_with_fn(database, Database::release_schema_transaction),
             transaction_options,
@@ -312,6 +323,7 @@ impl<D: DurabilityClient> TransactionSchema<D> {
         type_manager: Arc<TypeManager>,
         thing_manager: Arc<ThingManager>,
         function_manager: Arc<FunctionManager>,
+        rbac_manager: Arc<RBACManager>,
         query_manager: Arc<QueryManager>,
         database: DatabaseDropGuard<D>,
         transaction_options: TransactionOptions,
@@ -322,6 +334,7 @@ impl<D: DurabilityClient> TransactionSchema<D> {
             type_manager,
             thing_manager,
             function_manager,
+            rbac_manager,
             query_manager,
             database,
             transaction_options,
@@ -440,13 +453,14 @@ impl TransactionId {
 #[macro_export]
 macro_rules! with_transaction_parts {
     (
-        $TransactionType:ident, $transaction:ident, |$inner_snapshot:ident, $type_manager:ident, $thing_manager:ident, $function_manager:ident, $query_manager:ident| $expr:expr
+        $TransactionType:ident, $transaction:ident, |$inner_snapshot:ident, $type_manager:ident, $thing_manager:ident, $function_manager:ident, $rbac_manager:ident, $query_manager:ident| $expr:expr
     ) => {{
         let $TransactionType {
             snapshot,
             type_manager: $type_manager,
             thing_manager: $thing_manager,
             function_manager: $function_manager,
+            rbac_manager: $rbac_manager,
             query_manager: $query_manager,
             database,
             transaction_options,
@@ -462,6 +476,7 @@ macro_rules! with_transaction_parts {
             $type_manager,
             $thing_manager,
             $function_manager,
+            $rbac_manager,
             $query_manager,
             database,
             transaction_options,
@@ -693,6 +708,8 @@ impl<D: DurabilityClient> CommitIntent for SchemaCommitIntent<D> {
                 Err(err) => return Err(SchemaCommitError::FunctionError { typedb_source: *err }),
             };
             schema.function_cache = Arc::new(function_cache);
+            let rbac_cache = RBACCache::new(database.storage.clone(), sequence_number);
+            schema.rbac_cache = Arc::new(rbac_cache);
             commit_profile.schema_update_caches_updated();
         }
 
