@@ -4,5 +4,6 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 
-mod definition;
-mod grant;
+mod permissions;
+mod role_definition;
+mod role_usage;
