@@ -668,10 +668,9 @@ filegroup(
 
 checkstyle_test(
     name = "checkstyle",
-    include = glob(["*", ".cargo/*", ".factory/*", "bin/*", ".circleci/*"]),
+    include = glob(["*", ".cargo/*", ".github/actions/*/*", ".github/workflows/*", "bin/*"]),
     exclude = glob([
         "*.md",
-        ".circleci/windows/*",
         "docs/**",
         "tools/**",
         "Cargo.*",

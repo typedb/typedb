@@ -1,0 +1,148 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+name: Build
+
+# Runs on every push and PR
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_BAZEL_GENERATOR_URL: https://repo.typedb.com/public/public-tools/raw/versions/0.0.0/cargo-bazel-linux-x86_64
+
+jobs:
+  build:
+    name: Build & checkstyle
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: typedb/typedb-dependencies/.github/actions/setup-bazel@master
+        with:
+          cache-credential: ${{ secrets.BAZEL_CACHE_CREDENTIAL_JSON }}
+      - name: Build everything
+        run: bazel build --config=ci --build_tag_filters=-manual_build //...
+      - name: Checkstyle coverage
+        run: bazel run --config=ci @typedb_dependencies//tool/checkstyle:test-coverage
+      - name: Checkstyle
+        run: bazel test --config=ci $(bazel query 'kind(checkstyle_test, //...)')
+      - name: Rustfmt
+        run: bazel test --config=ci $(bazel query 'kind(rustfmt_test, //...)')
+
+  cargo-check:
+    name: Cargo check
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install protoc
+        run: |
+          curl -fsSLO https://github.com/protocolbuffers/protobuf/releases/download/v21.12/protoc-21.12-linux-x86_64.zip
+          unzip -q protoc-21.12-linux-x86_64.zip -d "$RUNNER_TEMP/protoc"
+          echo "PROTOC=$RUNNER_TEMP/protoc/bin/protoc" >> "$GITHUB_ENV"
+      - run: cargo check --all --profile=ci-check
+
+  cargo-toml-sync:
+    name: Cargo.toml sync
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: typedb/typedb-dependencies/.github/actions/setup-bazel@master
+        with:
+          cache-credential: ${{ secrets.BAZEL_CACHE_CREDENTIAL_JSON }}
+      - name: Verify Cargo.toml files are in sync
+        run: |
+          tool/rust/sync.sh
+          git add .
+          git diff --exit-code HEAD || {
+            echo "Failed to verify toml files: please update them manually and verify the changes"
+            exit 1
+          }
+
+  test:
+    name: Test ${{ matrix.name }}
+    runs-on: ubuntu-22.04
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: unit
+            run: >-
+              bazel test --config=ci --test_output=streamed
+              //common/cache:test_crate_cache //common/concurrency:test_crate_concurrency
+              //common/lending_iterator:test_crate_lending_iterator //common/logger:test_crate_logger
+              //common/primitive:test_crate_primitive //compiler:test_crate_compiler //concept:test_crate_concept
+              //database:test_crate_database //durability:test_crate_durability //encoding:test_crate_encoding
+              //executor:test_crate_executor //function:test_crate_function //ir:test_crate_ir
+              //query:test_crate_query //server:test_crate_server //server:test_admin_service
+              //admin/client:test_crate_client //storage:test_crate_storage
+          - name: integration
+            run: |
+              bazel test --config=ci --test_output=streamed $(bazel query 'kind(rust_test,
+                //compiler/tests/... + //concept/tests/... + //database/tests/... + //durability/tests/... +
+                //encoding/tests/... + //executor/tests/... + //function/tests/... + //ir/tests/... +
+                //query/tests/... + //server/tests/...)')
+              # TODO: Test all of //storage/tests/...
+              bazel test --config=ci --test_output=streamed //storage/tests:test_mvcc //storage/tests:test_snapshot \
+                //storage/tests:test_isolation //storage/tests:test_storage //storage/tests:test_cleanup
+              bazel test --config=ci --config=stress //database/tests:test_statistics_synchronization
+          - name: behaviour connection
+            run: >-
+              bazel test --config=ci //tests/behaviour/connection:test_connection
+              --test_output=streamed --test_arg=--test-threads=1
+          - name: behaviour concept
+            run: bazel test --config=ci //tests/behaviour/concept:test_concept --test_output=errors
+          - name: behaviour query read
+            run: bazel test --config=ci //tests/behaviour/query:test_query --test_output=streamed --test_arg=test_read
+          - name: behaviour query write
+            run: bazel test --config=ci //tests/behaviour/query:test_query --test_output=streamed --test_arg=test_write
+          - name: behaviour deprecated optionals
+            run: |
+              bazel test --config=ci //tests/behaviour/query:test_query \
+                --test_output=streamed --test_arg=test_deprecated_optionals
+              bazel test --config=ci //tests/behaviour/service/http/driver:test_http_driver_deprecated_optionals \
+                --test_output=streamed --test_arg=test_deprecated_optionals
+          - name: behaviour query analyze
+            run: >-
+              bazel test --config=ci //tests/behaviour/query:test_query --test_output=streamed --test_arg=test_analyze
+          - name: behaviour query definable
+            run: >-
+              bazel test --config=ci //tests/behaviour/query:test_query --test_output=streamed --test_arg=test_definable
+          - name: behaviour functions
+            run: >-
+              bazel test --config=ci //tests/behaviour/query:test_query --test_output=streamed --test_arg=functions::
+          - name: behaviour service
+            run: >-
+              bazel test --config=ci $(bazel query 'kind(rust_test, //tests/behaviour/service/...)')
+              --test_output=streamed
+          - name: assembly
+            run: bazel test --config=ci //tests/assembly:test_assembly
+          - name: admin assembly
+            run: bazel test --config=ci //admin:test_admin_assembly --test_output=errors
+          - name: fail points deterministic
+            run: >-
+              bazel test --config=ci //tests/assembly:test_fail_points
+              --test_arg=test_fail_point_always --test_output=streamed
+          - name: fail points randomized
+            run: >-
+              bazel test --config=ci //tests/assembly:test_fail_points
+              --test_arg=test_fail_point_chance --test_output=streamed --cache_test_results=no
+          - name: microbenchmarks
+            run: |
+              bazel run --config=ci //tests/benchmarks/micro/sample:microbench_samples
+              bazel run --config=ci //tests/benchmarks/micro/reads:microbench_reads -- ci_tests
+              bazel run --config=ci //tests/benchmarks/micro/writes:microbench_writes -- ci_tests
+    steps:
+      - uses: actions/checkout@v4
+      - uses: typedb/typedb-dependencies/.github/actions/setup-bazel@master
+        with:
+          cache-credential: ${{ secrets.BAZEL_CACHE_CREDENTIAL_JSON }}
+      - run: ${{ matrix.run }}
