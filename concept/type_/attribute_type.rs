@@ -100,10 +100,6 @@ impl primitive::prefix::Prefix for AttributeType {
     fn starts_with(&self, other: &Self) -> bool {
         self.vertex().starts_with(&other.vertex())
     }
-
-    fn into_starts_with(self, other: Self) -> bool {
-        self.vertex().into_starts_with(other.vertex())
-    }
 }
 
 impl TypeAPI for AttributeType {

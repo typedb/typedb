@@ -11,7 +11,7 @@ use std::{
 };
 
 use answer::{Type, variable::Variable};
-use concept::thing::statistics::Statistics;
+use concept::thing::statistics::{Counts, Statistics};
 use ir::{
     pattern::{
         Pattern, Vertex, conjunction::Conjunction, nested_pattern::NestedPattern,
@@ -47,7 +47,7 @@ use crate::{
 
 #[derive(Debug, Default, Clone)]
 pub struct TypePopulations {
-    counts: HashMap<Type, u64>,
+    counts: HashMap<Type, Counts>,
 }
 
 impl TypePopulations {
@@ -68,9 +68,9 @@ impl TypePopulations {
 }
 
 impl<'a> IntoIterator for &'a TypePopulations {
-    type Item = (&'a Type, &'a u64);
+    type Item = (&'a Type, &'a Counts);
 
-    type IntoIter = hash_map::Iter<'a, Type, u64>;
+    type IntoIter = hash_map::Iter<'a, Type, Counts>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.counts.iter()

@@ -118,10 +118,6 @@ impl<const SZ: usize> Prefix for StorageKey<'_, SZ> {
     fn starts_with(&self, other: &Self) -> bool {
         self.bytes().starts_with(other.bytes())
     }
-
-    fn into_starts_with(self, other: Self) -> bool {
-        self.into_bytes().into_starts_with(other.into_bytes())
-    }
 }
 
 impl<const SZ: usize> Hkt for StorageKey<'static, SZ> {
@@ -243,6 +239,11 @@ impl<'bytes> StorageKeyReference<'bytes> {
 
     pub(crate) const fn new_raw(keyspace_id: KeyspaceId, reference: &'bytes [u8]) -> Self {
         Self { keyspace_id, reference }
+    }
+
+    pub(crate) fn as_ref(&self) -> StorageKeyReference<'_> {
+        let Self { keyspace_id, reference } = self;
+        StorageKeyReference { keyspace_id: *keyspace_id, reference }
     }
 
     pub fn keyspace_id(&self) -> KeyspaceId {
