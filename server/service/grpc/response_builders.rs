@@ -379,6 +379,44 @@ pub(crate) mod user_manager {
     }
 }
 
+pub(crate) mod user_group_manager {
+    use system::concepts::{User, UserGroup};
+
+    pub(crate) fn list_user_groups_res(groups: Vec<UserGroup>) -> typedb_protocol::user_group::list_user_groups::Res {
+        typedb_protocol::user_group::list_user_groups::Res {
+            user_group: groups.into_iter().map(new_user_group).collect(),
+        }
+    }
+
+    pub(crate) fn list_user_group_membership_res(
+        groups: Vec<UserGroup>,
+    ) -> typedb_protocol::user_group::list_user_group_membership::Res {
+        typedb_protocol::user_group::list_user_group_membership::Res {
+            user_group: groups.into_iter().map(new_user_group).collect(),
+        }
+    }
+
+    pub(crate) fn list_user_group_members_res(
+        users: Vec<User>,
+    ) -> typedb_protocol::user_group::list_user_group_members::Res {
+        typedb_protocol::user_group::list_user_group_members::Res {
+            user: users.into_iter().map(|u| typedb_protocol::User { name: u.name, password: None }).collect(),
+        }
+    }
+
+    pub(crate) fn manage_user_groups_res() -> typedb_protocol::user_group::manage_user_groups::Res {
+        typedb_protocol::user_group::manage_user_groups::Res {}
+    }
+
+    pub(crate) fn manage_user_group_members_res() -> typedb_protocol::user_group::manage_user_group_members::Res {
+        typedb_protocol::user_group::manage_user_group_members::Res {}
+    }
+
+    fn new_user_group(group: UserGroup) -> typedb_protocol::UserGroup {
+        typedb_protocol::UserGroup { name: group.name }
+    }
+}
+
 pub(crate) mod permissions {
     use system::concepts::{DatabasePermission, SystemPermission};
     use typedb_protocol::permissions::{self, permission};
