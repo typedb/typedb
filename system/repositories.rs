@@ -861,12 +861,8 @@ pub mod user_group_repository {
             "#
         );
         let query = parse_query(query_str.as_str()).expect("Unexpected parse error in user-exists check");
-        let (_tx, result) = execute_read_pipeline_with_given(
-            tx,
-            query.into_structure().into_pipeline(),
-            &query_str,
-            Some(given_rows),
-        );
+        let (_tx, result) =
+            execute_read_pipeline_with_given(tx, query.into_structure().into_pipeline(), &query_str, Some(given_rows));
         let rows = result.map_err(|typedb_source| SystemDBError::QueryFailed { typedb_source })?;
         Ok(!rows.is_empty())
     }

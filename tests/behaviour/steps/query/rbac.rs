@@ -343,16 +343,27 @@ async fn delete_user_group(context: &mut Context, group_name: String, may_error:
 #[apply(generic_step)]
 #[step(expr = "get all user groups contains: {word}")]
 async fn all_user_groups_contains(context: &mut Context, group_name: String) {
-    let groups =
-        context.server_state().users().all_groups(&SystemAccessorProfile::Default).await.expect("Failed to list groups");
-    assert!(groups.iter().any(|g| g.name == group_name), "Expected groups to contain '{group_name}', but got {groups:?}");
+    let groups = context
+        .server_state()
+        .users()
+        .all_groups(&SystemAccessorProfile::Default)
+        .await
+        .expect("Failed to list groups");
+    assert!(
+        groups.iter().any(|g| g.name == group_name),
+        "Expected groups to contain '{group_name}', but got {groups:?}"
+    );
 }
 
 #[apply(generic_step)]
 #[step(expr = "get all user groups does not contain: {word}")]
 async fn all_user_groups_does_not_contain(context: &mut Context, group_name: String) {
-    let groups =
-        context.server_state().users().all_groups(&SystemAccessorProfile::Default).await.expect("Failed to list groups");
+    let groups = context
+        .server_state()
+        .users()
+        .all_groups(&SystemAccessorProfile::Default)
+        .await
+        .expect("Failed to list groups");
     assert!(
         !groups.iter().any(|g| g.name == group_name),
         "Expected groups to not contain '{group_name}', but got {groups:?}"
