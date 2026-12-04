@@ -57,8 +57,8 @@ async fn connection_opens_with_authentication(
     let server = context.server_state();
     let token_result = server.users().token_create(username, password).await;
     if let Either::Left(token) = may_error.do_not_expect_error_message().check(token_result) {
-        let session = server.users().token_get_session(token.as_str()).await.unwrap();
-        context.active_connection = Some(Accessor::Session(session));
+        let accessor = server.users().token_get_accessor(token.as_str()).await.unwrap();
+        context.active_connection = Some(accessor);
     }
 }
 

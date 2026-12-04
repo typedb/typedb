@@ -62,9 +62,9 @@ pub(crate) async fn authenticate<T>(
 
     match extract_parts_authorization_token(parts.clone()).await {
         Some(token) => {
-            let session =
-                server_state.users().token_get_session(&token).await.ok_or(AuthenticationError::InvalidToken {})?;
-            parts.extensions.insert(Accessor::Session(session));
+            let accessor =
+                server_state.users().token_get_accessor(&token).await.ok_or(AuthenticationError::InvalidToken {})?;
+            parts.extensions.insert(accessor);
             Ok(http::Request::from_parts(parts, body))
         }
         None => Err(AuthenticationError::MissingToken {}),

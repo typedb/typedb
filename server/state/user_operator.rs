@@ -64,7 +64,7 @@ pub trait UserOperator: Debug + Send + Sync {
 
     async fn token_create(&self, username: String, password: String) -> Result<String, ArcServerStateError>;
 
-    async fn token_get_session(&self, token: &str) -> Option<Arc<UserSession>>;
+    async fn token_get_accessor(&self, token: &str) -> Option<Accessor>;
 
     async fn as_system_accessor(&self, accessor: &Accessor) -> Result<SystemAccessorProfile, ArcServerStateError>;
 
@@ -374,11 +374,16 @@ impl UserOperator for LocalUserOperator {
 
     async fn token_create(&self, username: String, password: String) -> Result<String, ArcServerStateError> {
         self.verify_password(&username, &password).await?;
-        Ok(self.token_manager.new_token(Arc::new(UserSession::new(username))).await)
+        let accessor = if username == DEFAULT_USER_NAME {
+            Accessor::Default
+        } else {
+            Accessor::Session(Arc::new(UserSession::new(username)))
+        };
+        Ok(self.token_manager.new_token(accessor).await)
     }
 
-    async fn token_get_session(&self, token: &str) -> Option<Arc<UserSession>> {
-        self.token_manager.get_valid_token_session(token).await
+    async fn token_get_accessor(&self, token: &str) -> Option<Accessor> {
+        self.token_manager.get_valid_token_accessor(token).await
     }
 
     async fn as_system_accessor(&self, accessor: &Accessor) -> Result<SystemAccessorProfile, ArcServerStateError> {
