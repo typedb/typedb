@@ -99,7 +99,7 @@ impl UserManager {
         if !self.contains(username)? {
             return Err(UserDeleteError::UserNotFound {});
         }
-
+        // TODO: Clean up memberships, permissions & role-assignments
         let delete_result = self
             .transaction_util
             .write_transaction(|snapshot, tx_managers| user_repository::delete(snapshot, &tx_managers, username))

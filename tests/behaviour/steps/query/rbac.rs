@@ -18,7 +18,7 @@ use options::TransactionOptions;
 use params::{BDDPermission, HasOrDoesnt, MayError, SchemaDefinedRoleParam};
 use resource::profile::StorageCounters;
 use server::authentication::{DatabaseAccessorProfile, SystemAccessorProfile};
-use system::concepts::{Credential, Grantee, SchemaDefinedRole, User};
+use system::concepts::{Credential, Grantee, SchemaDefinedRole, User, UserGroup};
 
 use crate::{
     Context, connection::admin_accessor, generic_step, transaction_context::with_read_tx, util::iter_table_map,
@@ -315,5 +315,150 @@ async fn ungrant_user_database_role(
         .revoke_role(&db_accessor, grantee, &role.database, &role.role)
         .await
         .map_err(|e| format!("{e:?}"));
+    may_error.check(result);
+}
+
+// --- User group steps ---
+
+#[apply(generic_step)]
+#[step(expr = "create user group '{word}'{may_error}")]
+async fn create_user_group(context: &mut Context, group_name: String, may_error: MayError) {
+    let accessor = context.active_connection().cloned().expect("Expected active connection");
+    let server_state = context.server_state();
+    let system_accessor =
+        server_state.users().as_system_accessor(&accessor).await.expect("Failed to get system accessor");
+    may_error.check(server_state.users().create_group(&system_accessor, &group_name).await);
+}
+
+#[apply(generic_step)]
+#[step(expr = "delete user group '{word}'{may_error}")]
+async fn delete_user_group(context: &mut Context, group_name: String, may_error: MayError) {
+    let accessor = context.active_connection().cloned().expect("Expected active connection");
+    let server_state = context.server_state();
+    let system_accessor =
+        server_state.users().as_system_accessor(&accessor).await.expect("Failed to get system accessor");
+    may_error.check(server_state.users().delete_group(&system_accessor, &group_name).await);
+}
+
+#[apply(generic_step)]
+#[step(expr = "get all user groups contains: {word}")]
+async fn all_user_groups_contains(context: &mut Context, group_name: String) {
+    let groups =
+        context.server_state().users().all_groups(&SystemAccessorProfile::Default).await.expect("Failed to list groups");
+    assert!(groups.iter().any(|g| g.name == group_name), "Expected groups to contain '{group_name}', but got {groups:?}");
+}
+
+#[apply(generic_step)]
+#[step(expr = "get all user groups does not contain: {word}")]
+async fn all_user_groups_does_not_contain(context: &mut Context, group_name: String) {
+    let groups =
+        context.server_state().users().all_groups(&SystemAccessorProfile::Default).await.expect("Failed to list groups");
+    assert!(
+        !groups.iter().any(|g| g.name == group_name),
+        "Expected groups to not contain '{group_name}', but got {groups:?}"
+    );
+}
+
+#[apply(generic_step)]
+#[step(expr = "add user '{word}' to user group '{word}'{may_error}")]
+async fn add_user_to_group(context: &mut Context, username: String, group_name: String, may_error: MayError) {
+    let accessor = context.active_connection().cloned().expect("Expected active connection");
+    let server_state = context.server_state();
+    let system_accessor =
+        server_state.users().as_system_accessor(&accessor).await.expect("Failed to get system accessor");
+    may_error.check(server_state.users().add_group_member(&system_accessor, &group_name, &username).await);
+}
+
+#[apply(generic_step)]
+#[step(expr = "remove user '{word}' from user group '{word}'{may_error}")]
+async fn remove_user_from_group(context: &mut Context, username: String, group_name: String, may_error: MayError) {
+    let accessor = context.active_connection().cloned().expect("Expected active connection");
+    let server_state = context.server_state();
+    let system_accessor =
+        server_state.users().as_system_accessor(&accessor).await.expect("Failed to get system accessor");
+    may_error.check(server_state.users().remove_group_member(&system_accessor, &group_name, &username).await);
+}
+
+#[apply(generic_step)]
+#[step(expr = "get members of user group '{word}' contains: {word}")]
+async fn group_members_contains(context: &mut Context, group_name: String, username: String) {
+    let members = context
+        .server_state()
+        .users()
+        .list_group_members(&SystemAccessorProfile::Default, &group_name)
+        .await
+        .expect("Failed to list group members");
+    assert!(
+        members.iter().any(|u| u.name == username),
+        "Expected members of '{group_name}' to contain '{username}', but got {members:?}"
+    );
+}
+
+#[apply(generic_step)]
+#[step(expr = "get members of user group '{word}' does not contain: {word}")]
+async fn group_members_does_not_contain(context: &mut Context, group_name: String, username: String) {
+    let members = context
+        .server_state()
+        .users()
+        .list_group_members(&SystemAccessorProfile::Default, &group_name)
+        .await
+        .expect("Failed to list group members");
+    assert!(
+        !members.iter().any(|u| u.name == username),
+        "Expected members of '{group_name}' to not contain '{username}', but got {members:?}"
+    );
+}
+
+#[apply(generic_step)]
+#[step(expr = "get user groups of user '{word}' contains: {word}")]
+async fn user_groups_contains(context: &mut Context, username: String, group_name: String) {
+    let groups = context
+        .server_state()
+        .users()
+        .list_group_membership(&SystemAccessorProfile::Default, &username)
+        .await
+        .expect("Failed to list group membership");
+    assert!(
+        groups.iter().any(|g| g.name == group_name),
+        "Expected groups of '{username}' to contain '{group_name}', but got {groups:?}"
+    );
+}
+
+#[apply(generic_step)]
+#[step(expr = "get user groups of user '{word}' does not contain: {word}")]
+async fn user_groups_does_not_contain(context: &mut Context, username: String, group_name: String) {
+    let groups = context
+        .server_state()
+        .users()
+        .list_group_membership(&SystemAccessorProfile::Default, &username)
+        .await
+        .expect("Failed to list group membership");
+    assert!(
+        !groups.iter().any(|g| g.name == group_name),
+        "Expected groups of '{username}' to not contain '{group_name}', but got {groups:?}"
+    );
+}
+
+#[apply(generic_step)]
+#[step(expr = "grant user group '{word}' permission: {permission}{may_error}")]
+async fn grant_user_group_permission(
+    context: &mut Context,
+    group_name: String,
+    permission: BDDPermission,
+    may_error: MayError,
+) {
+    let accessor = context.active_connection().cloned().expect("Expected active connection");
+    let grantee = Grantee::UserGroup(UserGroup { name: group_name });
+    let server_state = context.server_state();
+    let system_accessor =
+        server_state.users().as_system_accessor(&accessor).await.expect("Failed to get system accessor");
+    let result = match permission {
+        BDDPermission::System(perm) => {
+            server_state.users().grant_system_permission(&system_accessor, grantee, perm).await
+        }
+        BDDPermission::Database { database, permission: perm } => {
+            server_state.users().grant_database_permission(&system_accessor, grantee, &database, perm).await
+        }
+    };
     may_error.check(result);
 }
