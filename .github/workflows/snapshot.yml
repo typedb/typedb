@@ -7,7 +7,7 @@ name: Snapshot
 # Tests and deploys snapshot distributions of every master commit
 on:
   push:
-    branches: [master]
+    branches: [master, github-actions]
   workflow_dispatch:
 
 permissions:
