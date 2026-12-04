@@ -11,6 +11,13 @@ if %errorlevel% neq 0 (
 )
 
 choco install .github\windows\dependencies.config --yes --no-progress
+if %errorlevel% neq 0 exit /b %errorlevel%
+
+REM the runner preinstalls a newer Rust; build with the same version as the Bazel toolchain
+rustup toolchain install 1.93.0 --profile minimal
+if %errorlevel% neq 0 exit /b %errorlevel%
+rustup default 1.93.0
+if %errorlevel% neq 0 exit /b %errorlevel%
 
 REM permanently set variables for Bazel build
 SETX BAZEL_SH "C:\Program Files\Git\usr\bin\bash.exe"

@@ -14,15 +14,30 @@ concurrency:
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_BAZEL_GENERATOR_URL: https://repo.typedb.com/public/public-tools/raw/versions/0.0.0/cargo-bazel-linux-x86_64
+
 jobs:
   validate:
     name: Validate
     runs-on: ubuntu-22.04
     if: github.repository_owner == 'typedb' && github.ref == 'refs/heads/master'
-    env:
-      CARGO_BAZEL_GENERATOR_URL: https://repo.typedb.com/public/public-tools/raw/versions/0.0.0/cargo-bazel-linux-x86_64
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v4
+      - name: Check that the build passed on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          passed=$(gh run list --workflow build.yml --commit "$GITHUB_SHA" --status success --json databaseId \
+            --jq length)
+          [ "$passed" -gt 0 ] || { echo "Build has not passed on $GITHUB_SHA"; exit 1; }
       - uses: typedb/typedb-dependencies/.github/actions/setup-bazel@master
         with:
           cache-credential: ${{ secrets.BAZEL_CACHE_CREDENTIAL_JSON }}
@@ -95,6 +110,7 @@ jobs:
         with:
           name: checksum-${{ matrix.arch }}
           path: checksum-${{ matrix.arch }}
+          overwrite: true
 
   windows:
     name: Windows x86_64
