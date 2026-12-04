@@ -11,10 +11,10 @@ use steps::Context;
 #[tokio::test]
 async fn test_rbac_grant() {
     #[cfg(feature = "bazel")]
-    let path = "../typedb_behaviour+/query/rbac/grant.feature";
+    let path = "../typedb_behaviour+/query/rbac/permissions.feature";
 
     #[cfg(not(feature = "bazel"))]
-    let path = "bazel-typedb/external/typedb_behaviour+/query/rbac/grant.feature";
+    let path = "bazel-typedb/external/typedb_behaviour+/query/rbac/permissions.feature";
 
     assert!(Context::test(path, true).await);
 }

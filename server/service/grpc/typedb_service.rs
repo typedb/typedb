@@ -44,6 +44,10 @@ use crate::{
                 },
                 server::server_version_res,
                 server_manager::{servers_all_res, servers_get_res},
+                user_group_manager::{
+                    list_user_group_members_res, list_user_group_membership_res, list_user_groups_res,
+                    manage_user_group_members_res, manage_user_groups_res,
+                },
                 user_manager::{
                     user_create_res, user_update_res, users_all_res, users_contains_res, users_delete_res,
                     users_get_res,
@@ -843,49 +847,209 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
         &self,
         request: Request<typedb_protocol::user_group::manage_user_groups::Req>,
     ) -> Result<Response<typedb_protocol::user_group::manage_user_groups::Res>, Status> {
-        error::todo_must_implement!("todo")
+        let origin = ActionOrigin::grpc(request.extensions());
+        self.new_action(ActionKind::ManageUserGroups, origin)
+            .run(|| async {
+                let accessor = Accessor::from_extensions(&request.extensions()).map_err(|typedb_source| {
+                    LocalServerStateError::AuthenticationError { typedb_source }.into_status()
+                })?;
+                let system_accessor =
+                    self.server_state.users().as_system_accessor(&accessor).await.map_err(|e| e.into_status())?;
+                let group_name = request
+                    .into_inner()
+                    .group
+                    .ok_or_else(|| {
+                        ProtocolError::MissingField { name: "group", description: "group is required" }.into_status()
+                    })?
+                    .name;
+                self.server_state
+                    .users()
+                    .create_group(&system_accessor, &group_name)
+                    .await
+                    .map(|_| Response::new(manage_user_groups_res()))
+                    .map_err(|e| e.into_status())
+            })
+            .await
     }
 
     async fn delete_user_group(
         &self,
         request: Request<typedb_protocol::user_group::manage_user_groups::Req>,
     ) -> Result<Response<typedb_protocol::user_group::manage_user_groups::Res>, Status> {
-        error::todo_must_implement!("todo")
+        let origin = ActionOrigin::grpc(request.extensions());
+        self.new_action(ActionKind::ManageUserGroups, origin)
+            .run(|| async {
+                let accessor = Accessor::from_extensions(&request.extensions()).map_err(|typedb_source| {
+                    LocalServerStateError::AuthenticationError { typedb_source }.into_status()
+                })?;
+                let system_accessor =
+                    self.server_state.users().as_system_accessor(&accessor).await.map_err(|e| e.into_status())?;
+                let group_name = request
+                    .into_inner()
+                    .group
+                    .ok_or_else(|| {
+                        ProtocolError::MissingField { name: "group", description: "group is required" }.into_status()
+                    })?
+                    .name;
+                self.server_state
+                    .users()
+                    .delete_group(&system_accessor, &group_name)
+                    .await
+                    .map(|_| Response::new(manage_user_groups_res()))
+                    .map_err(|e| e.into_status())
+            })
+            .await
     }
 
     async fn add_user_group_member(
         &self,
         request: Request<typedb_protocol::user_group::manage_user_group_members::Req>,
     ) -> Result<Response<typedb_protocol::user_group::manage_user_group_members::Res>, Status> {
-        error::todo_must_implement!("todo")
+        let origin = ActionOrigin::grpc(request.extensions());
+        self.new_action(ActionKind::ManageUserGroups, origin)
+            .run(|| async {
+                let accessor = Accessor::from_extensions(&request.extensions()).map_err(|typedb_source| {
+                    LocalServerStateError::AuthenticationError { typedb_source }.into_status()
+                })?;
+                let system_accessor =
+                    self.server_state.users().as_system_accessor(&accessor).await.map_err(|e| e.into_status())?;
+                let req = request.into_inner();
+                let group_name = req
+                    .group
+                    .ok_or_else(|| {
+                        ProtocolError::MissingField { name: "group", description: "group is required" }.into_status()
+                    })?
+                    .name;
+                let username = req
+                    .member
+                    .ok_or_else(|| {
+                        ProtocolError::MissingField { name: "member", description: "member is required" }.into_status()
+                    })?
+                    .name;
+                self.server_state
+                    .users()
+                    .add_group_member(&system_accessor, &group_name, &username)
+                    .await
+                    .map(|_| Response::new(manage_user_group_members_res()))
+                    .map_err(|e| e.into_status())
+            })
+            .await
     }
 
     async fn remove_user_group_member(
         &self,
         request: Request<typedb_protocol::user_group::manage_user_group_members::Req>,
     ) -> Result<Response<typedb_protocol::user_group::manage_user_group_members::Res>, Status> {
-        error::todo_must_implement!("todo")
+        let origin = ActionOrigin::grpc(request.extensions());
+        self.new_action(ActionKind::ManageUserGroups, origin)
+            .run(|| async {
+                let accessor = Accessor::from_extensions(&request.extensions()).map_err(|typedb_source| {
+                    LocalServerStateError::AuthenticationError { typedb_source }.into_status()
+                })?;
+                let system_accessor =
+                    self.server_state.users().as_system_accessor(&accessor).await.map_err(|e| e.into_status())?;
+                let req = request.into_inner();
+                let group_name = req
+                    .group
+                    .ok_or_else(|| {
+                        ProtocolError::MissingField { name: "group", description: "group is required" }.into_status()
+                    })?
+                    .name;
+                let username = req
+                    .member
+                    .ok_or_else(|| {
+                        ProtocolError::MissingField { name: "member", description: "member is required" }.into_status()
+                    })?
+                    .name;
+                self.server_state
+                    .users()
+                    .remove_group_member(&system_accessor, &group_name, &username)
+                    .await
+                    .map(|_| Response::new(manage_user_group_members_res()))
+                    .map_err(|e| e.into_status())
+            })
+            .await
     }
 
     async fn list_user_groups(
         &self,
         request: Request<typedb_protocol::user_group::list_user_groups::Req>,
     ) -> Result<Response<typedb_protocol::user_group::list_user_groups::Res>, Status> {
-        error::todo_must_implement!("todo")
+        let origin = ActionOrigin::grpc(request.extensions());
+        self.new_action(ActionKind::ListUserGroups, origin)
+            .run(|| async {
+                let accessor = Accessor::from_extensions(&request.extensions()).map_err(|typedb_source| {
+                    LocalServerStateError::AuthenticationError { typedb_source }.into_status()
+                })?;
+                let system_accessor =
+                    self.server_state.users().as_system_accessor(&accessor).await.map_err(|e| e.into_status())?;
+                self.server_state
+                    .users()
+                    .all_groups(&system_accessor)
+                    .await
+                    .map(|groups| Response::new(list_user_groups_res(groups)))
+                    .map_err(|e| e.into_status())
+            })
+            .await
     }
 
     async fn list_user_group_membership(
         &self,
         request: Request<typedb_protocol::user_group::list_user_group_membership::Req>,
     ) -> Result<Response<typedb_protocol::user_group::list_user_group_membership::Res>, Status> {
-        error::todo_must_implement!("todo")
+        let origin = ActionOrigin::grpc(request.extensions());
+        self.new_action(ActionKind::ListUserGroups, origin)
+            .run(|| async {
+                let accessor = Accessor::from_extensions(&request.extensions()).map_err(|typedb_source| {
+                    LocalServerStateError::AuthenticationError { typedb_source }.into_status()
+                })?;
+                let system_accessor =
+                    self.server_state.users().as_system_accessor(&accessor).await.map_err(|e| e.into_status())?;
+                let username = request
+                    .into_inner()
+                    .user
+                    .ok_or_else(|| {
+                        ProtocolError::MissingField { name: "user", description: "user is required" }.into_status()
+                    })?
+                    .name;
+                self.server_state
+                    .users()
+                    .list_group_membership(&system_accessor, &username)
+                    .await
+                    .map(|groups| Response::new(list_user_group_membership_res(groups)))
+                    .map_err(|e| e.into_status())
+            })
+            .await
     }
 
     async fn list_user_group_members(
         &self,
         request: Request<typedb_protocol::user_group::list_user_group_members::Req>,
     ) -> Result<Response<typedb_protocol::user_group::list_user_group_members::Res>, Status> {
-        error::todo_must_implement!("todo")
+        let origin = ActionOrigin::grpc(request.extensions());
+        self.new_action(ActionKind::ListUserGroups, origin)
+            .run(|| async {
+                let accessor = Accessor::from_extensions(&request.extensions()).map_err(|typedb_source| {
+                    LocalServerStateError::AuthenticationError { typedb_source }.into_status()
+                })?;
+                let system_accessor =
+                    self.server_state.users().as_system_accessor(&accessor).await.map_err(|e| e.into_status())?;
+                let group_name = request
+                    .into_inner()
+                    .user_group
+                    .ok_or_else(|| {
+                        ProtocolError::MissingField { name: "user_group", description: "user_group is required" }
+                            .into_status()
+                    })?
+                    .name;
+                self.server_state
+                    .users()
+                    .list_group_members(&system_accessor, &group_name)
+                    .await
+                    .map(|users| Response::new(list_user_group_members_res(users)))
+                    .map_err(|e| e.into_status())
+            })
+            .await
     }
 
     async fn databases_get(

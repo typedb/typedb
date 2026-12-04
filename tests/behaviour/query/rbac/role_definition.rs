@@ -9,12 +9,12 @@
 use steps::Context;
 
 #[tokio::test]
-async fn test_rbac_definition() {
+async fn test_rbac_role_definition() {
     #[cfg(feature = "bazel")]
-    let path = "../typedb_behaviour+/query/rbac/definition.feature";
+    let path = "../typedb_behaviour+/query/rbac/role_definition.feature";
 
     #[cfg(not(feature = "bazel"))]
-    let path = "bazel-typedb/external/typedb_behaviour+/query/rbac/definition.feature";
+    let path = "bazel-typedb/external/typedb_behaviour+/query/rbac/role_definition.feature";
 
     assert!(Context::test(path, true).await);
 }

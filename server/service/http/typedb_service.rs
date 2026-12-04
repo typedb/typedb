@@ -49,7 +49,10 @@ use crate::{
                 query::{GivenRowsHttp, QueryOptionsPayload, QueryPayload, TransactionQueryPayload},
                 server::encode_servers,
                 transaction::{TransactionOpenPayload, TransactionPath, encode_transaction},
-                user::{CreateUserPayload, UpdateUserPayload, UserPath, encode_user, encode_users},
+                user::{
+                    CreateUserPayload, UpdateUserPayload, UserGroupMemberPath, UserPath, encode_user,
+                    encode_user_group_members, encode_user_groups, encode_users,
+                },
                 version::{PROTOCOL_VERSION_LATEST, ProtocolVersion, encode_server_version},
             },
             transaction_service::{
@@ -283,6 +286,13 @@ impl HTTPTypeDBService {
             .route("/:version/users/:username/roles", get(Self::users_list_roles))
             .route("/:version/users/:username/roles", post(Self::users_grant_role))
             .route("/:version/users/:username/roles", delete(Self::users_revoke_role))
+            .route("/:version/users/:username/memberships", get(Self::users_list_group_membership))
+            .route("/:version/user-groups", get(Self::user_groups_all))
+            .route("/:version/user-groups/:group-name", post(Self::user_groups_create))
+            .route("/:version/user-groups/:group-name", delete(Self::user_groups_delete))
+            .route("/:version/user-groups/:group-name/members", get(Self::user_groups_list_members))
+            .route("/:version/user-groups/:group-name/members/:username", post(Self::user_groups_add_member))
+            .route("/:version/user-groups/:group-name/members/:username", delete(Self::user_groups_remove_member))
             .route("/:version/user-groups/:group-name/permissions", get(Self::user_groups_permissions))
             .route("/:version/user-groups/:group-name/permissions", post(Self::user_groups_grant))
             .route("/:version/user-groups/:group-name/permissions", delete(Self::user_groups_revoke))
@@ -676,6 +686,190 @@ impl HTTPTypeDBService {
                     .server_state
                     .users()
                     .delete(&system_accessor, username)
+                    .await
+                    .map_err(|typedb_source| HttpServiceError::State { typedb_source })
+            })
+            .await
+    }
+
+    async fn users_list_group_membership(
+        _version: ProtocolVersion,
+        State(service): State<Arc<HTTPTypeDBService>>,
+        origin: ActionOrigin,
+        accessor: Accessor,
+        user_path: UserPath,
+    ) -> impl IntoResponse {
+        service
+            .new_action(ActionKind::ListUserGroups, origin)
+            .run(|| async {
+                let system_accessor = service
+                    .server_state
+                    .users()
+                    .as_system_accessor(&accessor)
+                    .await
+                    .map_err(|typedb_source| HttpServiceError::State { typedb_source })?;
+                service
+                    .server_state
+                    .users()
+                    .list_group_membership(&system_accessor, &user_path.username)
+                    .await
+                    .map(|groups| JsonBody(encode_user_groups(groups)))
+                    .map_err(|typedb_source| HttpServiceError::State { typedb_source })
+            })
+            .await
+    }
+
+    async fn user_groups_all(
+        _version: ProtocolVersion,
+        State(service): State<Arc<HTTPTypeDBService>>,
+        origin: ActionOrigin,
+        accessor: Accessor,
+    ) -> impl IntoResponse {
+        service
+            .new_action(ActionKind::ListUserGroups, origin)
+            .run(|| async {
+                let system_accessor = service
+                    .server_state
+                    .users()
+                    .as_system_accessor(&accessor)
+                    .await
+                    .map_err(|typedb_source| HttpServiceError::State { typedb_source })?;
+                service
+                    .server_state
+                    .users()
+                    .all_groups(&system_accessor)
+                    .await
+                    .map(|groups| JsonBody(encode_user_groups(groups)))
+                    .map_err(|typedb_source| HttpServiceError::State { typedb_source })
+            })
+            .await
+    }
+
+    async fn user_groups_create(
+        _version: ProtocolVersion,
+        State(service): State<Arc<HTTPTypeDBService>>,
+        origin: ActionOrigin,
+        accessor: Accessor,
+        group_path: UserGroupPath,
+    ) -> impl IntoResponse {
+        service
+            .new_action(ActionKind::ManageUserGroups, origin)
+            .run(|| async {
+                let system_accessor = service
+                    .server_state
+                    .users()
+                    .as_system_accessor(&accessor)
+                    .await
+                    .map_err(|typedb_source| HttpServiceError::State { typedb_source })?;
+                service
+                    .server_state
+                    .users()
+                    .create_group(&system_accessor, &group_path.group_name)
+                    .await
+                    .map_err(|typedb_source| HttpServiceError::State { typedb_source })
+            })
+            .await
+    }
+
+    async fn user_groups_delete(
+        _version: ProtocolVersion,
+        State(service): State<Arc<HTTPTypeDBService>>,
+        origin: ActionOrigin,
+        accessor: Accessor,
+        group_path: UserGroupPath,
+    ) -> impl IntoResponse {
+        service
+            .new_action(ActionKind::ManageUserGroups, origin)
+            .run(|| async {
+                let system_accessor = service
+                    .server_state
+                    .users()
+                    .as_system_accessor(&accessor)
+                    .await
+                    .map_err(|typedb_source| HttpServiceError::State { typedb_source })?;
+                service
+                    .server_state
+                    .users()
+                    .delete_group(&system_accessor, &group_path.group_name)
+                    .await
+                    .map_err(|typedb_source| HttpServiceError::State { typedb_source })
+            })
+            .await
+    }
+
+    async fn user_groups_list_members(
+        _version: ProtocolVersion,
+        State(service): State<Arc<HTTPTypeDBService>>,
+        origin: ActionOrigin,
+        accessor: Accessor,
+        group_path: UserGroupPath,
+    ) -> impl IntoResponse {
+        service
+            .new_action(ActionKind::ListUserGroups, origin)
+            .run(|| async {
+                let system_accessor = service
+                    .server_state
+                    .users()
+                    .as_system_accessor(&accessor)
+                    .await
+                    .map_err(|typedb_source| HttpServiceError::State { typedb_source })?;
+                service
+                    .server_state
+                    .users()
+                    .list_group_members(&system_accessor, &group_path.group_name)
+                    .await
+                    .map(|users| JsonBody(encode_user_group_members(users)))
+                    .map_err(|typedb_source| HttpServiceError::State { typedb_source })
+            })
+            .await
+    }
+
+    async fn user_groups_add_member(
+        _version: ProtocolVersion,
+        State(service): State<Arc<HTTPTypeDBService>>,
+        origin: ActionOrigin,
+        accessor: Accessor,
+        member_path: UserGroupMemberPath,
+    ) -> impl IntoResponse {
+        service
+            .new_action(ActionKind::ManageUserGroups, origin)
+            .run(|| async {
+                let system_accessor = service
+                    .server_state
+                    .users()
+                    .as_system_accessor(&accessor)
+                    .await
+                    .map_err(|typedb_source| HttpServiceError::State { typedb_source })?;
+                service
+                    .server_state
+                    .users()
+                    .add_group_member(&system_accessor, &member_path.group_name, &member_path.username)
+                    .await
+                    .map_err(|typedb_source| HttpServiceError::State { typedb_source })
+            })
+            .await
+    }
+
+    async fn user_groups_remove_member(
+        _version: ProtocolVersion,
+        State(service): State<Arc<HTTPTypeDBService>>,
+        origin: ActionOrigin,
+        accessor: Accessor,
+        member_path: UserGroupMemberPath,
+    ) -> impl IntoResponse {
+        service
+            .new_action(ActionKind::ManageUserGroups, origin)
+            .run(|| async {
+                let system_accessor = service
+                    .server_state
+                    .users()
+                    .as_system_accessor(&accessor)
+                    .await
+                    .map_err(|typedb_source| HttpServiceError::State { typedb_source })?;
+                service
+                    .server_state
+                    .users()
+                    .remove_group_member(&system_accessor, &member_path.group_name, &member_path.username)
                     .await
                     .map_err(|typedb_source| HttpServiceError::State { typedb_source })
             })
