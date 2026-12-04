@@ -16,7 +16,12 @@ use database::{database::DatabaseUid, database_manager::DatabaseManager};
 use encoding::graph::rbac::RBACRoleVertex;
 use resource::constants::server::DEFAULT_USER_NAME;
 use system::concepts::{Credential, DatabasePermission, Grantee, SchemaDefinedRole, SystemPermission, User, UserGroup};
-use user::{errors::PermissionManagementError, permission_manager::PermissionManager, user_manager::UserManager};
+use user::{
+    errors::{PermissionManagementError, UserGroupCreateError, UserGroupDeleteError, UserGroupMemberError},
+    permission_manager::PermissionManager,
+    user_group_manager::UserGroupManager,
+    user_manager::UserManager,
+};
 use uuid::Uuid;
 
 use super::TransactionOperator;
@@ -165,23 +170,39 @@ pub trait UserOperator: Debug + Send + Sync {
         database: &str,
     ) -> Result<HashSet<SchemaDefinedRole>, ArcServerStateError>;
 
-    // async fn create_group(&self, accessor: &SystemAccessorProfile, group_name: &str) -> Result<(), ArcServerStateError>;
-    //
-    // async fn delete_group(&self, accessor: &SystemAccessorProfile, group_name: UserGroup) -> Result<(), ArcServerStateError>;
-    //
-    // async fn add_group_member(
-    //     &self,
-    //     accessor: &SystemAccessorProfile,
-    //     group_name: UserGroup,
-    //     member: Grantee,
-    // ) -> Result<(), ArcServerStateError>;
-    //
-    // async fn remove_group_member(
-    //     &self,
-    //     accessor: &SystemAccessorProfile,
-    //     group_name: UserGroup,
-    //     user_name: Grantee,
-    // ) -> Result<(), ArcServerStateError>;
+    async fn all_groups(&self, accessor: &SystemAccessorProfile) -> Result<Vec<UserGroup>, ArcServerStateError>;
+
+    async fn create_group(&self, accessor: &SystemAccessorProfile, group_name: &str)
+    -> Result<(), ArcServerStateError>;
+
+    async fn delete_group(&self, accessor: &SystemAccessorProfile, group_name: &str)
+    -> Result<(), ArcServerStateError>;
+
+    async fn add_group_member(
+        &self,
+        accessor: &SystemAccessorProfile,
+        group_name: &str,
+        username: &str,
+    ) -> Result<(), ArcServerStateError>;
+
+    async fn remove_group_member(
+        &self,
+        accessor: &SystemAccessorProfile,
+        group_name: &str,
+        username: &str,
+    ) -> Result<(), ArcServerStateError>;
+
+    async fn list_group_members(
+        &self,
+        accessor: &SystemAccessorProfile,
+        group_name: &str,
+    ) -> Result<Vec<User>, ArcServerStateError>;
+
+    async fn list_group_membership(
+        &self,
+        accessor: &SystemAccessorProfile,
+        username: &str,
+    ) -> Result<Vec<UserGroup>, ArcServerStateError>;
 }
 
 #[derive(Debug)]
@@ -191,6 +212,7 @@ pub struct LocalUserOperator {
     user_manager: StdRwLock<Option<Arc<UserManager>>>,
     credential_verifier: StdRwLock<Option<Arc<CredentialVerifier>>>,
     permission_manager: StdRwLock<Option<Arc<PermissionManager>>>,
+    user_group_manager: StdRwLock<Option<Arc<UserGroupManager>>>,
     transaction_operator: Arc<dyn TransactionOperator>,
 }
 
@@ -206,6 +228,7 @@ impl LocalUserOperator {
             user_manager: StdRwLock::new(None),
             credential_verifier: StdRwLock::new(None),
             permission_manager: StdRwLock::new(None),
+            user_group_manager: StdRwLock::new(None),
             transaction_operator,
         }
     }
@@ -214,11 +237,21 @@ impl LocalUserOperator {
         if let Some(system_db) = self.database_manager.database_unrestricted(SYSTEM_DB) {
             let user_manager = Arc::new(UserManager::new(system_db.clone()));
             let credential_verifier = Arc::new(CredentialVerifier::new(user_manager.clone()));
-            let permission_manager = Arc::new(PermissionManager::new(system_db));
+            let permission_manager = Arc::new(PermissionManager::new(system_db.clone()));
+            let user_group_manager = Arc::new(UserGroupManager::new(system_db));
             *self.user_manager.write().unwrap() = Some(user_manager);
             *self.credential_verifier.write().unwrap() = Some(credential_verifier);
             *self.permission_manager.write().unwrap() = Some(permission_manager);
+            *self.user_group_manager.write().unwrap() = Some(user_group_manager);
         }
+    }
+
+    fn get_user_group_manager(&self) -> Result<Arc<UserGroupManager>, LocalServerStateError> {
+        if let Some(gm) = self.user_group_manager.read().unwrap().clone() {
+            return Ok(gm);
+        }
+        self.try_load_system_managers();
+        self.user_group_manager.read().unwrap().clone().ok_or(LocalServerStateError::NotInitialised {})
     }
 
     fn get_user_manager(&self) -> Result<Arc<UserManager>, LocalServerStateError> {
@@ -679,5 +712,107 @@ impl UserOperator for LocalUserOperator {
         let rbac_cache = db.rbac_cache();
         roles.retain(|sdr| rbac_cache.get_role_name(&RBACRole::new(RBACRoleVertex::new(sdr.role_id))).is_some());
         Ok(roles)
+    }
+
+    async fn all_groups(&self, accessor: &SystemAccessorProfile) -> Result<Vec<UserGroup>, ArcServerStateError> {
+        accessor.validate_has_permission(&SystemPermission::ManageUsers)?;
+        Ok(self.get_user_group_manager().map_err(arc_server_state_err)?.all())
+    }
+
+    async fn create_group(
+        &self,
+        accessor: &SystemAccessorProfile,
+        group_name: &str,
+    ) -> Result<(), ArcServerStateError> {
+        accessor.validate_has_permission(&SystemPermission::ManageUsers)?;
+        self.get_user_group_manager().map_err(arc_server_state_err)?.create(group_name).map_err(|typedb_source| {
+            arc_server_state_err(LocalServerStateError::UserGroupCannotBeCreated {
+                typedb_source,
+                group_name: group_name.to_owned(),
+            })
+        })
+    }
+
+    async fn delete_group(
+        &self,
+        accessor: &SystemAccessorProfile,
+        group_name: &str,
+    ) -> Result<(), ArcServerStateError> {
+        accessor.validate_has_permission(&SystemPermission::ManageUsers)?;
+        self.get_user_group_manager().map_err(arc_server_state_err)?.delete(group_name).map_err(|typedb_source| {
+            arc_server_state_err(LocalServerStateError::UserGroupCannotBeDeleted {
+                typedb_source,
+                group_name: group_name.to_owned(),
+            })
+        })
+    }
+
+    async fn add_group_member(
+        &self,
+        accessor: &SystemAccessorProfile,
+        group_name: &str,
+        username: &str,
+    ) -> Result<(), ArcServerStateError> {
+        accessor.validate_has_permission(&SystemPermission::ManageUsers)?;
+        self.get_user_group_manager().map_err(arc_server_state_err)?.add_member(group_name, username).map_err(
+            |typedb_source| {
+                arc_server_state_err(LocalServerStateError::UserGroupMemberCannotBeAdded {
+                    typedb_source,
+                    group_name: group_name.to_owned(),
+                    member: username.to_owned(),
+                })
+            },
+        )
+    }
+
+    async fn remove_group_member(
+        &self,
+        accessor: &SystemAccessorProfile,
+        group_name: &str,
+        username: &str,
+    ) -> Result<(), ArcServerStateError> {
+        accessor.validate_has_permission(&SystemPermission::ManageUsers)?;
+        self.get_user_group_manager().map_err(arc_server_state_err)?.remove_member(group_name, username).map_err(
+            |typedb_source| {
+                arc_server_state_err(LocalServerStateError::UserGroupMemberCannotBeRemoved {
+                    typedb_source,
+                    group_name: group_name.to_owned(),
+                    member: username.to_owned(),
+                })
+            },
+        )
+    }
+
+    async fn list_group_members(
+        &self,
+        accessor: &SystemAccessorProfile,
+        group_name: &str,
+    ) -> Result<Vec<User>, ArcServerStateError> {
+        accessor.validate_has_permission(&SystemPermission::ManageUsers)?;
+        self.get_user_group_manager().map_err(arc_server_state_err)?.list_members(group_name).map_err(|typedb_source| {
+            arc_server_state_err(LocalServerStateError::UserGroupMembersCannotBeListed {
+                typedb_source,
+                group_name: group_name.to_owned(),
+            })
+        })
+    }
+
+    async fn list_group_membership(
+        &self,
+        accessor: &SystemAccessorProfile,
+        username: &str,
+    ) -> Result<Vec<UserGroup>, ArcServerStateError> {
+        accessor.validate_self_or_has_permission(
+            &Grantee::User(User::new(username.to_owned())),
+            &SystemPermission::ManageUsers,
+        )?;
+        self.get_user_group_manager().map_err(arc_server_state_err)?.list_membership(username).map_err(
+            |typedb_source| {
+                arc_server_state_err(LocalServerStateError::UserGroupMembershipCannotBeListed {
+                    typedb_source,
+                    username: username.to_owned(),
+                })
+            },
+        )
     }
 }

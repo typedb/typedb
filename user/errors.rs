@@ -48,6 +48,41 @@ typedb_error! {
 }
 
 typedb_error! {
+    pub UserGroupGetError(component = "User group get", prefix = "UGG") {
+        IllegalName(1, "Invalid group name supplied."),
+        Unexpected(2, "An unexpected error has occurred in the process of getting a user group."),
+    }
+}
+
+typedb_error! {
+    pub UserGroupCreateError(component = "User group create", prefix = "UGC") {
+        IllegalName(1, "Invalid group name supplied."),
+        GroupAlreadyExists(2, "User group already exists."),
+        Unexpected(3, "An unexpected error has occurred in the process of creating a user group."),
+        GetFailed(4, "Failed to check user group existence.", typedb_source: UserGroupGetError),
+    }
+}
+
+typedb_error! {
+    pub UserGroupDeleteError(component = "User group delete", prefix = "UGD") {
+        IllegalName(1, "Invalid group name supplied."),
+        GroupNotFound(2, "User group not found."),
+        Unexpected(3, "An unexpected error has occurred in the process of deleting a user group."),
+        GetFailed(4, "Failed to check user group existence.", typedb_source: UserGroupGetError),
+    }
+}
+
+typedb_error! {
+    pub UserGroupMemberError(component = "User group member", prefix = "UGM") {
+        IllegalName(1, "Invalid name supplied."),
+        GroupNotFound(2, "User group not found."),
+        UserNotFound(3, "User not found."),
+        Unexpected(4, "An unexpected error has occurred in a user group member operation."),
+        NotAMember(5, "User is not a member of the group."),
+    }
+}
+
+typedb_error! {
     pub PermissionManagementError(component = "Permission management", prefix = "UPM") {
         UnexpectedSystemDB(1, "An unexpected error occurred during permission management.", typedb_source: SystemDBError),
         UnexpectedDataCommit(2, "An unexpected error occurred during permission management.", typedb_source: DataCommitError),

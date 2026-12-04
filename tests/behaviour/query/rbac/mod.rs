@@ -7,3 +7,4 @@
 mod permissions;
 mod role_definition;
 mod role_usage;
+mod user_groups;

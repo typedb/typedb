@@ -31,7 +31,10 @@ use system::concepts::{DatabasePermission, Grantee, SystemPermission};
 use tokio_rustls::rustls::{
     pki_types::pem::Error as RustlsCertError, server::VerifierBuilderError as RustlsVerifierError,
 };
-use user::errors::{PermissionManagementError, UserCreateError, UserDeleteError, UserGetError, UserUpdateError};
+use user::errors::{
+    PermissionManagementError, UserCreateError, UserDeleteError, UserGetError, UserGroupCreateError,
+    UserGroupDeleteError, UserGroupMemberError, UserUpdateError,
+};
 
 use crate::{
     authentication::{AuthenticationError, token_manager::TokenManagerError},
@@ -160,6 +163,14 @@ typedb_error! {
         RoleCannotBeGranted(35, "Unable to grant role '{role}' on database '{database}' to '{grantee}'.", typedb_source: PermissionManagementError, grantee: Grantee, database: String, role: String),
         RoleCannotBeRevoked(36, "Unable to revoke role '{role}' on database '{database}' from '{grantee}'.", typedb_source: PermissionManagementError, grantee: Grantee, database: String, role: String),
 
+        UserGroupNotFound(37, "User group not found."),
+        UserGroupCannotBeCreated(38, "Unable to create user group '{group_name}'.", typedb_source: UserGroupCreateError, group_name: String),
+        UserGroupCannotBeDeleted(39, "Unable to delete user group '{group_name}'.", typedb_source: UserGroupDeleteError, group_name: String),
+        UserGroupMemberCannotBeAdded(40, "Unable to add member '{member}' to user group '{group_name}'.", typedb_source: UserGroupMemberError, group_name: String, member: String),
+        UserGroupMemberCannotBeRemoved(41, "Unable to remove member '{member}' from user group '{group_name}'.", typedb_source: UserGroupMemberError, group_name: String, member: String),
+        UserGroupMembersCannotBeListed(42, "Unable to list members of user group '{group_name}'.", typedb_source: UserGroupMemberError, group_name: String),
+        UserGroupMembershipCannotBeListed(43, "Unable to list group membership of '{username}'.", typedb_source: UserGroupMemberError, username: String),
+
         PermissionReadError(99, "An error occurred while reading checking permissions.", typedb_source: PermissionManagementError),
         PermissionDenied(100, "The user '{accessor}' is not permitted to perform this operation. You may need to re-authenticate for changes to take effect.", accessor: String, permission: PermissionRequirement),
     }
@@ -180,7 +191,7 @@ impl ServerStateError for LocalServerStateError {
 
             Self::OperationNotPermitted { .. } | Self::PermissionDenied { .. } => Forbidden,
 
-            Self::DatabaseNotFound { .. } | Self::UserNotFound { .. } => NotFound,
+            Self::DatabaseNotFound { .. } | Self::UserNotFound { .. } | Self::UserGroupNotFound { .. } => NotFound,
 
             Self::UserCannotBeUpdated { typedb_source: UserUpdateError::UserNotFound { .. } }
             | Self::UserCannotBeDeleted { typedb_source: UserDeleteError::UserNotFound { .. } } => NotFound,
@@ -198,6 +209,12 @@ impl ServerStateError for LocalServerStateError {
             | Self::UserCannotBeCreated { .. }
             | Self::UserCannotBeUpdated { .. }
             | Self::UserCannotBeDeleted { .. }
+            | Self::UserGroupCannotBeCreated { .. }
+            | Self::UserGroupCannotBeDeleted { .. }
+            | Self::UserGroupMemberCannotBeAdded { .. }
+            | Self::UserGroupMemberCannotBeRemoved { .. }
+            | Self::UserGroupMembersCannotBeListed { .. }
+            | Self::UserGroupMembershipCannotBeListed { .. }
             | Self::DatabaseCannotBeCreated { .. }
             | Self::DatabaseCannotBeDeleted { .. }
             | Self::DatabaseExport { .. }
@@ -257,6 +274,27 @@ impl ServerStateError for LocalServerStateError {
                 | UserDeleteError::UserNotFound { .. } => Request,
                 UserDeleteError::GetFailed { typedb_source } => user_get_origin(typedb_source),
                 UserDeleteError::Unexpected { .. } => Internal,
+            },
+            Self::UserGroupNotFound { .. } => Request,
+            Self::UserGroupCannotBeCreated { typedb_source, .. } => match typedb_source {
+                UserGroupCreateError::IllegalName { .. } | UserGroupCreateError::GroupAlreadyExists { .. } => Request,
+                UserGroupCreateError::GetFailed { typedb_source } => user_group_get_origin(typedb_source),
+                UserGroupCreateError::Unexpected { .. } => Internal,
+            },
+            Self::UserGroupCannotBeDeleted { typedb_source, .. } => match typedb_source {
+                UserGroupDeleteError::IllegalName { .. } | UserGroupDeleteError::GroupNotFound { .. } => Request,
+                UserGroupDeleteError::GetFailed { typedb_source } => user_group_get_origin(typedb_source),
+                UserGroupDeleteError::Unexpected { .. } => Internal,
+            },
+            Self::UserGroupMemberCannotBeAdded { typedb_source, .. }
+            | Self::UserGroupMemberCannotBeRemoved { typedb_source, .. }
+            | Self::UserGroupMembersCannotBeListed { typedb_source, .. }
+            | Self::UserGroupMembershipCannotBeListed { typedb_source, .. } => match typedb_source {
+                UserGroupMemberError::IllegalName { .. }
+                | UserGroupMemberError::GroupNotFound { .. }
+                | UserGroupMemberError::UserNotFound { .. }
+                | UserGroupMemberError::NotAMember { .. } => Request,
+                UserGroupMemberError::Unexpected { .. } => Internal,
             },
             Self::DatabaseCannotBeCreated { typedb_source } => database_create_origin(typedb_source),
             Self::DatabaseCannotBeDeleted { typedb_source } => database_delete_origin(typedb_source),
@@ -336,6 +374,13 @@ fn user_get_origin(error: &UserGetError) -> ErrorOrigin {
     match error {
         UserGetError::IllegalUsername { .. } => ErrorOrigin::Request,
         UserGetError::Unexpected { .. } => ErrorOrigin::Internal,
+    }
+}
+
+fn user_group_get_origin(error: &user::errors::UserGroupGetError) -> ErrorOrigin {
+    match error {
+        user::errors::UserGroupGetError::IllegalName { .. } => ErrorOrigin::Request,
+        user::errors::UserGroupGetError::Unexpected { .. } => ErrorOrigin::Internal,
     }
 }
 

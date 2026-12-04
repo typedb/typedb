@@ -3,13 +3,41 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
+use std::borrow::Cow;
+
+use encoding::value::value::Value;
 use error::typedb_error;
-use query::error::QueryError;
+use query::{
+    error::QueryError,
+    given_rows::{GivenRowEntry, GivenRowsSimple},
+};
 
 pub const SCHEMA: &str = include_str!("schema.tql");
 
 fn is_valid_typeql_value(value: &str) -> bool {
     typeql::common::identifier::is_valid_label(value)
+}
+
+fn check_valid_value<T: AsRef<str>>(value: T) -> Result<T, SystemDBError> {
+    match is_valid_typeql_value(value.as_ref()) {
+        true => Ok(value),
+        false => Err(SystemDBError::IllegalQueryInput {}),
+    }
+}
+
+fn given_rows_from<const ROW_WIDTH: usize>(given_row: [(&str, GivenRowEntry); ROW_WIDTH]) -> GivenRowsSimple {
+    GivenRowsSimple {
+        variables: given_row.iter().map(|(var, _)| (*var).to_owned()).collect(),
+        rows: vec![given_row.into_iter().map(|(_, entry)| entry).collect()],
+    }
+}
+
+fn integer_entry(value: i64) -> GivenRowEntry {
+    GivenRowEntry::Value(Value::Integer(value))
+}
+
+fn string_entry(value: String) -> GivenRowEntry {
+    GivenRowEntry::Value(Value::String(Cow::Owned(value)))
 }
 
 pub struct WrittenRowCount(usize);
@@ -35,22 +63,27 @@ pub mod user_repository {
 
     use answer::variable_value::VariableValue;
     use database::transaction::TransactionRead;
-    use error::typedb_error;
+    use query::given_rows::GivenRowsSimple;
     use storage::{durability_client::WALClient, snapshot::WriteSnapshot};
     use typeql::parse_query;
     use uuid::Uuid;
 
     use crate::{
         concepts::{Credential, PasswordHash, User},
-        repositories::{SystemDBError, is_valid_typeql_value},
+        repositories::{SystemDBError, given_rows_from, is_valid_typeql_value, string_entry},
         util::{
             answer_util::get_string,
-            query_util::{execute_read_pipeline, execute_write_pipeline},
+            query_util::{execute_read_pipeline, execute_read_pipeline_with_given, execute_write_pipeline_with_given},
             transaction_util::TxManagers,
         },
     };
 
     pub const MAX_USERNAME_LENGTH: usize = 255;
+
+    const V_USERNAME: &str = "username-value";
+    const V_HASH: &str = "hash-value";
+    const V_USER_UUID: &str = "user-uuid-value";
+    const V_CRED_UUID: &str = "cred-uuid-value";
 
     pub fn list(tx: TransactionRead<WALClient>) -> Vec<User> {
         let unexpected_error_msg = "An unexpected error occurred when acquiring the list of users";
@@ -58,29 +91,30 @@ pub mod user_repository {
         let query = parse_query(query_str).expect(unexpected_error_msg);
         let (tx, result) = execute_read_pipeline(tx, query.into_structure().into_pipeline(), query_str);
         let rows = result.expect(unexpected_error_msg);
-        let users = rows.iter().map(|row| User::new(get_string(&tx, row, "n"))).collect();
-        users
+        rows.iter().map(|row| User::new(get_string(&tx, row, "n"))).collect()
     }
 
     pub fn get(tx: TransactionRead<WALClient>, username: &str) -> Result<Option<(User, Credential)>, SystemDBError> {
         if !is_valid_username(username) {
             return Err(SystemDBError::IllegalQueryInput {});
         }
-        let unexpected_error_msg = "An unexpected error occurred when attempting to retrieve a user";
+        let given_rows = given_rows_from([(V_USERNAME, string_entry(username.to_owned()))]);
         let query_str = format!(
-            "match
+            r#"
+            given ${V_USERNAME}: string;
+            match
                 (user: $u, credentials: $p) isa user-credentials;
-                $u has name '{username}';
-                $p has hash $h;"
+                $u has name == ${V_USERNAME};
+                $p has hash $h;
+            "#
         );
-        let query = parse_query(&query_str).expect(unexpected_error_msg);
-        let (tx, result) = execute_read_pipeline(tx, query.into_structure().into_pipeline(), &query_str);
-        let mut rows: Vec<HashMap<String, VariableValue>> = match result {
-            Ok(rows) => rows,
-            Err(typedb_source) => return Err(SystemDBError::QueryFailed { typedb_source }),
-        };
+        let query = parse_query(&query_str).expect("Unexpected parse error in user get");
+        let (tx, result) =
+            execute_read_pipeline_with_given(tx, query.into_structure().into_pipeline(), &query_str, Some(given_rows));
+        let mut rows: Vec<HashMap<String, VariableValue>> =
+            result.map_err(|typedb_source| SystemDBError::QueryFailed { typedb_source })?;
         if !rows.is_empty() {
-            let row = rows.pop().expect(unexpected_error_msg);
+            let row = rows.pop().unwrap();
             let hash = get_string(&tx, &row, "h");
             Ok(Some((
                 User::new(username.to_string()),
@@ -102,23 +136,31 @@ pub mod user_repository {
         if !is_valid_username(&user.name) {
             return (Err(SystemDBError::IllegalQueryInput {}), Arc::new(snapshot));
         }
-        let unexpected_error_msg = "An unexpected error occurred when attempting to create a new user";
-        let (query, query_string) = match credentials {
-            Credential::PasswordType { password_hash: PasswordHash { value: hash } } => {
-                let query_string = format!(
-                    "insert $u isa user, has uuid '{user_uuid}', has name '{name}';
-                        $p isa password, has uuid '{cred_uuid}', has hash '{hash}';
-                        (user: $u, credentials: $p) isa user-credentials;",
-                    user_uuid = user_uuid,
-                    cred_uuid = credential_uuid,
-                    name = user.name,
-                    hash = hash
-                );
-                (parse_query(query_string.as_str()).expect(unexpected_error_msg), query_string)
-            }
-        };
-        let (_, snapshot) =
-            execute_write_pipeline(snapshot, tx_managers, query.into_structure().into_pipeline(), &query_string);
+        let username = user.name.as_str();
+        let Credential::PasswordType { password_hash: PasswordHash { value: hash } } = credentials;
+        let given_rows = given_rows_from([
+            (V_USERNAME, string_entry(username.to_owned())),
+            (V_HASH, string_entry(hash.to_owned())),
+            (V_USER_UUID, string_entry(user_uuid.to_string())),
+            (V_CRED_UUID, string_entry(credential_uuid.to_string())),
+        ]);
+        let query_string = format!(
+            r#"
+            given ${V_USERNAME}: string, ${V_HASH}: string, ${V_USER_UUID}: string, ${V_CRED_UUID}: string;
+            insert
+                $u isa user, has uuid == ${V_USER_UUID}, has name == ${V_USERNAME};
+                $p isa password, has uuid == ${V_CRED_UUID}, has hash == ${V_HASH};
+                (user: $u, credentials: $p) isa user-credentials;
+            "#
+        );
+        let query = parse_query(query_string.as_str()).expect("Unexpected parse error in user create");
+        let (_, snapshot) = execute_write_pipeline_with_given(
+            snapshot,
+            tx_managers,
+            query.into_structure().into_pipeline(),
+            &query_string,
+            Some(given_rows),
+        );
         (Ok(()), snapshot)
     }
 
@@ -130,20 +172,33 @@ pub mod user_repository {
         _user: &Option<User>,
         credential: &Option<Credential>,
     ) -> (Result<(), SystemDBError>, Arc<WriteSnapshot<WALClient>>) {
-        let unexpected_error_msg = "An unexpected error occurred when attempting to update a user";
         match credential {
             Some(Credential::PasswordType { password_hash: PasswordHash { value: hash } }) => {
+                if !is_valid_username(username) {
+                    return (Err(SystemDBError::IllegalQueryInput {}), Arc::new(snapshot));
+                }
+                let given_rows = given_rows_from([
+                    (V_USERNAME, string_entry(username.to_owned())),
+                    (V_HASH, string_entry(hash.to_owned())),
+                ]);
                 let query_string = format!(
-                    "match (user: $u, credentials: $p) isa user-credentials; $u has name '{username}'; $p has hash $h; delete has $h of $p; insert $p has hash '{password_hash}';",
-                    username = username,
-                    password_hash = hash
+                    r#"
+                    given ${V_USERNAME}: string, ${V_HASH}: string;
+                    match
+                        (user: $u, credentials: $p) isa user-credentials;
+                        $u has name == ${V_USERNAME};
+                        $p has hash $h;
+                    delete has $h of $p;
+                    insert $p has hash == ${V_HASH};
+                    "#
                 );
-                let query = parse_query(&query_string).expect(unexpected_error_msg);
-                let (_, snapshot) = execute_write_pipeline(
+                let query = parse_query(&query_string).expect("Unexpected parse error in user update");
+                let (_, snapshot) = execute_write_pipeline_with_given(
                     snapshot,
                     tx_managers,
                     query.into_structure().into_pipeline(),
                     &query_string,
+                    Some(given_rows),
                 );
                 (Ok(()), snapshot)
             }
@@ -159,16 +214,24 @@ pub mod user_repository {
         if !is_valid_username(username) {
             return (Err(SystemDBError::IllegalQueryInput {}), Arc::new(snapshot));
         }
-        let unexpected_error_msg = "An unexpected error occurred when attempting to delete a user";
+        let given_rows = given_rows_from([(V_USERNAME, string_entry(username.to_owned()))]);
         let query_string = format!(
-            "match $uc isa user-credentials, links (user: $u, credentials: $c);
-                $u isa user, has name '{username}';
-                delete $u; $c; $uc;",
-            username = username
+            r#"
+            given ${V_USERNAME}: string;
+            match
+                $uc isa user-credentials, links (user: $u, credentials: $c);
+                $u isa user, has name == ${V_USERNAME};
+            delete $u; $c; $uc;
+            "#
         );
-        let query = parse_query(&query_string).expect(unexpected_error_msg);
-        let (result, snapshot) =
-            execute_write_pipeline(snapshot, tx_managers, query.into_structure().into_pipeline(), &query_string);
+        let query = parse_query(&query_string).expect("Unexpected parse error in user delete");
+        let (result, snapshot) = execute_write_pipeline_with_given(
+            snapshot,
+            tx_managers,
+            query.into_structure().into_pipeline(),
+            &query_string,
+            Some(given_rows),
+        );
         match result {
             Ok(_) => (Ok(()), snapshot),
             Err(typedb_source) => (Err(SystemDBError::QueryFailed { typedb_source }), snapshot),
@@ -182,21 +245,22 @@ pub mod user_repository {
 
 pub mod rbac_repository {
     use std::{
-        borrow::Cow,
         collections::{HashMap, HashSet},
         sync::Arc,
     };
 
     use answer::variable_value::VariableValue;
     use database::{database::DatabaseUid, transaction::TransactionRead};
-    use encoding::{graph::rbac::RBACRoleId, value::value::Value};
-    use query::given_rows::{GivenRowEntry, GivenRowsSimple};
+    use encoding::graph::rbac::RBACRoleId;
+    use query::given_rows::GivenRowsSimple;
     use storage::{durability_client::WALClient, snapshot::WriteSnapshot};
     use typeql::parse_query;
 
     use crate::{
         concepts::{DatabasePermission, Grantee, SchemaDefinedRole, SystemPermission},
-        repositories::{SystemDBError, WrittenRowCount, is_valid_typeql_value},
+        repositories::{
+            SystemDBError, WrittenRowCount, check_valid_value, given_rows_from, integer_entry, string_entry,
+        },
         util::{
             query_util::{execute_read_pipeline_with_given, execute_write_pipeline_with_given},
             transaction_util::TxManagers,
@@ -527,29 +591,6 @@ pub mod rbac_repository {
         }
     }
 
-    // Value processing helpers
-    fn check_valid_value<T: AsRef<str>>(value: T) -> Result<T, SystemDBError> {
-        match is_valid_typeql_value(value.as_ref()) {
-            true => Ok(value),
-            false => Err(SystemDBError::IllegalQueryInput {}),
-        }
-    }
-
-    fn given_rows_from<const ROW_WIDTH: usize>(given_row: [(&str, GivenRowEntry); ROW_WIDTH]) -> GivenRowsSimple {
-        GivenRowsSimple {
-            variables: given_row.iter().map(|(var, _)| (*var).to_owned()).collect(),
-            rows: vec![given_row.into_iter().map(|(_, entry)| entry).collect()],
-        }
-    }
-
-    fn integer_entry(value: i64) -> GivenRowEntry {
-        GivenRowEntry::Value(Value::Integer(value))
-    }
-
-    fn string_entry(value: String) -> GivenRowEntry {
-        GivenRowEntry::Value(Value::String(Cow::Owned(value)))
-    }
-
     fn try_system_permission_from_row(row: HashMap<String, VariableValue>) -> Option<SystemPermission> {
         let entry = row.get(V_PERMISSION_LABEL).expect("Expected permission label value");
         SystemPermission::try_from_typeql_label(entry.as_value().unwrap_string_ref())
@@ -567,5 +608,266 @@ pub mod rbac_repository {
         let database = DatabaseUid::new(database_id_value.as_value().to_owned().unwrap_integer() as u64);
         let role_id = RBACRoleId::new(role_id_value.as_value().to_owned().unwrap_integer() as u64);
         SchemaDefinedRole { database, role_id }
+    }
+}
+
+pub mod user_group_repository {
+    use std::{collections::HashMap, sync::Arc};
+
+    use answer::variable_value::VariableValue;
+    use database::transaction::TransactionRead;
+    use query::given_rows::GivenRowsSimple;
+    use storage::{durability_client::WALClient, snapshot::WriteSnapshot};
+    use typeql::parse_query;
+
+    use crate::{
+        concepts::{User, UserGroup},
+        repositories::{
+            SystemDBError, WrittenRowCount, check_valid_value, given_rows_from, is_valid_typeql_value, string_entry,
+        },
+        util::{
+            answer_util::get_string,
+            query_util::{execute_read_pipeline, execute_read_pipeline_with_given, execute_write_pipeline_with_given},
+            transaction_util::TxManagers,
+        },
+    };
+
+    const V_GROUP_NAME: &str = "group-name-value";
+    const V_USER_NAME: &str = "user-name-value";
+    const I_GROUP: &str = "group";
+    const I_USER: &str = "user";
+    const I_MEMBERSHIP: &str = "membership";
+
+    pub fn list(tx: TransactionRead<WALClient>) -> Vec<UserGroup> {
+        let unexpected_error_msg = "An unexpected error occurred when acquiring the list of user groups";
+        let query_str = "match $group isa user-group, has name $n;";
+        let query = parse_query(query_str).expect(unexpected_error_msg);
+        let (tx, result) = execute_read_pipeline(tx, query.into_structure().into_pipeline(), query_str);
+        let rows = result.expect(unexpected_error_msg);
+        rows.iter().map(|row| UserGroup { name: get_string(&tx, row, "n") }).collect()
+    }
+
+    pub fn get(tx: TransactionRead<WALClient>, group_name: &str) -> Result<Option<UserGroup>, SystemDBError> {
+        let group_name = check_valid_value(group_name)?;
+        let given_rows = given_rows_from([(V_GROUP_NAME, string_entry(group_name.to_owned()))]);
+        let query_str = format!(
+            r#"
+            given ${V_GROUP_NAME}: string;
+            match ${I_GROUP} isa user-group, has name == ${V_GROUP_NAME};
+            "#
+        );
+        let query = parse_query(query_str.as_str()).expect("Unexpected parse error in user-group get");
+        let (_tx, result) =
+            execute_read_pipeline_with_given(tx, query.into_structure().into_pipeline(), &query_str, Some(given_rows));
+        let rows = result.map_err(|typedb_source| SystemDBError::QueryFailed { typedb_source })?;
+        if rows.is_empty() { Ok(None) } else { Ok(Some(UserGroup { name: group_name.to_owned() })) }
+    }
+
+    pub fn create(
+        snapshot: WriteSnapshot<WALClient>,
+        tx_managers: &TxManagers,
+        group_name: &str,
+    ) -> (Result<(), SystemDBError>, Arc<WriteSnapshot<WALClient>>) {
+        let group_name = match check_valid_value(group_name) {
+            Ok(v) => v,
+            Err(e) => return (Err(e), Arc::new(snapshot)),
+        };
+        let query_string = format!("insert ${I_GROUP} isa user-group, has name '{group_name}';");
+        let query = parse_query(query_string.as_str()).expect("Unexpected parse error in user-group create");
+        let (result, snapshot) = execute_write_pipeline_with_given(
+            snapshot,
+            tx_managers,
+            query.into_structure().into_pipeline(),
+            &query_string,
+            None,
+        );
+        match result {
+            Ok(_) => (Ok(()), snapshot),
+            Err(typedb_source) => (Err(SystemDBError::QueryFailed { typedb_source }), snapshot),
+        }
+    }
+
+    pub fn delete_memberships(
+        snapshot: WriteSnapshot<WALClient>,
+        tx_managers: &TxManagers,
+        group_name: &str,
+    ) -> (Result<WrittenRowCount, SystemDBError>, Arc<WriteSnapshot<WALClient>>) {
+        let group_name = match check_valid_value(group_name.to_owned()) {
+            Ok(v) => v,
+            Err(e) => return (Err(e), Arc::new(snapshot)),
+        };
+        let given_rows = given_rows_from([(V_GROUP_NAME, string_entry(group_name))]);
+        let query_string = format!(
+            r#"
+            given ${V_GROUP_NAME}: string;
+            match
+                ${I_GROUP} isa user-group, has name == ${V_GROUP_NAME};
+                ${I_MEMBERSHIP} isa group-membership, links (group: ${I_GROUP});
+            delete ${I_MEMBERSHIP};
+            "#
+        );
+        execute_write_group_query(snapshot, tx_managers, query_string, given_rows)
+    }
+
+    pub fn delete_group(
+        snapshot: WriteSnapshot<WALClient>,
+        tx_managers: &TxManagers,
+        group_name: &str,
+    ) -> (Result<(), SystemDBError>, Arc<WriteSnapshot<WALClient>>) {
+        let group_name = match check_valid_value(group_name.to_owned()) {
+            Ok(v) => v,
+            Err(e) => return (Err(e), Arc::new(snapshot)),
+        };
+        let given_rows = given_rows_from([(V_GROUP_NAME, string_entry(group_name))]);
+        let query_string = format!(
+            r#"
+            given ${V_GROUP_NAME}: string;
+            match ${I_GROUP} isa user-group, has name == ${V_GROUP_NAME};
+            delete ${I_GROUP};
+            "#
+        );
+        let (result, snapshot) = execute_write_group_query(snapshot, tx_managers, query_string, given_rows);
+        (result.map(|_| ()), snapshot)
+    }
+
+    pub fn add_member(
+        snapshot: WriteSnapshot<WALClient>,
+        tx_managers: &TxManagers,
+        group_name: &str,
+        username: &str,
+    ) -> (Result<WrittenRowCount, SystemDBError>, Arc<WriteSnapshot<WALClient>>) {
+        let group_name = match check_valid_value(group_name.to_owned()) {
+            Ok(v) => v,
+            Err(e) => return (Err(e), Arc::new(snapshot)),
+        };
+        let username = match check_valid_value(username.to_owned()) {
+            Ok(v) => v,
+            Err(e) => return (Err(e), Arc::new(snapshot)),
+        };
+        let given_rows =
+            given_rows_from([(V_GROUP_NAME, string_entry(group_name)), (V_USER_NAME, string_entry(username))]);
+        let query_string = format!(
+            r#"
+            given ${V_GROUP_NAME}: string, ${V_USER_NAME}: string;
+            match
+                ${I_GROUP} isa user-group, has name == ${V_GROUP_NAME};
+                ${I_USER} isa user, has name == ${V_USER_NAME};
+            put ${I_MEMBERSHIP} isa group-membership, links (group: ${I_GROUP}, user: ${I_USER});
+            "#
+        );
+        execute_write_group_query(snapshot, tx_managers, query_string, given_rows)
+    }
+
+    pub fn remove_member(
+        snapshot: WriteSnapshot<WALClient>,
+        tx_managers: &TxManagers,
+        group_name: &str,
+        username: &str,
+    ) -> (Result<WrittenRowCount, SystemDBError>, Arc<WriteSnapshot<WALClient>>) {
+        let group_name = match check_valid_value(group_name.to_owned()) {
+            Ok(v) => v,
+            Err(e) => return (Err(e), Arc::new(snapshot)),
+        };
+        let username = match check_valid_value(username.to_owned()) {
+            Ok(v) => v,
+            Err(e) => return (Err(e), Arc::new(snapshot)),
+        };
+        let given_rows =
+            given_rows_from([(V_GROUP_NAME, string_entry(group_name)), (V_USER_NAME, string_entry(username))]);
+        let query_string = format!(
+            r#"
+            given ${V_GROUP_NAME}: string, ${V_USER_NAME}: string;
+            match
+                ${I_GROUP} isa user-group, has name == ${V_GROUP_NAME};
+                ${I_USER} isa user, has name == ${V_USER_NAME};
+                ${I_MEMBERSHIP} isa group-membership, links (group: ${I_GROUP}, user: ${I_USER});
+            delete ${I_MEMBERSHIP};
+            "#
+        );
+        execute_write_group_query(snapshot, tx_managers, query_string, given_rows)
+    }
+
+    pub fn list_members(tx: TransactionRead<WALClient>, group_name: &str) -> Result<Vec<User>, SystemDBError> {
+        let group_name = check_valid_value(group_name)?;
+        let given_rows = given_rows_from([(V_GROUP_NAME, string_entry(group_name.to_owned()))]);
+        let query_str = format!(
+            r#"
+            given ${V_GROUP_NAME}: string;
+            match
+                ${I_GROUP} isa user-group, has name == ${V_GROUP_NAME};
+                ${I_MEMBERSHIP} isa group-membership, links (group: ${I_GROUP}, user: ${I_USER});
+                ${I_USER} has name $n;
+            select $n;
+            "#
+        );
+        let query = parse_query(query_str.as_str()).expect("Unexpected parse error in list-members");
+        let (tx, result) =
+            execute_read_pipeline_with_given(tx, query.into_structure().into_pipeline(), &query_str, Some(given_rows));
+        let rows = result.map_err(|typedb_source| SystemDBError::QueryFailed { typedb_source })?;
+        Ok(rows.iter().map(|row| User::new(get_string(&tx, row, "n"))).collect())
+    }
+
+    pub fn list_membership(tx: TransactionRead<WALClient>, username: &str) -> Result<Vec<UserGroup>, SystemDBError> {
+        let username = check_valid_value(username)?;
+        let given_rows = given_rows_from([(V_USER_NAME, string_entry(username.to_owned()))]);
+        let query_str = format!(
+            r#"
+            given ${V_USER_NAME}: string;
+            match
+                ${I_USER} isa user, has name == ${V_USER_NAME};
+                ${I_MEMBERSHIP} isa group-membership, links (group: ${I_GROUP}, user: ${I_USER});
+                ${I_GROUP} has name $n;
+            select $n;
+            "#
+        );
+        let query = parse_query(query_str.as_str()).expect("Unexpected parse error in list-membership");
+        let (tx, result) =
+            execute_read_pipeline_with_given(tx, query.into_structure().into_pipeline(), &query_str, Some(given_rows));
+        let rows = result.map_err(|typedb_source| SystemDBError::QueryFailed { typedb_source })?;
+        Ok(rows.iter().map(|row| UserGroup { name: get_string(&tx, row, "n") }).collect())
+    }
+
+    fn execute_write_group_query(
+        snapshot: WriteSnapshot<WALClient>,
+        tx_managers: &TxManagers,
+        query_string: String,
+        given_rows: GivenRowsSimple,
+    ) -> (Result<WrittenRowCount, SystemDBError>, Arc<WriteSnapshot<WALClient>>) {
+        let query = match parse_query(query_string.as_str()) {
+            Ok(query) => query,
+            Err(typedb_source) => {
+                return (Err(SystemDBError::UnexpectedParseFailed { typedb_source }), Arc::new(snapshot));
+            }
+        };
+        let (result, snapshot) = execute_write_pipeline_with_given(
+            snapshot,
+            tx_managers,
+            query.into_structure().into_pipeline(),
+            query_string.as_str(),
+            Some(given_rows),
+        );
+        match result {
+            Ok(rows) => (Ok(WrittenRowCount(rows.len())), snapshot),
+            Err(typedb_source) => (Err(SystemDBError::QueryFailed { typedb_source }), snapshot),
+        }
+    }
+
+    pub fn user_exists(tx: TransactionRead<WALClient>, username: &str) -> Result<bool, SystemDBError> {
+        let given_rows = given_rows_from([(V_USER_NAME, string_entry(username.to_owned()))]);
+        let query_str = format!(
+            r#"
+            given ${V_USER_NAME}: string;
+            match ${I_USER} isa user, has name == ${V_USER_NAME};
+            "#
+        );
+        let query = parse_query(query_str.as_str()).expect("Unexpected parse error in user-exists check");
+        let (_tx, result) = execute_read_pipeline_with_given(
+            tx,
+            query.into_structure().into_pipeline(),
+            &query_str,
+            Some(given_rows),
+        );
+        let rows = result.map_err(|typedb_source| SystemDBError::QueryFailed { typedb_source })?;
+        Ok(!rows.is_empty())
     }
 }

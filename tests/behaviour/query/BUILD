@@ -50,6 +50,7 @@ rust_test(
         "@typedb_behaviour//query/rbac:permissions.feature",
         "@typedb_behaviour//query/rbac:role_definition.feature",
         "@typedb_behaviour//query/rbac:role_usage.feature",
+        "@typedb_behaviour//query/rbac:user_groups.feature",
 
         "//server:config.yml",
     ],
