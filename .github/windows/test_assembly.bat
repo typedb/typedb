@@ -16,7 +16,7 @@ if %errorlevel% neq 0 exit /b %errorlevel%
 copy /Y target\release\typedb_server_bin.exe .\ >nul
 copy /Y target\release\typedb_admin_bin.exe .\ >nul
 
-bazel --output_base=C:\b --windows_enable_symlinks build --config=ci --enable_runfiles //:assemble-all-windows-x86_64-zip
+bazel --output_base=C:\b --windows_enable_symlinks build --config=ci --remote_download_outputs=toplevel --enable_runfiles //:assemble-all-windows-x86_64-zip
 if %errorlevel% neq 0 exit /b %errorlevel%
 
 copy /Y bazel-bin\typedb-all-windows-x86_64.zip .\ >nul
@@ -27,7 +27,7 @@ move typedb-all-windows-x86_64-0.0.0 typedb-extracted >nul
 if %errorlevel% neq 0 exit /b %errorlevel%
 
 start "typedb-server" /B typedb-extracted\server\typedb_server_bin.exe --development-mode.enabled=true --server.http.enabled=false
-timeout /t 15 /nobreak >nul
+powershell -NoProfile -Command "Start-Sleep -Seconds 15"
 
 typedb-extracted\console\typedb_console_bin.exe --username=admin --password=password --address=localhost:1729 --tls-disabled --script=tests\assembly\script.tql
 set CONSOLE_EC=%errorlevel%

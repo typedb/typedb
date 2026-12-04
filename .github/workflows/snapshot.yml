@@ -10,11 +10,15 @@ on:
     branches: [master]
   workflow_dispatch:
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-
 permissions:
   contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_BAZEL_GENERATOR_URL: https://repo.typedb.com/public/public-tools/raw/versions/0.0.0/cargo-bazel-linux-x86_64
 
 jobs:
   linux:
@@ -51,7 +55,7 @@ jobs:
           DEPLOY_ARTIFACT_USERNAME: ${{ vars.REPO_TYPEDB_USERNAME }}
           DEPLOY_ARTIFACT_PASSWORD: ${{ secrets.REPO_TYPEDB_PASSWORD }}
         run: >-
-          bazel run --config=ci --jobs=8 --define version=$(git rev-parse HEAD)
+          bazel run --config=ci --jobs=8 --define version=$GITHUB_SHA
           //:deploy-typedb-all --compilation_mode=opt -- snapshot
 
   mac:
@@ -85,7 +89,7 @@ jobs:
           DEPLOY_ARTIFACT_USERNAME: ${{ vars.REPO_TYPEDB_USERNAME }}
           DEPLOY_ARTIFACT_PASSWORD: ${{ secrets.REPO_TYPEDB_PASSWORD }}
         run: >-
-          bazel run --config=ci --jobs=8 --define version=$(git rev-parse HEAD)
+          bazel run --config=ci --jobs=8 --define version=$GITHUB_SHA
           //:deploy-typedb-all --compilation_mode=opt -- snapshot
       - name: Checksum for brew
         run: shasum -a 256 bazel-bin/typedb-all-mac-${{ matrix.arch }}.zip | cut -d' ' -f1 > checksum-${{ matrix.arch }}
@@ -93,6 +97,7 @@ jobs:
         with:
           name: checksum-${{ matrix.arch }}
           path: checksum-${{ matrix.arch }}
+          overwrite: true
 
   windows:
     name: Windows x86_64
@@ -150,7 +155,7 @@ jobs:
         run: |
           echo "$REPO_DOCKER_PASSWORD" | docker login -u "$REPO_DOCKER_USERNAME" --password-stdin
           bazel run --config=ci --jobs=8 --platforms=//docker:linux-${{ matrix.arch }} \
-            //:deploy-docker-snapshot-${{ matrix.arch }} -- --tag "$(git rev-parse HEAD)-${{ matrix.arch }}"
+            //:deploy-docker-snapshot-${{ matrix.arch }} -- --tag "$GITHUB_SHA-${{ matrix.arch }}"
 
   docker-multiarch:
     name: Docker multi-arch
@@ -195,7 +200,7 @@ jobs:
           DEPLOY_APT_USERNAME: ${{ vars.REPO_TYPEDB_USERNAME }}
           DEPLOY_APT_PASSWORD: ${{ secrets.REPO_TYPEDB_PASSWORD }}
         run: >-
-          bazel run --config=ci --jobs=8 --define version=$(git rev-parse HEAD)
+          bazel run --config=ci --jobs=8 --define version=$GITHUB_SHA
           //:deploy-apt --compilation_mode=opt -- snapshot
 
   brew:
