@@ -86,11 +86,15 @@ pub(super) struct Schema {
     pub(super) rbac_cache: Arc<RBACCache>,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Eq, PartialEq, Ord, PartialOrd, Hash)]
 #[serde(transparent)]
 pub struct DatabaseUid(u64);
 
 impl DatabaseUid {
+    pub fn new(id: u64) -> DatabaseUid {
+        Self(id)
+    }
+
     pub(crate) fn next_random() -> Self {
         // Keep within i64 range so we can store in a TypeDB integer.
         Self(rand::thread_rng().next_u64() >> 1)

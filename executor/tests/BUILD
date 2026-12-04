@@ -34,7 +34,7 @@ rust_test(
     deps = deps + [
         "//function:function",
         "//query:query",
-            ],
+    ],
 )
 
 rust_test(
@@ -97,7 +97,7 @@ rust_test(
     deps = deps + [
         "//function",
         "//query:query",
-            ],
+    ],
 )
 
 rust_test(
@@ -108,7 +108,7 @@ rust_test(
     deps = deps + [
         "//function",
         "//query:query",
-            ],
+    ],
 )
 
 rust_test(

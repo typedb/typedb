@@ -3,7 +3,6 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
-
 use std::sync::Arc;
 
 use database::Database;
@@ -11,7 +10,7 @@ use resource::constants::server::DEFAULT_USER_NAME;
 use storage::durability_client::WALClient;
 use system::{
     concepts::{Credential, User},
-    repositories::{user_repository, user_repository::SystemDBError},
+    repositories::{SystemDBError, user_repository},
     util::transaction_util::TransactionUtil,
 };
 use uuid::Uuid;
@@ -36,7 +35,9 @@ impl UserManager {
         self.transaction_util.read_transaction(|tx| {
             user_repository::get(tx, username).map_err(|query_error| match query_error {
                 SystemDBError::IllegalQueryInput { .. } => UserGetError::IllegalUsername {},
-                SystemDBError::EmptyUpdate { .. } | SystemDBError::QueryFailed { .. } => UserGetError::Unexpected {},
+                SystemDBError::EmptyUpdate { .. }
+                | SystemDBError::QueryFailed { .. }
+                | SystemDBError::UnexpectedParseFailed { .. } => UserGetError::Unexpected {},
             })
         })
     }
@@ -57,18 +58,8 @@ impl UserManager {
         }
         let create_result = self
             .transaction_util
-            .write_transaction(|snapshot, type_mgr, thing_mgr, fn_mgr, query_mgr, _db, _tx_opts| {
-                user_repository::create(
-                    snapshot,
-                    &type_mgr,
-                    thing_mgr.clone(),
-                    fn_mgr.clone(),
-                    &query_mgr,
-                    user,
-                    credential,
-                    user_uuid,
-                    credential_uuid,
-                )
+            .write_transaction(|snapshot, tx_managers| {
+                user_repository::create(snapshot, &tx_managers, user, credential, user_uuid, credential_uuid)
             })
             .1;
         match create_result {
@@ -90,17 +81,8 @@ impl UserManager {
 
         let update_result = self
             .transaction_util
-            .write_transaction(|snapshot, type_mgr, thing_mgr, fn_mgr, query_mgr, _db, _tx_opts| {
-                user_repository::update(
-                    snapshot,
-                    &type_mgr,
-                    thing_mgr.clone(),
-                    fn_mgr.clone(),
-                    &query_mgr,
-                    username,
-                    user,
-                    credential,
-                )
+            .write_transaction(|snapshot, tx_managers| {
+                user_repository::update(snapshot, &tx_managers, username, user, credential)
             })
             .1;
         match update_result {
@@ -120,9 +102,7 @@ impl UserManager {
 
         let delete_result = self
             .transaction_util
-            .write_transaction(|snapshot, type_mgr, thing_mgr, fn_mgr, query_mgr, _db, _tx_opts| {
-                user_repository::delete(snapshot, &type_mgr, thing_mgr.clone(), fn_mgr.clone(), &query_mgr, username)
-            })
+            .write_transaction(|snapshot, tx_managers| user_repository::delete(snapshot, &tx_managers, username))
             .1;
         match delete_result {
             Ok(Ok(())) => Ok(()),
