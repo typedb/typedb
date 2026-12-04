@@ -275,7 +275,8 @@ pub mod rbac_repository {
 
     const T_PERMISSION_TYPE: &'static str = "permission-type";
 
-    const I_GRANTEE: &'static str = "grantee";
+    const I_EXACT_GRANTEE: &'static str = "exact-grantee";
+    const I_EXTENDED_GRANTEE: &'static str = "extended-grantee";
     const I_GRANTED_PERMISSION: &'static str = "granted-permission";
     const I_GRANTED_ROLE: &'static str = "granted-role";
 
@@ -294,7 +295,7 @@ pub mod rbac_repository {
             r#"
             given ${V_GRANTEE_NAME}: string;
             match
-                ${I_GRANTEE} isa! {grantee_type},
+                ${I_EXACT_GRANTEE} isa! {grantee_type},
                     has name == ${V_GRANTEE_NAME};
             limit 1;
             "#,
@@ -308,17 +309,16 @@ pub mod rbac_repository {
         tx: TransactionRead<WALClient>,
         grantee: &Grantee,
     ) -> Result<HashSet<SystemPermission>, SystemDBError> {
-        let grantee_type = grantee.type_to_typeql_value_string();
         let grantee_name = check_valid_value(grantee.name_to_typeql_value_string())?;
         let given_rows = given_rows_from([(V_GRANTEE_NAME, string_entry(grantee_name.clone()))]);
+        let match_extended_grantee_pattern = match_extended_grantee(grantee);
         let query_string = format!(
             r#"
             given ${V_GRANTEE_NAME}: string;
             match
-                ${I_GRANTEE} isa! {grantee_type},
-                    has name == ${V_GRANTEE_NAME};
+                {match_extended_grantee_pattern}
                 ${I_GRANTED_PERMISSION} isa system-permission,
-                    links (grantee: ${I_GRANTEE});
+                    links (grantee: ${I_EXTENDED_GRANTEE});
             match
                 ${I_GRANTED_PERMISSION} isa! ${T_PERMISSION_TYPE};
                 let ${V_PERMISSION_LABEL} = label(${T_PERMISSION_TYPE});
@@ -340,14 +340,14 @@ pub mod rbac_repository {
             (V_GRANTEE_NAME, string_entry(grantee_name.clone())),
             (V_DATABASE_ID, integer_entry(database_id.as_u64() as i64)),
         ]);
+        let match_extended_grantee_pattern = match_extended_grantee(grantee);
         let query_string = format!(
             r#"
             given ${V_GRANTEE_NAME}: string, ${V_DATABASE_ID}: integer;
             match
-                ${I_GRANTEE} isa! {grantee_type},
-                    has name == ${V_GRANTEE_NAME};
+                {match_extended_grantee_pattern}
                 ${I_GRANTED_PERMISSION} isa database-permission,
-                    links (grantee: ${I_GRANTEE}),
+                    links (grantee: ${I_EXTENDED_GRANTEE}),
                     has database-id == ${V_DATABASE_ID};
             match
                 ${I_GRANTED_PERMISSION} isa! ${T_PERMISSION_TYPE};
@@ -364,20 +364,19 @@ pub mod rbac_repository {
         grantee: &Grantee,
         database: &DatabaseUid,
     ) -> Result<HashSet<SchemaDefinedRole>, SystemDBError> {
-        let grantee_type = grantee.type_to_typeql_value_string();
         let grantee_name = check_valid_value(grantee.name_to_typeql_value_string())?;
         let given_rows = given_rows_from([
             (V_GRANTEE_NAME, string_entry(grantee_name.clone())),
             (V_DATABASE_ID, integer_entry(database.as_u64() as i64)),
         ]);
+        let match_extended_grantee_pattern = match_extended_grantee(grantee);
         let query_string = format!(
             r#"
             given ${V_GRANTEE_NAME}: string, ${V_DATABASE_ID}: integer;
             match
-                ${I_GRANTEE} isa! {grantee_type},
-                    has name == ${V_GRANTEE_NAME};
+                {match_extended_grantee_pattern}
                 ${I_GRANTED_ROLE} isa! role-assignment,
-                    links (grantee: ${I_GRANTEE}),
+                    links (grantee: ${I_EXTENDED_GRANTEE}),
                     has database-id == ${V_DATABASE_ID},
                     has role-id $role-id;
             match
@@ -403,9 +402,9 @@ pub mod rbac_repository {
             r#"
             given ${V_GRANTEE_NAME}: string;
             match
-                ${I_GRANTEE} isa! {grantee_type}, has name == ${V_GRANTEE_NAME};
+                ${I_EXACT_GRANTEE} isa! {grantee_type}, has name == ${V_GRANTEE_NAME};
             put
-                ${I_GRANTED_PERMISSION} isa! {permission_type}, links (grantee: ${I_GRANTEE});
+                ${I_GRANTED_PERMISSION} isa! {permission_type}, links (grantee: ${I_EXACT_GRANTEE});
         "#
         );
         execute_write_permission_query(snapshot, tx_managers, query_string, given_rows)
@@ -429,9 +428,9 @@ pub mod rbac_repository {
             r#"
             given ${V_GRANTEE_NAME}: string, ${V_DATABASE_ID}: integer;
             match
-                ${I_GRANTEE} isa! {grantee_type}, has name == ${V_GRANTEE_NAME};
+                ${I_EXACT_GRANTEE} isa! {grantee_type}, has name == ${V_GRANTEE_NAME};
             put
-                ${I_GRANTED_PERMISSION} isa! {permission_type}, links (grantee: ${I_GRANTEE});
+                ${I_GRANTED_PERMISSION} isa! {permission_type}, links (grantee: ${I_EXACT_GRANTEE});
                 ${I_GRANTED_PERMISSION} has database-id == ${V_DATABASE_ID};
         "#
         );
@@ -458,10 +457,10 @@ pub mod rbac_repository {
                 ${V_DATABASE_ID}: integer,
                 ${V_ROLE_ID}: integer;
             match
-                ${I_GRANTEE} isa! {grantee_type}, has name == ${V_GRANTEE_NAME};
+                ${I_EXACT_GRANTEE} isa! {grantee_type}, has name == ${V_GRANTEE_NAME};
             put
                 ${I_GRANTED_ROLE} isa role-assignment,
-                    links (grantee: ${I_GRANTEE}),
+                    links (grantee: ${I_EXACT_GRANTEE}),
                     has database-id == ${V_DATABASE_ID},
                     has role-id == ${V_ROLE_ID};
         "#
@@ -483,8 +482,8 @@ pub mod rbac_repository {
             r#"
             given ${V_GRANTEE_NAME}: string;
             match
-                ${I_GRANTEE} isa! {grantee_type}, has name == ${V_GRANTEE_NAME};
-                ${I_GRANTED_PERMISSION} isa! {permission_type}, links (grantee: ${I_GRANTEE});
+                ${I_EXACT_GRANTEE} isa! {grantee_type}, has name == ${V_GRANTEE_NAME};
+                ${I_GRANTED_PERMISSION} isa! {permission_type}, links (grantee: ${I_EXACT_GRANTEE});
             delete
                 ${I_GRANTED_PERMISSION};
         "#
@@ -510,8 +509,8 @@ pub mod rbac_repository {
             r#"
             given ${V_GRANTEE_NAME}: string, ${V_DATABASE_ID}: integer;
             match
-                ${I_GRANTEE} isa! {grantee_type}, has name == ${V_GRANTEE_NAME};
-                ${I_GRANTED_PERMISSION} isa! {permission_type}, links (grantee: ${I_GRANTEE});
+                ${I_EXACT_GRANTEE} isa! {grantee_type}, has name == ${V_GRANTEE_NAME};
+                ${I_GRANTED_PERMISSION} isa! {permission_type}, links (grantee: ${I_EXACT_GRANTEE});
                 ${I_GRANTED_PERMISSION} has database-id == ${V_DATABASE_ID};
             delete
                 ${I_GRANTED_PERMISSION};
@@ -540,10 +539,10 @@ pub mod rbac_repository {
                 ${V_DATABASE_ID}: integer,
                 ${V_ROLE_ID}: integer;
             match
-                ${I_GRANTEE} isa! {grantee_type},
+                ${I_EXACT_GRANTEE} isa! {grantee_type},
                     has name == ${V_GRANTEE_NAME};
                 ${I_GRANTED_ROLE} isa role-assignment,
-                    links (grantee: ${I_GRANTEE}),
+                    links (grantee: ${I_EXACT_GRANTEE}),
                     has database-id == ${V_DATABASE_ID},
                     has role-id == ${V_ROLE_ID};
             delete
@@ -608,6 +607,30 @@ pub mod rbac_repository {
         let database = DatabaseUid::new(database_id_value.as_value().to_owned().unwrap_integer() as u64);
         let role_id = RBACRoleId::new(role_id_value.as_value().to_owned().unwrap_integer() as u64);
         SchemaDefinedRole { database, role_id }
+    }
+
+    fn match_extended_grantee(grantee: &Grantee) -> String {
+        let grantee_type = grantee.type_to_typeql_value_string();
+        match grantee {
+            Grantee::User(_) => {
+                format!(
+                    r#"
+                    {{ ${I_EXTENDED_GRANTEE} isa! {grantee_type}, has name == ${V_GRANTEE_NAME}; }} or
+                    {{
+                      ${I_EXACT_GRANTEE} isa! {grantee_type}, has name == ${V_GRANTEE_NAME};
+                      $_ isa group-membership, links (group: ${I_EXTENDED_GRANTEE}, user: ${I_EXACT_GRANTEE});
+                    }};
+            "#
+                )
+            }
+            Grantee::UserGroup(_) => {
+                format!(
+                    r#"
+                    {{ ${I_EXTENDED_GRANTEE} isa! {grantee_type}, has name == ${V_GRANTEE_NAME}; }}
+            "#
+                )
+            }
+        }
     }
 }
 
