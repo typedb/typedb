@@ -17,6 +17,7 @@ use macro_rules_attribute::apply;
 use options::TransactionOptions;
 use params::{BDDPermission, HasOrDoesnt, MayError, SchemaDefinedRoleParam};
 use resource::profile::StorageCounters;
+use server::authentication::{DatabaseAccessorProfile, SystemAccessorProfile};
 use system::concepts::{Credential, Grantee, SchemaDefinedRole, User};
 
 use crate::{
@@ -172,20 +173,20 @@ async fn user_has_permission(
         BDDPermission::System(expected) => {
             let permissions = context
                 .server_state()
-                .permissions()
-                .list_system_permissions(&admin_accessor(), grantee)
+                .users()
+                .list_system_permissions(&SystemAccessorProfile::Default, &grantee)
                 .await
                 .expect("Failed to list system permissions");
-            has_or_doesnt.check_contains(&permissions, &expected);
+            has_or_doesnt.check_contains(&permissions, expected);
         }
         BDDPermission::Database { database, permission: expected } => {
             let permissions = context
                 .server_state()
-                .permissions()
-                .list_database_permissions(&admin_accessor(), grantee, &database)
+                .users()
+                .list_database_permissions(&SystemAccessorProfile::Default, &grantee, database)
                 .await
                 .expect("Failed to list database permissions");
-            has_or_doesnt.check_contains(&permissions, &expected);
+            has_or_doesnt.check_contains(&permissions, expected);
         }
     }
 }
@@ -202,8 +203,8 @@ async fn user_has_database_role(
     let expected = schema_defined_role_param_to_typedb(context, &role).await.expect("Role not found");
     let roles = context
         .server_state()
-        .permissions()
-        .list_database_roles_for(&admin_accessor(), grantee, &role.database)
+        .users()
+        .list_database_roles_for(&DatabaseAccessorProfile::Default, &grantee, &role.database)
         .await
         .expect("Failed to list roles");
     has_or_doesnt.check_contains(&roles, &expected);
@@ -219,12 +220,15 @@ async fn grant_user_permission(
 ) {
     let accessor = context.active_connection().cloned().expect("Expected active connection");
     let grantee = Grantee::User(User::new(username));
+    let server_state = context.server_state();
+    let system_accessor =
+        server_state.users().as_system_accessor(&accessor).await.expect("Failed to get system accessor");
     let result = match permission {
         BDDPermission::System(perm) => {
-            context.server_state().permissions().grant_system_permission(&accessor, grantee, perm).await
+            server_state.users().grant_system_permission(&system_accessor, grantee, perm).await
         }
         BDDPermission::Database { database, permission: perm } => {
-            context.server_state().permissions().grant_database_permission(&accessor, grantee, &database, perm).await
+            server_state.users().grant_database_permission(&system_accessor, grantee, &database, perm).await
         }
     };
     may_error.check(result);
@@ -240,10 +244,15 @@ async fn grant_user_database_role(
 ) {
     let accessor = context.active_connection().cloned().expect("Expected active connection");
     let grantee = Grantee::User(User::new(username));
-    let result = context
-        .server_state()
-        .permissions()
-        .grant_role(&accessor, grantee, &role.database, &role.role)
+    let server_state = context.server_state();
+    let db_accessor = server_state
+        .users()
+        .as_database_accessor(&accessor, &role.database)
+        .await
+        .expect("Failed to get database accessor");
+    let result = server_state
+        .users()
+        .grant_role(&db_accessor, grantee, &role.database, &role.role)
         .await
         .map_err(|e| format!("{e:?}"));
     may_error.check(result);
@@ -271,12 +280,15 @@ async fn ungrant_user_permission(
 ) {
     let accessor = context.active_connection().cloned().expect("Expected active connection");
     let grantee = Grantee::User(User::new(username));
+    let server_state = context.server_state();
+    let system_accessor =
+        server_state.users().as_system_accessor(&accessor).await.expect("Failed to get system accessor");
     let result = match permission {
         BDDPermission::System(perm) => {
-            context.server_state().permissions().revoke_system_permission(&accessor, grantee, perm).await
+            server_state.users().revoke_system_permission(&system_accessor, grantee, perm).await
         }
         BDDPermission::Database { database, permission: perm } => {
-            context.server_state().permissions().revoke_database_permission(&accessor, grantee, &database, perm).await
+            server_state.users().revoke_database_permission(&system_accessor, grantee, &database, perm).await
         }
     };
     may_error.check(result);
@@ -292,10 +304,15 @@ async fn ungrant_user_database_role(
 ) {
     let accessor = context.active_connection().cloned().expect("Expected active connection");
     let grantee = Grantee::User(User::new(username));
-    let result = context
-        .server_state()
-        .permissions()
-        .revoke_role(&accessor, grantee, &role.database, &role.role)
+    let server_state = context.server_state();
+    let db_accessor = server_state
+        .users()
+        .as_database_accessor(&accessor, &role.database)
+        .await
+        .expect("Failed to get database accessor");
+    let result = server_state
+        .users()
+        .revoke_role(&db_accessor, grantee, &role.database, &role.role)
         .await
         .map_err(|e| format!("{e:?}"));
     may_error.check(result);

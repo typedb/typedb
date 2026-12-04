@@ -19,10 +19,9 @@ use system::concepts::DatabasePermission;
 use tokio::sync::{RwLock, mpsc::Sender};
 
 use crate::{
-    authentication::Accessor,
+    authentication::DatabaseAccessorProfile,
     error::{ArcServerStateError, LocalServerStateError, arc_server_state_err},
     service::TransactionType,
-    state::permission_operator::PermissionOperator,
     transaction::{Transaction, open_transaction_blocking},
 };
 
@@ -38,7 +37,7 @@ pub(crate) struct TransactionInfo {
 pub trait TransactionOperator: Debug + Send + Sync {
     async fn open(
         &self,
-        accessor: &Accessor,
+        accessor: &DatabaseAccessorProfile,
         database_name: &str,
         transaction_type: TransactionType,
         options: TransactionOptions,
@@ -59,21 +58,11 @@ pub struct LocalTransactionOperator {
     database_manager: Arc<DatabaseManager>,
     transactions: Arc<RwLock<HashMap<TransactionId, TransactionInfo>>>,
     background_task_spawner: TokioTaskSpawner,
-    permission_operator: Arc<dyn PermissionOperator>,
 }
 
 impl LocalTransactionOperator {
-    pub fn new(
-        database_manager: Arc<DatabaseManager>,
-        background_task_spawner: TokioTaskSpawner,
-        permission_operator: Arc<dyn PermissionOperator>,
-    ) -> Self {
-        Self {
-            database_manager,
-            transactions: Arc::new(RwLock::new(HashMap::new())),
-            background_task_spawner,
-            permission_operator,
-        }
+    pub fn new(database_manager: Arc<DatabaseManager>, background_task_spawner: TokioTaskSpawner) -> Self {
+        Self { database_manager, transactions: Arc::new(RwLock::new(HashMap::new())), background_task_spawner }
     }
 
     pub async fn record(
@@ -114,7 +103,7 @@ impl LocalTransactionOperator {
 impl TransactionOperator for LocalTransactionOperator {
     async fn open(
         &self,
-        accessor: &Accessor,
+        accessor: &DatabaseAccessorProfile,
         database_name: &str,
         transaction_type: TransactionType,
         options: TransactionOptions,
@@ -128,9 +117,7 @@ impl TransactionOperator for LocalTransactionOperator {
             TransactionType::Write => DatabasePermission::TransactionWrite,
             TransactionType::Schema => DatabasePermission::SchemaTypes,
         };
-        self.permission_operator
-            .validate_database_permission(accessor, &database.database_id(), &required_permission)
-            .await?;
+        accessor.validate_has_permission(&required_permission)?;
         let transaction =
             open_transaction_blocking(database, transaction_type, options).await.map_err(|typedb_source| {
                 arc_server_state_err(LocalServerStateError::TransactionOpenFailed { typedb_source })

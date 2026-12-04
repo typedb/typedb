@@ -7,13 +7,12 @@
 use std::sync::Arc;
 
 use diagnostics::metrics::ActionKind;
-use resource::constants::server::DEFAULT_USER_NAME;
 use system::concepts::Credential;
 use tonic::{Request, Response, Status};
 
 use crate::{
     admin_proto,
-    authentication::Accessor,
+    authentication::SystemAccessorProfile,
     service::{
         action::{Action, ActionOrigin},
         grpc::IntoGrpcStatus,
@@ -83,7 +82,7 @@ impl admin_proto::type_db_admin_server::TypeDbAdmin for AdminService {
             .with_target_username(username.as_str())
             .run(|| async {
                 let credential = Credential::new_password(&password);
-                let accessor = Accessor::Default;
+                let accessor = &SystemAccessorProfile::Default;
                 self.server_state
                     .users()
                     .update(accessor, &username, None, Some(credential))

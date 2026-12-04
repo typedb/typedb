@@ -48,12 +48,6 @@ typedb_error! {
 }
 
 typedb_error! {
-    pub PermissionCheckError(component = "Permission check", prefix = "UPC") {
-        PermissionManagement(1, "An unexpected error occurred during permission check.", typedb_source: PermissionManagementError),
-    }
-}
-
-typedb_error! {
     pub PermissionManagementError(component = "Permission management", prefix = "UPM") {
         UnexpectedSystemDB(1, "An unexpected error occurred during permission management.", typedb_source: SystemDBError),
         UnexpectedDataCommit(2, "An unexpected error occurred during permission management.", typedb_source: DataCommitError),

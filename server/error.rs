@@ -31,9 +31,7 @@ use system::concepts::{DatabasePermission, Grantee, SystemPermission};
 use tokio_rustls::rustls::{
     pki_types::pem::Error as RustlsCertError, server::VerifierBuilderError as RustlsVerifierError,
 };
-use user::errors::{
-    PermissionCheckError, PermissionManagementError, UserCreateError, UserDeleteError, UserGetError, UserUpdateError,
-};
+use user::errors::{PermissionManagementError, UserCreateError, UserDeleteError, UserGetError, UserUpdateError};
 
 use crate::{
     authentication::{AuthenticationError, token_manager::TokenManagerError},
@@ -162,8 +160,7 @@ typedb_error! {
         RoleCannotBeGranted(35, "Unable to grant role '{role}' on database '{database}' to '{grantee}'.", typedb_source: PermissionManagementError, grantee: Grantee, database: String, role: String),
         RoleCannotBeRevoked(36, "Unable to revoke role '{role}' on database '{database}' from '{grantee}'.", typedb_source: PermissionManagementError, grantee: Grantee, database: String, role: String),
 
-        PermissionCheckError(37, "An error occured while checking permissions.", typedb_source: PermissionCheckError),
-
+        PermissionReadError(99, "An error occurred while reading checking permissions.", typedb_source: PermissionManagementError),
         PermissionDenied(100, "The user '{accessor}' is not permitted to perform this operation. You may need to re-authenticate for changes to take effect.", accessor: String, permission: PermissionRequirement),
     }
 }
@@ -180,7 +177,6 @@ impl ServerStateError for LocalServerStateError {
                 AuthenticationError::CorruptedAccessor { .. } => Internal,
                 _ => Unauthenticated,
             },
-            Self::PermissionCheckError { .. } => Internal,
 
             Self::OperationNotPermitted { .. } | Self::PermissionDenied { .. } => Forbidden,
 
@@ -189,7 +185,9 @@ impl ServerStateError for LocalServerStateError {
             Self::UserCannotBeUpdated { typedb_source: UserUpdateError::UserNotFound { .. } }
             | Self::UserCannotBeDeleted { typedb_source: UserDeleteError::UserNotFound { .. } } => NotFound,
 
-            Self::ConceptReadError { .. } | Self::FunctionReadError { .. } => Internal,
+            Self::ConceptReadError { .. } | Self::FunctionReadError { .. } | Self::PermissionReadError { .. } => {
+                Internal
+            }
 
             Self::DatabaseSchemaCommitFailed { .. }
             | Self::DatabaseDataCommitFailed { .. }
@@ -238,7 +236,6 @@ impl ServerStateError for LocalServerStateError {
                 | AuthenticationError::InvalidToken { .. } => Request,
                 AuthenticationError::CorruptedAccessor { .. } => Internal,
             },
-            Self::PermissionCheckError { .. } => Internal,
             Self::UserCannotBeRetrieved { typedb_source } => user_get_origin(typedb_source),
             Self::UserCannotBeCreated { typedb_source } => match typedb_source {
                 UserCreateError::IllegalUsername { .. }
@@ -309,6 +306,7 @@ impl ServerStateError for LocalServerStateError {
             },
             Self::ConceptReadError { typedb_source } => concept_read_origin(typedb_source),
             Self::FunctionReadError { typedb_source } => function_read_origin(typedb_source),
+            Self::PermissionReadError { .. } => System,
             Self::DatabaseExport { typedb_source } => match typedb_source {
                 DatabaseExportError::ClientChannelIsClosed { .. } => Request,
                 DatabaseExportError::ConceptRead { typedb_source } => concept_read_origin(typedb_source),

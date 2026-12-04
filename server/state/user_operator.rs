@@ -5,36 +5,45 @@
  */
 
 use std::{
+    collections::HashSet,
     fmt::Debug,
     sync::{Arc, RwLock as StdRwLock},
 };
 
 use async_trait::async_trait;
-use database::database_manager::DatabaseManager;
+use concept::rbac::RBACRole;
+use database::{database::DatabaseUid, database_manager::DatabaseManager};
+use encoding::graph::rbac::RBACRoleVertex;
 use resource::constants::server::DEFAULT_USER_NAME;
-use system::concepts::{Credential, SystemPermission, User, UserGroup};
-use user::{permission_manager::UserSession, user_manager::UserManager};
+use system::concepts::{Credential, DatabasePermission, Grantee, SchemaDefinedRole, SystemPermission, User, UserGroup};
+use user::{errors::PermissionManagementError, permission_manager::PermissionManager, user_manager::UserManager};
 use uuid::Uuid;
 
 use super::TransactionOperator;
 use crate::{
-    authentication::{Accessor, credential_verifier::CredentialVerifier, token_manager::TokenManager},
+    authentication::{
+        Accessor, DatabaseAccessorProfile, SystemAccessorProfile,
+        credential_verifier::CredentialVerifier,
+        session::{UserDatabasePermissions, UserSession, UserSystemPermissions},
+        token_manager::TokenManager,
+    },
     error::{ArcServerStateError, LocalServerStateError, arc_server_state_err},
-    state::permission_operator::PermissionOperator,
     system_init::SYSTEM_DB,
 };
 
 #[async_trait]
 pub trait UserOperator: Debug + Send + Sync {
-    async fn all(&self, accessor: Accessor) -> Result<Vec<User>, ArcServerStateError>;
+    fn is_initialised(&self) -> bool;
 
-    async fn contains(&self, accessor: Accessor, name: &str) -> Result<bool, ArcServerStateError>;
+    async fn all(&self, accessor: &SystemAccessorProfile) -> Result<Vec<User>, ArcServerStateError>;
 
-    async fn get(&self, accessor: Accessor, name: &str) -> Result<User, ArcServerStateError>;
+    async fn contains(&self, accessor: &SystemAccessorProfile, name: &str) -> Result<bool, ArcServerStateError>;
+
+    async fn get(&self, accessor: &SystemAccessorProfile, name: &str) -> Result<User, ArcServerStateError>;
 
     async fn create(
         &self,
-        accessor: Accessor,
+        accessor: &SystemAccessorProfile,
         user: User,
         credential: Credential,
         user_uuid: Option<Uuid>,
@@ -43,13 +52,13 @@ pub trait UserOperator: Debug + Send + Sync {
 
     async fn update(
         &self,
-        accessor: Accessor,
+        accessor: &SystemAccessorProfile,
         username: &str,
         user_update: Option<User>,
         credential_update: Option<Credential>,
     ) -> Result<(), ArcServerStateError>;
 
-    async fn delete(&self, accessor: Accessor, username: &str) -> Result<(), ArcServerStateError>;
+    async fn delete(&self, accessor: &SystemAccessorProfile, username: &str) -> Result<(), ArcServerStateError>;
 
     async fn verify_password(&self, username: &str, password: &str) -> Result<(), ArcServerStateError>;
 
@@ -57,22 +66,118 @@ pub trait UserOperator: Debug + Send + Sync {
 
     async fn token_get_session(&self, token: &str) -> Option<Arc<UserSession>>;
 
-    fn is_initialised(&self) -> bool;
+    async fn as_system_accessor(&self, accessor: &Accessor) -> Result<SystemAccessorProfile, ArcServerStateError>;
 
-    // async fn create_group(&self, accessor: Accessor, group_name: &str) -> Result<(), ArcServerStateError>;
+    async fn as_database_accessor(
+        &self,
+        accessor: &Accessor,
+        database: &str,
+    ) -> Result<DatabaseAccessorProfile, ArcServerStateError>;
+
+    async fn list_system_permissions(
+        &self,
+        accessor: &SystemAccessorProfile,
+        grantee: &Grantee,
+    ) -> Result<HashSet<SystemPermission>, ArcServerStateError>;
+
+    async fn grant_system_permission(
+        &self,
+        accessor: &SystemAccessorProfile,
+        grantee: Grantee,
+        permission: SystemPermission,
+    ) -> Result<(), ArcServerStateError>;
+
+    async fn revoke_system_permission(
+        &self,
+        accessor: &SystemAccessorProfile,
+        grantee: Grantee,
+        permission: SystemPermission,
+    ) -> Result<(), ArcServerStateError>;
+
+    async fn list_database_permissions(
+        &self,
+        accessor: &SystemAccessorProfile,
+        grantee: &Grantee,
+        database: &str,
+    ) -> Result<HashSet<DatabasePermission>, ArcServerStateError>;
+
+    async fn grant_database_permission(
+        &self,
+        accessor: &SystemAccessorProfile,
+        grantee: Grantee,
+        database: &str,
+        permission: DatabasePermission,
+    ) -> Result<(), ArcServerStateError>;
+
+    async fn revoke_database_permission(
+        &self,
+        accessor: &SystemAccessorProfile,
+        grantee: Grantee,
+        database: &str,
+        permission: DatabasePermission,
+    ) -> Result<(), ArcServerStateError>;
+
+    async fn list_database_roles_for(
+        &self,
+        accessor: &DatabaseAccessorProfile,
+        grantee: &Grantee,
+        database: &str,
+    ) -> Result<HashSet<SchemaDefinedRole>, ArcServerStateError>;
+
+    async fn grant_role(
+        &self,
+        accessor: &DatabaseAccessorProfile,
+        grantee: Grantee,
+        database: &str,
+        role: &str,
+    ) -> Result<(), ArcServerStateError>;
+
+    async fn revoke_role(
+        &self,
+        accessor: &DatabaseAccessorProfile,
+        grantee: Grantee,
+        database: &str,
+        role: &str,
+    ) -> Result<(), ArcServerStateError>;
+
+    async fn list_database_role_names_for(
+        &self,
+        accessor: &DatabaseAccessorProfile,
+        grantee: &Grantee,
+        database: &str,
+    ) -> Result<HashSet<String>, ArcServerStateError>;
+
+    fn list_system_permissions_unrestricted(
+        &self,
+        grantee: &Grantee,
+    ) -> Result<HashSet<SystemPermission>, ArcServerStateError>;
+
+    fn list_database_permissions_unrestricted(
+        &self,
+        grantee: &Grantee,
+        database: &str,
+    ) -> Result<HashSet<DatabasePermission>, ArcServerStateError>;
+
+    fn list_database_roles_unrestricted(
+        &self,
+        grantee: &Grantee,
+        database: &str,
+    ) -> Result<HashSet<SchemaDefinedRole>, ArcServerStateError>;
+
+    // async fn create_group(&self, accessor: &SystemAccessorProfile, group_name: &str) -> Result<(), ArcServerStateError>;
     //
-    // async fn delete_group(&self, accessor: Accessor, group_name: UserGroup) -> Result<(), ArcServerStateError>;
+    // async fn delete_group(&self, accessor: &SystemAccessorProfile, group_name: UserGroup) -> Result<(), ArcServerStateError>;
     //
     // async fn add_group_member(
     //     &self,
-    //     accessor: Accessor,
+    //     accessor: &SystemAccessorProfile,
     //     group_name: UserGroup,
     //     member: Grantee,
     // ) -> Result<(), ArcServerStateError>;
     //
     // async fn remove_group_member(
     //     &self,
-    //     accessor: Accessor,
+    //     accessor: &SystemAccessorProfile,
     //     group_name: UserGroup,
     //     user_name: Grantee,
     // ) -> Result<(), ArcServerStateError>;
@@ -84,7 +189,7 @@ pub struct LocalUserOperator {
     token_manager: Arc<TokenManager>,
     user_manager: StdRwLock<Option<Arc<UserManager>>>,
     credential_verifier: StdRwLock<Option<Arc<CredentialVerifier>>>,
-    permission_operator: Arc<dyn PermissionOperator>,
+    permission_manager: StdRwLock<Option<Arc<PermissionManager>>>,
     transaction_operator: Arc<dyn TransactionOperator>,
 }
 
@@ -92,7 +197,6 @@ impl LocalUserOperator {
     pub fn new(
         database_manager: Arc<DatabaseManager>,
         token_manager: Arc<TokenManager>,
-        permission_operator: Arc<dyn PermissionOperator>,
         transaction_operator: Arc<dyn TransactionOperator>,
     ) -> Self {
         Self {
@@ -100,17 +204,19 @@ impl LocalUserOperator {
             token_manager,
             user_manager: StdRwLock::new(None),
             credential_verifier: StdRwLock::new(None),
-            permission_operator,
+            permission_manager: StdRwLock::new(None),
             transaction_operator,
         }
     }
 
     fn try_load_system_managers(&self) {
         if let Some(system_db) = self.database_manager.database_unrestricted(SYSTEM_DB) {
-            let user_manager = Arc::new(UserManager::new(system_db));
+            let user_manager = Arc::new(UserManager::new(system_db.clone()));
             let credential_verifier = Arc::new(CredentialVerifier::new(user_manager.clone()));
+            let permission_manager = Arc::new(PermissionManager::new(system_db));
             *self.user_manager.write().unwrap() = Some(user_manager);
             *self.credential_verifier.write().unwrap() = Some(credential_verifier);
+            *self.permission_manager.write().unwrap() = Some(permission_manager);
         }
     }
 
@@ -129,21 +235,55 @@ impl LocalUserOperator {
         self.try_load_system_managers();
         self.credential_verifier.read().unwrap().clone().ok_or(LocalServerStateError::NotInitialised {})
     }
+
+    fn get_permission_manager(&self) -> Result<Arc<PermissionManager>, LocalServerStateError> {
+        if let Some(pm) = self.permission_manager.read().unwrap().clone() {
+            return Ok(pm);
+        }
+        self.try_load_system_managers();
+        self.permission_manager.read().unwrap().clone().ok_or(LocalServerStateError::NotInitialised {})
+    }
+
+    fn resolve_database_for_permissions(&self, database: &str) -> Result<DatabaseUid, PermissionManagementError> {
+        if let Some(db) = self.database_manager.database(database) {
+            Ok(db.database_id())
+        } else {
+            Err(PermissionManagementError::DatabaseNotFound { database: database.to_owned() })
+        }
+    }
+
+    fn resolve_role(&self, database: &str, role_name: &str) -> Result<SchemaDefinedRole, PermissionManagementError> {
+        let Some(db) = self.database_manager.database(database) else {
+            return Err(PermissionManagementError::DatabaseNotFound { database: database.to_owned() });
+        };
+        if let Some(role) = db.rbac_cache().get_rbac_role(role_name) {
+            Ok(SchemaDefinedRole { database: db.database_id(), role_id: role.vertex().role_id() })
+        } else {
+            Err(PermissionManagementError::RoleNotFound { database: database.to_owned(), role: role_name.to_owned() })
+        }
+    }
 }
 
 #[async_trait]
 impl UserOperator for LocalUserOperator {
-    async fn all(&self, accessor: Accessor) -> Result<Vec<User>, ArcServerStateError> {
-        self.permission_operator.validate_system_permission(&accessor, &SystemPermission::ManageUsers).await?;
+    fn is_initialised(&self) -> bool {
+        let Some(system_db) = self.database_manager.database_unrestricted(SYSTEM_DB) else {
+            return false;
+        };
+        let user_manager = UserManager::new(system_db);
+        user_manager.contains(DEFAULT_USER_NAME).unwrap_or(false)
+    }
 
+    async fn all(&self, accessor: &SystemAccessorProfile) -> Result<Vec<User>, ArcServerStateError> {
+        accessor.validate_has_permission(&SystemPermission::ManageUsers)?;
         match self.get_user_manager() {
             Ok(user_manager) => Ok(user_manager.all()),
             Err(err) => Err(Arc::new(err)),
         }
     }
 
-    async fn contains(&self, accessor: Accessor, name: &str) -> Result<bool, ArcServerStateError> {
-        self.permission_operator.validate_system_permission(&accessor, &SystemPermission::ManageUsers).await?;
+    async fn contains(&self, accessor: &SystemAccessorProfile, name: &str) -> Result<bool, ArcServerStateError> {
+        accessor.validate_has_permission(&SystemPermission::ManageUsers)?;
 
         match self.get_user_manager() {
             Ok(user_manager) => match user_manager.contains(name) {
@@ -154,8 +294,8 @@ impl UserOperator for LocalUserOperator {
         }
     }
 
-    async fn get(&self, accessor: Accessor, name: &str) -> Result<User, ArcServerStateError> {
-        self.permission_operator.validate_system_permission(&accessor, &SystemPermission::ManageUsers).await?;
+    async fn get(&self, accessor: &SystemAccessorProfile, name: &str) -> Result<User, ArcServerStateError> {
+        accessor.validate_has_permission(&SystemPermission::ManageUsers)?;
 
         match self.get_user_manager() {
             Ok(user_manager) => match user_manager.get(name) {
@@ -171,13 +311,13 @@ impl UserOperator for LocalUserOperator {
 
     async fn create(
         &self,
-        accessor: Accessor,
+        accessor: &SystemAccessorProfile,
         user: User,
         credential: Credential,
         user_uuid: Option<Uuid>,
         credential_uuid: Option<Uuid>,
     ) -> Result<(), ArcServerStateError> {
-        self.permission_operator.validate_system_permission(&accessor, &SystemPermission::ManageUsers).await?;
+        accessor.validate_has_permission(&SystemPermission::ManageUsers)?;
 
         let user_manager = self.get_user_manager().map_err(arc_server_state_err)?;
         let user_uuid = user_uuid.unwrap_or_else(Uuid::new_v4);
@@ -189,12 +329,12 @@ impl UserOperator for LocalUserOperator {
 
     async fn update(
         &self,
-        accessor: Accessor,
+        accessor: &SystemAccessorProfile,
         username: &str,
         user_update: Option<User>,
         credential_update: Option<Credential>,
     ) -> Result<(), ArcServerStateError> {
-        self.permission_operator.validate_is_self_or_has(&accessor, username, &SystemPermission::ManageUsers).await?;
+        accessor.validate_has_permission(&SystemPermission::ManageUsers)?;
 
         let user_manager = self.get_user_manager().map_err(arc_server_state_err)?;
         user_manager.update(username, &user_update, &credential_update).map_err(|typedb_source| {
@@ -206,8 +346,8 @@ impl UserOperator for LocalUserOperator {
         Ok(())
     }
 
-    async fn delete(&self, accessor: Accessor, username: &str) -> Result<(), ArcServerStateError> {
-        self.permission_operator.validate_system_permission(&accessor, &SystemPermission::ManageUsers).await?;
+    async fn delete(&self, accessor: &SystemAccessorProfile, username: &str) -> Result<(), ArcServerStateError> {
+        accessor.validate_has_permission(&SystemPermission::ManageUsers)?;
 
         let user_manager = self.get_user_manager().map_err(arc_server_state_err)?;
         user_manager.delete(username).map_err(|typedb_source| {
@@ -241,11 +381,297 @@ impl UserOperator for LocalUserOperator {
         self.token_manager.get_valid_token_session(token).await
     }
 
-    fn is_initialised(&self) -> bool {
-        let Some(system_db) = self.database_manager.database_unrestricted(SYSTEM_DB) else {
-            return false;
+    async fn as_system_accessor(&self, accessor: &Accessor) -> Result<SystemAccessorProfile, ArcServerStateError> {
+        match accessor {
+            Accessor::Default => Ok(SystemAccessorProfile::Default),
+            Accessor::Session(session) => {
+                let username = session.username().to_owned();
+                let permissions = session.get_system_permissions(|| {
+                    let grantee = Grantee::User(User::new(accessor.username().to_owned()));
+                    let permissions = self.list_system_permissions_unrestricted(&grantee)?;
+                    Ok(UserSystemPermissions { permissions })
+                })?;
+                Ok(SystemAccessorProfile::Session { username, permissions })
+            }
+        }
+    }
+
+    async fn as_database_accessor(
+        &self,
+        accessor: &Accessor,
+        database: &str,
+    ) -> Result<DatabaseAccessorProfile, ArcServerStateError> {
+        match accessor {
+            Accessor::Default => Ok(DatabaseAccessorProfile::Default),
+            Accessor::Session(session) => {
+                let username = session.username().to_owned();
+                let database_id = self.resolve_database_for_permissions(database).map_err(|typedb_source| {
+                    arc_server_state_err(LocalServerStateError::PermissionReadError { typedb_source })
+                })?;
+                let permissions = session.get_database_permissions(&database_id, || {
+                    let grantee = Grantee::User(User::new(accessor.username().to_owned()));
+                    let permissions = self.list_database_permissions_unrestricted(&grantee, database)?;
+                    let roles = self.list_database_roles_unrestricted(&grantee, database)?;
+                    Ok(UserDatabasePermissions { permissions, roles })
+                })?;
+                Ok(DatabaseAccessorProfile::Session { username, permissions })
+            }
+        }
+    }
+
+    async fn list_system_permissions(
+        &self,
+        accessor: &SystemAccessorProfile,
+        grantee: &Grantee,
+    ) -> Result<HashSet<SystemPermission>, ArcServerStateError> {
+        accessor.validate_self_or_has_permission(grantee, &SystemPermission::ManagePermissions)?;
+        self.list_system_permissions_unrestricted(grantee)
+    }
+
+    async fn grant_system_permission(
+        &self,
+        accessor: &SystemAccessorProfile,
+        grantee: Grantee,
+        permission: SystemPermission,
+    ) -> Result<(), ArcServerStateError> {
+        accessor.validate_has_permission(&SystemPermission::ManagePermissions)?;
+        let permission_manager = self.get_permission_manager().map_err(arc_server_state_err)?;
+        permission_manager.grant_system_permission(&grantee, &permission).map_err(|typedb_source| {
+            arc_server_state_err(LocalServerStateError::SystemPermissionCannotBeGranted {
+                typedb_source,
+                grantee,
+                permission,
+            })
+        })
+    }
+
+    async fn revoke_system_permission(
+        &self,
+        accessor: &SystemAccessorProfile,
+        grantee: Grantee,
+        permission: SystemPermission,
+    ) -> Result<(), ArcServerStateError> {
+        accessor.validate_has_permission(&SystemPermission::ManagePermissions)?;
+        let permission_manager = self.get_permission_manager().map_err(arc_server_state_err)?;
+        permission_manager.revoke_system_permission(&grantee, &permission).map_err(|typedb_source| {
+            arc_server_state_err(LocalServerStateError::SystemPermissionCannotBeRevoked {
+                typedb_source,
+                grantee,
+                permission,
+            })
+        })
+    }
+
+    async fn list_database_permissions(
+        &self,
+        accessor: &SystemAccessorProfile,
+        grantee: &Grantee,
+        database: &str,
+    ) -> Result<HashSet<DatabasePermission>, ArcServerStateError> {
+        accessor.validate_self_or_has_permission(grantee, &SystemPermission::ManagePermissions)?;
+        self.list_database_permissions_unrestricted(&grantee, &database)
+    }
+
+    async fn grant_database_permission(
+        &self,
+        accessor: &SystemAccessorProfile,
+        grantee: Grantee,
+        database: &str,
+        permission: DatabasePermission,
+    ) -> Result<(), ArcServerStateError> {
+        accessor.validate_has_permission(&SystemPermission::ManagePermissions)?;
+        let database_id = self.resolve_database_for_permissions(database).map_err(|typedb_source| {
+            LocalServerStateError::DatabasePermissionCannotBeGranted {
+                typedb_source,
+                grantee: grantee.clone(),
+                database: database.to_owned(),
+                permission: permission.clone(),
+            }
+        })?;
+        let permission_manager = self.get_permission_manager().map_err(arc_server_state_err)?;
+        permission_manager.grant_database_permission(&grantee, &database_id, &permission).map_err(|typedb_source| {
+            arc_server_state_err(LocalServerStateError::DatabasePermissionCannotBeGranted {
+                typedb_source,
+                grantee,
+                database: database.to_owned(),
+                permission,
+            })
+        })
+    }
+
+    async fn revoke_database_permission(
+        &self,
+        accessor: &SystemAccessorProfile,
+        grantee: Grantee,
+        database: &str,
+        permission: DatabasePermission,
+    ) -> Result<(), ArcServerStateError> {
+        accessor.validate_has_permission(&SystemPermission::ManagePermissions)?;
+        let database_id = self.resolve_database_for_permissions(database).map_err(|typedb_source| {
+            LocalServerStateError::DatabasePermissionCannotBeRevoked {
+                typedb_source,
+                grantee: grantee.clone(),
+                database: database.to_owned(),
+                permission: permission.clone(),
+            }
+        })?;
+        let permission_manager = self.get_permission_manager().map_err(arc_server_state_err)?;
+        permission_manager.revoke_database_permission(&grantee, &database_id, &permission).map_err(|typedb_source| {
+            arc_server_state_err(LocalServerStateError::DatabasePermissionCannotBeRevoked {
+                typedb_source,
+                grantee,
+                database: database.to_owned(),
+                permission,
+            })
+        })
+    }
+
+    async fn list_database_roles_for(
+        &self,
+        accessor: &DatabaseAccessorProfile,
+        grantee: &Grantee,
+        database: &str,
+    ) -> Result<HashSet<SchemaDefinedRole>, ArcServerStateError> {
+        accessor.validate_self_or_has_permission(grantee, &DatabasePermission::ManageRoles)?;
+        self.list_database_roles_unrestricted(grantee, database)
+    }
+
+    async fn grant_role(
+        &self,
+        accessor: &DatabaseAccessorProfile,
+        grantee: Grantee,
+        database: &str,
+        role: &str,
+    ) -> Result<(), ArcServerStateError> {
+        accessor.validate_has_permission(&DatabasePermission::ManageRoles)?;
+        let map_err = |typedb_source| {
+            arc_server_state_err(LocalServerStateError::RoleCannotBeGranted {
+                typedb_source,
+                grantee: grantee.clone(),
+                database: database.to_owned(),
+                role: role.to_owned(),
+            })
         };
-        let user_manager = UserManager::new(system_db);
-        user_manager.contains(DEFAULT_USER_NAME).unwrap_or(false)
+        let resolved_role = self.resolve_role(database, role).map_err(map_err)?;
+        let permission_manager = self.get_permission_manager().map_err(arc_server_state_err)?;
+        permission_manager.grant_role(&grantee, &resolved_role).map_err(map_err)?;
+        Ok(())
+    }
+
+    async fn revoke_role(
+        &self,
+        accessor: &DatabaseAccessorProfile,
+        grantee: Grantee,
+        database: &str,
+        role: &str,
+    ) -> Result<(), ArcServerStateError> {
+        accessor.validate_has_permission(&DatabasePermission::ManageRoles)?;
+        let map_err = |typedb_source| {
+            arc_server_state_err(LocalServerStateError::RoleCannotBeRevoked {
+                typedb_source,
+                grantee: grantee.clone(),
+                database: database.to_owned(),
+                role: role.to_owned(),
+            })
+        };
+        let resolved_role = self.resolve_role(database, role).map_err(map_err)?;
+        let permission_manager = self.get_permission_manager().map_err(arc_server_state_err)?;
+        permission_manager.revoke_role(&grantee, &resolved_role).map_err(map_err)?;
+        Ok(())
+    }
+
+    async fn list_database_role_names_for(
+        &self,
+        accessor: &DatabaseAccessorProfile,
+        grantee: &Grantee,
+        database: &str,
+    ) -> Result<HashSet<String>, ArcServerStateError> {
+        accessor.validate_self_or_has_permission(grantee, &DatabasePermission::ManageRoles)?;
+        let roles = self.list_database_roles_unrestricted(grantee, &database)?;
+        let Some(db) = self.database_manager.database(database) else {
+            return Err(arc_server_state_err(LocalServerStateError::RolesCannotBeListed {
+                typedb_source: PermissionManagementError::DatabaseNotFound { database: database.to_owned() },
+                grantee: grantee.clone(),
+                database: database.to_owned(),
+            }));
+        };
+        let rbac_cache = db.rbac_cache();
+        let role_names = roles
+            .into_iter()
+            .map(|sdr| RBACRole::new(RBACRoleVertex::new(sdr.role_id)))
+            .filter_map(|role| {
+                // Dangling role-assignments can be None.
+                rbac_cache.get_role_name(&role).map(|name| name.to_owned())
+            })
+            .collect();
+
+        Ok(role_names)
+    }
+
+    fn list_system_permissions_unrestricted(
+        &self,
+        grantee: &Grantee,
+    ) -> Result<HashSet<SystemPermission>, ArcServerStateError> {
+        let permission_manager = self.get_permission_manager().map_err(arc_server_state_err)?;
+        permission_manager
+            .list_system_permissions(&grantee)
+            .map_err(|typedb_source| {
+                arc_server_state_err(LocalServerStateError::SystemPermissionsCannotBeListed {
+                    typedb_source,
+                    grantee: grantee.clone(),
+                })
+            })
+            .map(|perms| perms.into_iter().map(SystemPermission::from).collect())
+    }
+
+    fn list_database_permissions_unrestricted(
+        &self,
+        grantee: &Grantee,
+        database: &str,
+    ) -> Result<HashSet<DatabasePermission>, ArcServerStateError> {
+        let database_id = self.resolve_database_for_permissions(database).map_err(|typedb_source| {
+            LocalServerStateError::DatabasePermissionsCannotBeListed {
+                typedb_source,
+                grantee: grantee.clone(),
+                database: database.to_owned(),
+            }
+        })?;
+        let permission_manager = self.get_permission_manager().map_err(arc_server_state_err)?;
+        permission_manager
+            .list_database_permissions(&grantee, &database_id)
+            .map_err(|typedb_source| {
+                arc_server_state_err(LocalServerStateError::DatabasePermissionsCannotBeListed {
+                    typedb_source,
+                    grantee: grantee.clone(),
+                    database: database.to_owned(),
+                })
+            })
+            .map(|perms| perms.into_iter().map(DatabasePermission::from).collect())
+    }
+
+    fn list_database_roles_unrestricted(
+        &self,
+        grantee: &Grantee,
+        database: &str,
+    ) -> Result<HashSet<SchemaDefinedRole>, ArcServerStateError> {
+        let Some(db) = self.database_manager.database(database) else {
+            return Err(arc_server_state_err(LocalServerStateError::RolesCannotBeListed {
+                typedb_source: PermissionManagementError::DatabaseNotFound { database: database.to_owned() },
+                grantee: grantee.clone(),
+                database: database.to_owned(),
+            }));
+        };
+        let database_id = db.database_id();
+        let permission_manager = self.get_permission_manager().map_err(arc_server_state_err)?;
+        let mut roles = permission_manager.list_database_roles(&grantee, &database_id).map_err(|typedb_source| {
+            arc_server_state_err(LocalServerStateError::RolesCannotBeListed {
+                typedb_source,
+                grantee: grantee.clone(),
+                database: database.to_owned(),
+            })
+        })?;
+        let rbac_cache = db.rbac_cache();
+        roles.retain(|sdr| rbac_cache.get_role_name(&RBACRole::new(RBACRoleVertex::new(sdr.role_id))).is_some());
+        Ok(roles)
     }
 }

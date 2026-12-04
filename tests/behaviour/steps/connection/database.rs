@@ -18,7 +18,8 @@ async fn server_create_database(
     name: String,
     may_error: params::MayError,
 ) {
-    may_error.check(state.databases().create(accessor, &name).await);
+    let system_accessor = state.users().as_system_accessor(accessor).await.expect("Failed to get system accessor");
+    may_error.check(state.databases().create(&system_accessor, &name).await);
 }
 
 async fn server_delete_database(
@@ -27,7 +28,8 @@ async fn server_delete_database(
     name: String,
     may_error: params::MayError,
 ) {
-    may_error.check(state.databases().delete(accessor, &name).await);
+    let system_accessor = state.users().as_system_accessor(accessor).await.expect("Failed to get system accessor");
+    may_error.check(state.databases().delete(&system_accessor, &name).await);
 }
 
 #[apply(generic_step)]
@@ -69,10 +71,11 @@ pub async fn connection_reset_database(context: &mut Context, name: String) {
     }
     let state = context.server_state();
     let accessor = context.active_connection().unwrap();
+    let system_accessor = state.users().as_system_accessor(accessor).await.expect("Failed to get system accessor");
     if state.databases().contains(&name).await.unwrap() {
-        state.databases().delete(&accessor, &name).await.unwrap();
+        state.databases().delete(&system_accessor, &name).await.unwrap();
     }
-    state.databases().create(accessor, &name).await.unwrap();
+    state.databases().create(&system_accessor, &name).await.unwrap();
 }
 
 #[cucumber::when(expr = "connection delete database: {word}{may_error}")]

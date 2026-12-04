@@ -16,7 +16,8 @@ use rand::{self, Rng};
 use resource::constants::server::{MAX_AUTHENTICATION_TOKEN_EXPIRATION, MIN_AUTHENTICATION_TOKEN_EXPIRATION};
 use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
-use user::permission_manager::UserSession;
+
+use crate::authentication::session::UserSession;
 
 #[derive(Clone, Debug)]
 pub struct TokenManager {

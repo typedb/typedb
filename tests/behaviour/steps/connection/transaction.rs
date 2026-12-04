@@ -17,7 +17,7 @@ use macro_rules_attribute::apply;
 use options::TransactionOptions;
 use params::{self, MayError, check_boolean};
 use server::{
-    authentication::Accessor, error::ArcServerStateError, service::TransactionType, state::ServerState,
+    authentication::{Accessor, SystemAccessorProfile}, error::ArcServerStateError, service::TransactionType, state::ServerState,
     transaction::Transaction,
 };
 use storage::durability_client::WALClient;
@@ -44,9 +44,10 @@ async fn server_open_transaction_for_database(
         _ => unreachable!("Unrecognised transaction type"),
     };
 
+    let db_accessor = state.users().as_database_accessor(accessor, database_name).await?;
     let tx = state
         .transactions()
-        .open(accessor, database_name, tx_type, TransactionOptions::default(), close_sender)
+        .open(&db_accessor, database_name, tx_type, TransactionOptions::default(), close_sender)
         .await?;
     Ok(match tx {
         Transaction::Read(tx) => ActiveTransaction::Read(tx),
@@ -195,18 +196,18 @@ async fn test_schema_export(context: &mut Context, types_syntax: &str) {
     let state = context.server_state();
     if !types_syntax.trim().is_empty() {
         const REIMPORT_DB: &str = "schema_reimport_from_test_tmp";
-        state.databases().create(context.active_connection().unwrap(), REIMPORT_DB).await.unwrap();
+        state.databases().create(&SystemAccessorProfile::Default, REIMPORT_DB).await.unwrap();
         let reimport = state.databases().get(REIMPORT_DB).await.unwrap().unwrap();
         match execute_schema_transaction(reimport.clone(), types_syntax) {
             Ok(_) => {
                 let re_exported_syntax = get_types_syntax(reimport.clone());
                 assert_eq!(re_exported_syntax, types_syntax);
                 drop(reimport);
-                state.databases().delete(&admin_accessor(), REIMPORT_DB).await.unwrap();
+                state.databases().delete(&SystemAccessorProfile::Default, REIMPORT_DB).await.unwrap();
             }
             Err(err) => {
                 drop(reimport);
-                state.databases().delete(&admin_accessor(), REIMPORT_DB).await.unwrap();
+                state.databases().delete(&SystemAccessorProfile::Default, REIMPORT_DB).await.unwrap();
                 panic!("Failed to execute schema re-import: {}", err);
             }
         }

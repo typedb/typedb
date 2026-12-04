@@ -39,10 +39,9 @@ use tokio::{
 };
 
 use crate::{
-    authentication::Accessor,
+    authentication::{DatabaseAccessorProfile, SystemAccessorProfile},
     error::{ArcServerStateError, LocalServerStateError, arc_server_state_err},
     service::grpc::migration::import_service::DatabaseImportService,
-    state::permission_operator::PermissionOperator,
 };
 
 const IMPORT_MESSAGE_BUFFER_SIZE: usize = 16;
@@ -57,11 +56,11 @@ pub trait DatabaseOperator: Debug + Send + Sync {
 
     async fn get_unrestricted(&self, name: &str) -> Result<Option<Arc<Database<WALClient>>>, ArcServerStateError>;
 
-    async fn create(&self, accessor: &Accessor, name: &str) -> Result<(), ArcServerStateError>;
+    async fn create(&self, accessor: &SystemAccessorProfile, name: &str) -> Result<(), ArcServerStateError>;
 
     async fn create_unrestricted(&self, name: &str) -> Result<(), ArcServerStateError>;
 
-    async fn delete(&self, accessor: &Accessor, name: &str) -> Result<(), ArcServerStateError>;
+    async fn delete(&self, accessor: &SystemAccessorProfile, name: &str) -> Result<(), ArcServerStateError>;
 
     async fn spawn_import_service(&self, service: DatabaseImportService)
     -> Result<JoinHandle<()>, ArcServerStateError>;
@@ -74,9 +73,9 @@ pub trait DatabaseOperator: Debug + Send + Sync {
 
     async fn import_discard(&self, name: &str) -> Result<(), ArcServerStateError>;
 
-    async fn schema(&self, accessor: &Accessor, name: &str) -> Result<String, ArcServerStateError>;
+    async fn schema(&self, accessor: &DatabaseAccessorProfile, name: &str) -> Result<String, ArcServerStateError>;
 
-    async fn type_schema(&self, accessor: &Accessor, name: &str) -> Result<String, ArcServerStateError>;
+    async fn type_schema(&self, accessor: &DatabaseAccessorProfile, name: &str) -> Result<String, ArcServerStateError>;
 
     async fn schema_commit(
         &self,
@@ -163,21 +162,15 @@ pub struct LocalDatabaseOperator {
     background_task_spawner: TokioTaskSpawner,
     import_permits: Arc<Semaphore>,
     active_imports: Arc<RwLock<HashMap<String, ImportInfo>>>,
-    permission_operator: Arc<dyn PermissionOperator>,
 }
 
 impl LocalDatabaseOperator {
-    pub fn new(
-        database_manager: Arc<DatabaseManager>,
-        background_task_spawner: TokioTaskSpawner,
-        permission_operator: Arc<dyn PermissionOperator>,
-    ) -> Self {
+    pub fn new(database_manager: Arc<DatabaseManager>, background_task_spawner: TokioTaskSpawner) -> Self {
         Self {
             database_manager,
             background_task_spawner,
             import_permits: Arc::new(Semaphore::new(MAX_CONCURRENT_IMPORTS)),
             active_imports: Arc::new(RwLock::new(HashMap::new())),
-            permission_operator,
         }
     }
 
@@ -284,8 +277,8 @@ impl DatabaseOperator for LocalDatabaseOperator {
         Ok(self.database_manager.database_unrestricted(name))
     }
 
-    async fn create(&self, accessor: &Accessor, name: &str) -> Result<(), ArcServerStateError> {
-        self.permission_operator.validate_system_permission(accessor, &SystemPermission::ManageDatabases).await?;
+    async fn create(&self, accessor: &SystemAccessorProfile, name: &str) -> Result<(), ArcServerStateError> {
+        accessor.validate_has_permission(&SystemPermission::ManageDatabases)?;
         self.database_manager
             .put_database(name)
             .map_err(|err| arc_server_state_err(LocalServerStateError::DatabaseCannotBeCreated { typedb_source: *err }))
@@ -297,8 +290,8 @@ impl DatabaseOperator for LocalDatabaseOperator {
             .map_err(|err| arc_server_state_err(LocalServerStateError::DatabaseCannotBeCreated { typedb_source: *err }))
     }
 
-    async fn delete(&self, accessor: &Accessor, name: &str) -> Result<(), ArcServerStateError> {
-        self.permission_operator.validate_system_permission(&accessor, &SystemPermission::ManageDatabases).await?;
+    async fn delete(&self, accessor: &SystemAccessorProfile, name: &str) -> Result<(), ArcServerStateError> {
+        accessor.validate_has_permission(&SystemPermission::ManageDatabases)?;
         self.database_manager
             .delete_database(name)
             .map_err(|err| arc_server_state_err(LocalServerStateError::DatabaseCannotBeDeleted { typedb_source: err }))
@@ -340,11 +333,9 @@ impl DatabaseOperator for LocalDatabaseOperator {
         }
     }
 
-    async fn schema(&self, accessor: &Accessor, name: &str) -> Result<String, ArcServerStateError> {
+    async fn schema(&self, accessor: &DatabaseAccessorProfile, name: &str) -> Result<String, ArcServerStateError> {
         if let Some(database) = self.database_manager.database(name) {
-            self.permission_operator
-                .validate_database_permission(&accessor, &database.database_id(), &DatabasePermission::SchemaTypes)
-                .await?;
+            accessor.validate_has_permission(&DatabasePermission::SchemaTypes)?;
             get_database_schema(database).map_err(|boxed| *boxed)
         } else {
             Err(LocalServerStateError::DatabaseNotFound { name: name.to_string() })
@@ -352,11 +343,9 @@ impl DatabaseOperator for LocalDatabaseOperator {
         .map_err(arc_server_state_err)
     }
 
-    async fn type_schema(&self, accessor: &Accessor, name: &str) -> Result<String, ArcServerStateError> {
+    async fn type_schema(&self, accessor: &DatabaseAccessorProfile, name: &str) -> Result<String, ArcServerStateError> {
         if let Some(database) = self.database_manager.database(name) {
-            self.permission_operator
-                .validate_database_permission(&accessor, &database.database_id(), &DatabasePermission::SchemaTypes)
-                .await?;
+            accessor.validate_has_permission(&DatabasePermission::SchemaTypes)?;
             get_database_type_schema(database).map_err(|boxed| *boxed)
         } else {
             Err(LocalServerStateError::DatabaseNotFound { name: name.to_string() })

@@ -13,6 +13,7 @@ use database::{migration::database_exporter::DatabaseExporter, transaction::Tran
 use options::TransactionOptions;
 use resource::{constants::common::SECONDS_IN_DAY, distribution_info::DistributionInfo};
 use storage::durability_client::WALClient;
+use system::concepts::SystemPermission;
 use tokio::sync::{
     mpsc::{Receiver, Sender, error::TrySendError},
     watch,
@@ -25,7 +26,7 @@ use typedb_protocol::{
 };
 
 use crate::{
-    authentication::Accessor,
+    authentication::{Accessor, DatabaseAccessorProfile},
     error::LocalServerStateError,
     service::{
         TransactionType,
@@ -196,11 +197,15 @@ impl DatabaseExportService {
     }
 
     async fn open_transaction(&self) -> Result<TransactionRead<WALClient>, Status> {
+        // Verify we have ManageDatabases, then run as Default
+        let system_accessor =
+            self.server_state.users().as_system_accessor(&self.accessor).await.map_err(|err| err.into_status())?;
+        system_accessor.validate_has_permission(&SystemPermission::ManageDatabases).map_err(|err| err.into_status())?;
         let opened = self
             .server_state
             .transactions()
             .open(
-                &self.accessor,
+                &DatabaseAccessorProfile::Default,
                 &self.database_name,
                 TransactionType::Read,
                 Self::transaction_options(),

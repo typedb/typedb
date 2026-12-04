@@ -217,7 +217,11 @@ impl Context {
         if clean_databases {
             let state = self.server_state();
             for database_name in state.databases().all().await.unwrap() {
-                state.databases().delete(&connection::admin_accessor(), &database_name).await.unwrap();
+                state
+                    .databases()
+                    .delete(&server::authentication::SystemAccessorProfile::Default, &database_name)
+                    .await
+                    .unwrap();
             }
         }
 

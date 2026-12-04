@@ -72,12 +72,11 @@ pub async fn connection_has_count_databases(context: &mut Context, count: usize)
 #[step(expr = "create user with username {string}, password {string}{may_error}")]
 async fn create_user(context: &mut Context, username: String, password: String, may_error: MayError) {
     let accessor = context.active_connection().cloned().expect("Expected active connection");
+    let server_state = context.server_state();
+    let system_accessor =
+        server_state.users().as_system_accessor(&accessor).await.expect("Failed to get system accessor");
     may_error.check(
-        context
-            .server_state()
-            .users()
-            .create(accessor, User::new(username), Credential::new_password(&password), None, None)
-            .await,
+        server_state.users().create(&system_accessor, User::new(username), Credential::new_password(&password), None, None).await,
     );
 }
 
@@ -85,7 +84,10 @@ async fn create_user(context: &mut Context, username: String, password: String, 
 #[step(expr = "delete user {string}{may_error}")]
 async fn delete_user(context: &mut Context, username: String, may_error: MayError) {
     let accessor = context.active_connection().cloned().expect("Expected active connection");
-    may_error.check(context.server_state().users().delete(accessor, &username).await);
+    let server_state = context.server_state();
+    let system_accessor =
+        server_state.users().as_system_accessor(&accessor).await.expect("Failed to get system accessor");
+    may_error.check(server_state.users().delete(&system_accessor, &username).await);
 }
 
 #[derive(Debug, Clone)]

@@ -531,10 +531,16 @@ impl TransactionService {
             })?);
 
         let database_name = open_req.database;
+        let db_accessor = self
+            .server_state
+            .users()
+            .as_database_accessor(&self.accessor, &database_name)
+            .await
+            .map_err(|err| err.into_status())?;
         let transaction = self
             .server_state
             .transactions()
-            .open(&self.accessor, &database_name, transaction_type, transaction_options, self.close_sender.clone())
+            .open(&db_accessor, &database_name, transaction_type, transaction_options, self.close_sender.clone())
             .await
             .map_err(|err| err.into_status())?;
 

@@ -13,12 +13,17 @@ use axum_extra::{
 use error::typedb_error;
 use http::Extensions;
 use resource::constants::server::DEFAULT_USER_NAME;
+use system::concepts::{DatabasePermission, Grantee, SystemPermission};
 use tonic::metadata::MetadataMap;
-use user::permission_manager::UserSession;
 
-use crate::state::ServerState;
+use crate::{
+    authentication::session::{UserDatabasePermissions, UserSession, UserSystemPermissions},
+    error::{ArcServerStateError, LocalServerStateError, PermissionRequirement, arc_server_state_err},
+    state::ServerState,
+};
 
 pub(crate) mod credential_verifier;
+pub mod session;
 pub(crate) mod token_manager;
 
 pub const HTTP_AUTHORIZATION_FIELD: &str = "authorization";
@@ -81,6 +86,88 @@ impl Accessor {
         match self {
             Accessor::Default => DEFAULT_USER_NAME,
             Accessor::Session(session) => session.username(),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum SystemAccessorProfile {
+    Default,
+    Session { username: String, permissions: Arc<UserSystemPermissions> },
+}
+
+impl SystemAccessorProfile {
+    fn username(&self) -> &str {
+        match self {
+            Self::Default => DEFAULT_USER_NAME,
+            Self::Session { username, .. } => username.as_str(),
+        }
+    }
+
+    pub fn validate_self_or_has_permission(
+        &self,
+        grantee: &Grantee,
+        permission: &SystemPermission,
+    ) -> Result<(), ArcServerStateError> {
+        match &grantee {
+            Grantee::User(user) if self.username() == user.name.as_str() => Ok(()),
+            Grantee::User(_) | Grantee::UserGroup(_) => self.validate_has_permission(permission),
+        }
+    }
+
+    pub fn validate_has_permission(&self, permission: &SystemPermission) -> Result<(), ArcServerStateError> {
+        let has_permission = match self {
+            Self::Default => true,
+            Self::Session { permissions, .. } => permissions.permissions.contains(&permission),
+        };
+        if has_permission {
+            Ok(())
+        } else {
+            Err(arc_server_state_err(LocalServerStateError::PermissionDenied {
+                accessor: self.username().to_owned(),
+                permission: PermissionRequirement::System(permission.clone()),
+            }))
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum DatabaseAccessorProfile {
+    Default,
+    Session { username: String, permissions: Arc<UserDatabasePermissions> },
+}
+
+impl DatabaseAccessorProfile {
+    pub(crate) fn username(&self) -> &str {
+        match self {
+            Self::Default => DEFAULT_USER_NAME,
+            Self::Session { username, .. } => username.as_str(),
+        }
+    }
+
+    pub(crate) fn validate_self_or_has_permission(
+        &self,
+        grantee: &Grantee,
+        permission: &DatabasePermission,
+    ) -> Result<(), ArcServerStateError> {
+        match &grantee {
+            Grantee::User(user) if self.username() == user.name.as_str() => Ok(()),
+            Grantee::User(_) | Grantee::UserGroup(_) => self.validate_has_permission(permission),
+        }
+    }
+
+    pub fn validate_has_permission(&self, permission: &DatabasePermission) -> Result<(), ArcServerStateError> {
+        let has_permission = match self {
+            Self::Default => true,
+            Self::Session { permissions, .. } => permissions.permissions.contains(&permission),
+        };
+        if has_permission {
+            Ok(())
+        } else {
+            Err(arc_server_state_err(LocalServerStateError::PermissionDenied {
+                accessor: self.username().to_owned(),
+                permission: PermissionRequirement::Database(permission.clone()),
+            }))
         }
     }
 }

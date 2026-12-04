@@ -52,7 +52,7 @@ use typeql::query::{Pipeline as TypeQLPipeline, SchemaQuery};
 use uuid::Uuid;
 
 use crate::{
-    authentication::Accessor,
+    authentication::DatabaseAccessorProfile,
     event_logging::ForcedActionReason,
     service::{
         QueryType, TransactionType,
@@ -305,7 +305,7 @@ impl TransactionService {
     pub(crate) async fn open(
         &mut self,
         type_: TransactionType,
-        accessor: &Accessor,
+        accessor: &DatabaseAccessorProfile,
         database_name: Arc<str>,
         options: TransactionOptions,
     ) -> Result<u64, TransactionServiceError> {

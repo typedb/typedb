@@ -3,128 +3,17 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
-use std::{
-    collections::{HashMap, HashSet},
-    sync::{Arc, OnceLock, RwLock},
-};
+use std::{collections::HashSet, sync::Arc};
 
-use database::{
-    Database,
-    database::DatabaseUid,
-    transaction::{DataCommitError, TransactionRead},
-};
+use database::{Database, database::DatabaseUid, transaction::DataCommitError};
 use storage::durability_client::WALClient;
 use system::{
-    concepts::{DatabasePermission, Grantee, SchemaDefinedRole, SystemPermission, User},
+    concepts::{DatabasePermission, Grantee, SchemaDefinedRole, SystemPermission},
     repositories::{SystemDBError, WrittenRowCount, rbac_repository},
     util::transaction_util::TransactionUtil,
 };
 
-use crate::errors::{PermissionCheckError, PermissionManagementError};
-
-#[derive(Debug)]
-pub(crate) struct UserPermissionCache {
-    system_permissions: OnceLock<HashSet<SystemPermission>>,
-    database_permissions: RwLock<HashMap<DatabaseUid, HashSet<DatabasePermission>>>,
-    database_roles: RwLock<HashMap<DatabaseUid, Arc<HashSet<SchemaDefinedRole>>>>,
-}
-
-impl UserPermissionCache {
-    fn new() -> Self {
-        Self {
-            system_permissions: OnceLock::new(),
-            database_permissions: RwLock::new(HashMap::new()),
-            database_roles: RwLock::new(HashMap::new()),
-        }
-    }
-}
-
-#[derive(Debug)]
-pub struct UserSession {
-    username: String,
-    permission_cache: UserPermissionCache,
-}
-
-impl UserSession {
-    pub fn new(username: String) -> UserSession {
-        Self { username, permission_cache: UserPermissionCache::new() }
-    }
-
-    pub fn username(&self) -> &str {
-        self.username.as_str()
-    }
-
-    fn grantee(&self) -> Grantee {
-        Grantee::User(User::new(self.username.clone()))
-    }
-
-    pub fn has_system_permission(
-        &self,
-        permission_manager: &PermissionManager,
-        permission: &SystemPermission,
-    ) -> Result<bool, PermissionCheckError> {
-        if let Some(cached_permissions) = self.permission_cache.system_permissions.get() {
-            return Ok(cached_permissions.contains(permission));
-        }
-        let system_permissions = permission_manager
-            .list_system_permissions(&self.grantee())
-            .map_err(|typedb_source| PermissionCheckError::PermissionManagement { typedb_source })?;
-        let answer = system_permissions.contains(permission);
-        // Not a big deal. Another thread won the initialisation race.
-        let _ = self.permission_cache.system_permissions.set(system_permissions);
-        Ok(answer)
-    }
-
-    pub fn has_database_permission(
-        &self,
-        permission_manager: &PermissionManager,
-        database: &DatabaseUid,
-        permission: &DatabasePermission,
-    ) -> Result<bool, PermissionCheckError> {
-        let read_guard =
-            self.permission_cache.database_permissions.read().expect("DatabasePermissions lock was poisoned");
-        if let Some(cached_permissions) = read_guard.get(database) {
-            return Ok(cached_permissions.contains(permission));
-        }
-        drop(read_guard);
-
-        let database_permissions = permission_manager
-            .list_database_permissions(&self.grantee(), database)
-            .map_err(|typedb_source| PermissionCheckError::PermissionManagement { typedb_source })?;
-        let answer = database_permissions.contains(permission);
-        self.permission_cache
-            .database_permissions
-            .write()
-            .expect("DatabasePermissions lock was poisoned")
-            .insert(database.clone(), database_permissions);
-        Ok(answer)
-    }
-
-    pub(crate) fn get_roles(
-        &self,
-        permission_manager: &PermissionManager,
-        database: &DatabaseUid,
-    ) -> Result<Arc<HashSet<SchemaDefinedRole>>, PermissionCheckError> {
-        let read_guard = self.permission_cache.database_roles.read().expect("DatabasePermissions lock was poisoned");
-        if let Some(cached_roles) = read_guard.get(database) {
-            return Ok(cached_roles.clone());
-        }
-        drop(read_guard);
-
-        let database_roles = Arc::new(
-            permission_manager
-                .list_database_roles(&self.grantee(), database)
-                .map_err(|typedb_source| PermissionCheckError::PermissionManagement { typedb_source })?,
-        );
-        let answer = database_roles.clone();
-        self.permission_cache
-            .database_roles
-            .write()
-            .expect("DatabasePermissions lock was poisoned")
-            .insert(database.clone(), database_roles);
-        Ok(answer)
-    }
-}
+use crate::errors::PermissionManagementError;
 
 #[derive(Debug)]
 pub struct PermissionManager {
