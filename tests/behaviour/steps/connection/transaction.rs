@@ -17,7 +17,10 @@ use macro_rules_attribute::apply;
 use options::TransactionOptions;
 use params::{self, MayError, check_boolean};
 use server::{
-    authentication::{Accessor, SystemAccessorProfile}, error::ArcServerStateError, service::TransactionType, state::ServerState,
+    authentication::{Accessor, SystemAccessorProfile},
+    error::ArcServerStateError,
+    service::TransactionType,
+    state::ServerState,
     transaction::Transaction,
 };
 use storage::durability_client::WALClient;

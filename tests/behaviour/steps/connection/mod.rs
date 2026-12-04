@@ -76,7 +76,10 @@ async fn create_user(context: &mut Context, username: String, password: String, 
     let system_accessor =
         server_state.users().as_system_accessor(&accessor).await.expect("Failed to get system accessor");
     may_error.check(
-        server_state.users().create(&system_accessor, User::new(username), Credential::new_password(&password), None, None).await,
+        server_state
+            .users()
+            .create(&system_accessor, User::new(username), Credential::new_password(&password), None, None)
+            .await,
     );
 }
 

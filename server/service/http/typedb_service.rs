@@ -437,7 +437,12 @@ impl HTTPTypeDBService {
             .new_action(ActionKind::DatabasesCreate, origin)
             .with_database(database_path.database_name.as_str())
             .run(|| async {
-                let system_accessor = service.server_state.users().as_system_accessor(&accessor).await.map_err(|typedb_source| HttpServiceError::State { typedb_source })?;
+                let system_accessor = service
+                    .server_state
+                    .users()
+                    .as_system_accessor(&accessor)
+                    .await
+                    .map_err(|typedb_source| HttpServiceError::State { typedb_source })?;
                 service
                     .server_state
                     .databases()
@@ -459,7 +464,12 @@ impl HTTPTypeDBService {
             .new_action(ActionKind::DatabaseDelete, origin)
             .with_database(database_path.database_name.as_str())
             .run(|| async {
-                let system_accessor = service.server_state.users().as_system_accessor(&accessor).await.map_err(|typedb_source| HttpServiceError::State { typedb_source })?;
+                let system_accessor = service
+                    .server_state
+                    .users()
+                    .as_system_accessor(&accessor)
+                    .await
+                    .map_err(|typedb_source| HttpServiceError::State { typedb_source })?;
                 service
                     .server_state
                     .databases()
@@ -481,7 +491,12 @@ impl HTTPTypeDBService {
             .new_action(ActionKind::DatabaseSchema, origin)
             .with_database(database_path.database_name.as_str())
             .run(|| async {
-                let db_accessor = service.server_state.users().as_database_accessor(&accessor, &database_path.database_name).await.map_err(|typedb_source| HttpServiceError::State { typedb_source })?;
+                let db_accessor = service
+                    .server_state
+                    .users()
+                    .as_database_accessor(&accessor, &database_path.database_name)
+                    .await
+                    .map_err(|typedb_source| HttpServiceError::State { typedb_source })?;
                 service
                     .server_state
                     .databases()
@@ -504,7 +519,12 @@ impl HTTPTypeDBService {
             .new_action(ActionKind::DatabaseTypeSchema, origin)
             .with_database(database_path.database_name.as_str())
             .run(|| async {
-                let db_accessor = service.server_state.users().as_database_accessor(&accessor, &database_path.database_name).await.map_err(|typedb_source| HttpServiceError::State { typedb_source })?;
+                let db_accessor = service
+                    .server_state
+                    .users()
+                    .as_database_accessor(&accessor, &database_path.database_name)
+                    .await
+                    .map_err(|typedb_source| HttpServiceError::State { typedb_source })?;
                 service
                     .server_state
                     .databases()
@@ -525,7 +545,12 @@ impl HTTPTypeDBService {
         service
             .new_action(ActionKind::UsersAll, origin)
             .run(|| async {
-                let system_accessor = service.server_state.users().as_system_accessor(&accessor).await.map_err(|typedb_source| HttpServiceError::State { typedb_source })?;
+                let system_accessor = service
+                    .server_state
+                    .users()
+                    .as_system_accessor(&accessor)
+                    .await
+                    .map_err(|typedb_source| HttpServiceError::State { typedb_source })?;
                 service
                     .server_state
                     .users()
@@ -548,7 +573,12 @@ impl HTTPTypeDBService {
             .new_action(ActionKind::UsersGet, origin)
             .with_target_username(user_path.username.as_str())
             .run(|| async {
-                let system_accessor = service.server_state.users().as_system_accessor(&accessor).await.map_err(|typedb_source| HttpServiceError::State { typedb_source })?;
+                let system_accessor = service
+                    .server_state
+                    .users()
+                    .as_system_accessor(&accessor)
+                    .await
+                    .map_err(|typedb_source| HttpServiceError::State { typedb_source })?;
                 service
                     .server_state
                     .users()
@@ -572,7 +602,12 @@ impl HTTPTypeDBService {
             .new_action(ActionKind::UsersCreate, origin)
             .with_target_username(user_path.username.as_str())
             .run(|| async {
-                let system_accessor = service.server_state.users().as_system_accessor(&accessor).await.map_err(|typedb_source| HttpServiceError::State { typedb_source })?;
+                let system_accessor = service
+                    .server_state
+                    .users()
+                    .as_system_accessor(&accessor)
+                    .await
+                    .map_err(|typedb_source| HttpServiceError::State { typedb_source })?;
                 let user = User { name: user_path.username };
                 let credential = Credential::new_password(payload.password.as_str());
 
@@ -598,7 +633,12 @@ impl HTTPTypeDBService {
             .new_action(ActionKind::UsersUpdate, origin)
             .with_target_username(user_path.username.as_str())
             .run(|| async {
-                let system_accessor = service.server_state.users().as_system_accessor(&accessor).await.map_err(|typedb_source| HttpServiceError::State { typedb_source })?;
+                let system_accessor = service
+                    .server_state
+                    .users()
+                    .as_system_accessor(&accessor)
+                    .await
+                    .map_err(|typedb_source| HttpServiceError::State { typedb_source })?;
                 let user_update = None; // updating username is not supported now
                 let credential_update = Some(Credential::new_password(&payload.password));
                 let username = user_path.username.as_str();
@@ -624,7 +664,12 @@ impl HTTPTypeDBService {
             .new_action(ActionKind::UsersDelete, origin)
             .with_target_username(user_path.username.as_str())
             .run(|| async {
-                let system_accessor = service.server_state.users().as_system_accessor(&accessor).await.map_err(|typedb_source| HttpServiceError::State { typedb_source })?;
+                let system_accessor = service
+                    .server_state
+                    .users()
+                    .as_system_accessor(&accessor)
+                    .await
+                    .map_err(|typedb_source| HttpServiceError::State { typedb_source })?;
                 let username = user_path.username.as_str();
 
                 service
@@ -787,14 +832,23 @@ impl HTTPTypeDBService {
         service
             .new_action(ActionKind::ManagePermissions, origin)
             .run(|| async {
-                let system_accessor = service.server_state.users().as_system_accessor(accessor).await.map_err(|typedb_source| HttpServiceError::State { typedb_source })?;
+                let system_accessor = service
+                    .server_state
+                    .users()
+                    .as_system_accessor(accessor)
+                    .await
+                    .map_err(|typedb_source| HttpServiceError::State { typedb_source })?;
                 let user_manager = service.server_state.users();
                 match payload {
                     PermissionPayload::ManageUsers => {
-                        user_manager.grant_system_permission(&system_accessor, grantee, SystemPermission::ManageUsers).await
+                        user_manager
+                            .grant_system_permission(&system_accessor, grantee, SystemPermission::ManageUsers)
+                            .await
                     }
                     PermissionPayload::ManageDatabases => {
-                        user_manager.grant_system_permission(&system_accessor, grantee, SystemPermission::ManageDatabases).await
+                        user_manager
+                            .grant_system_permission(&system_accessor, grantee, SystemPermission::ManageDatabases)
+                            .await
                     }
                     PermissionPayload::ManagePermissions => {
                         user_manager
@@ -823,17 +877,32 @@ impl HTTPTypeDBService {
                     }
                     PermissionPayload::ModifyTypes { database } => {
                         user_manager
-                            .grant_database_permission(&system_accessor, grantee, &database, DatabasePermission::SchemaTypes)
+                            .grant_database_permission(
+                                &system_accessor,
+                                grantee,
+                                &database,
+                                DatabasePermission::SchemaTypes,
+                            )
                             .await
                     }
                     PermissionPayload::ModifyRoles { database } => {
                         user_manager
-                            .grant_database_permission(&system_accessor, grantee, &database, DatabasePermission::SchemaRoles)
+                            .grant_database_permission(
+                                &system_accessor,
+                                grantee,
+                                &database,
+                                DatabasePermission::SchemaRoles,
+                            )
                             .await
                     }
                     PermissionPayload::ManageRoles { database } => {
                         user_manager
-                            .grant_database_permission(&system_accessor, grantee, &database, DatabasePermission::ManageRoles)
+                            .grant_database_permission(
+                                &system_accessor,
+                                grantee,
+                                &database,
+                                DatabasePermission::ManageRoles,
+                            )
                             .await
                     }
                 }
@@ -852,7 +921,8 @@ impl HTTPTypeDBService {
             .new_action(ActionKind::ListPermissions, origin)
             .run(|| async {
                 let to_http_error = |typedb_source| HttpServiceError::State { typedb_source };
-                let system_accessor = service.server_state.users().as_system_accessor(accessor).await.map_err(to_http_error)?;
+                let system_accessor =
+                    service.server_state.users().as_system_accessor(accessor).await.map_err(to_http_error)?;
                 let user_manager = service.server_state.users();
                 let mut granted = Vec::new();
 
@@ -888,11 +958,18 @@ impl HTTPTypeDBService {
         service
             .new_action(ActionKind::ManagePermissions, origin)
             .run(|| async {
-                let system_accessor = service.server_state.users().as_system_accessor(accessor).await.map_err(|typedb_source| HttpServiceError::State { typedb_source })?;
+                let system_accessor = service
+                    .server_state
+                    .users()
+                    .as_system_accessor(accessor)
+                    .await
+                    .map_err(|typedb_source| HttpServiceError::State { typedb_source })?;
                 let user_manager = service.server_state.users();
                 match payload {
                     PermissionPayload::ManageUsers => {
-                        user_manager.revoke_system_permission(&system_accessor, grantee, SystemPermission::ManageUsers).await
+                        user_manager
+                            .revoke_system_permission(&system_accessor, grantee, SystemPermission::ManageUsers)
+                            .await
                     }
                     PermissionPayload::ManageDatabases => {
                         user_manager
@@ -926,17 +1003,32 @@ impl HTTPTypeDBService {
                     }
                     PermissionPayload::ModifyTypes { database } => {
                         user_manager
-                            .revoke_database_permission(&system_accessor, grantee, &database, DatabasePermission::SchemaTypes)
+                            .revoke_database_permission(
+                                &system_accessor,
+                                grantee,
+                                &database,
+                                DatabasePermission::SchemaTypes,
+                            )
                             .await
                     }
                     PermissionPayload::ModifyRoles { database } => {
                         user_manager
-                            .revoke_database_permission(&system_accessor, grantee, &database, DatabasePermission::SchemaRoles)
+                            .revoke_database_permission(
+                                &system_accessor,
+                                grantee,
+                                &database,
+                                DatabasePermission::SchemaRoles,
+                            )
                             .await
                     }
                     PermissionPayload::ManageRoles { database } => {
                         user_manager
-                            .revoke_database_permission(&system_accessor, grantee, &database, DatabasePermission::ManageRoles)
+                            .revoke_database_permission(
+                                &system_accessor,
+                                grantee,
+                                &database,
+                                DatabasePermission::ManageRoles,
+                            )
                             .await
                     }
                 }
@@ -955,7 +1047,12 @@ impl HTTPTypeDBService {
         service
             .new_action(ActionKind::ManageRoles, origin)
             .run(|| async {
-                let db_accessor = service.server_state.users().as_database_accessor(accessor, &payload.database).await.map_err(|typedb_source| HttpServiceError::State { typedb_source })?;
+                let db_accessor = service
+                    .server_state
+                    .users()
+                    .as_database_accessor(accessor, &payload.database)
+                    .await
+                    .map_err(|typedb_source| HttpServiceError::State { typedb_source })?;
                 service
                     .server_state
                     .users()
@@ -976,7 +1073,12 @@ impl HTTPTypeDBService {
         service
             .new_action(ActionKind::ManageRoles, origin)
             .run(|| async {
-                let db_accessor = service.server_state.users().as_database_accessor(accessor, &payload.database).await.map_err(|typedb_source| HttpServiceError::State { typedb_source })?;
+                let db_accessor = service
+                    .server_state
+                    .users()
+                    .as_database_accessor(accessor, &payload.database)
+                    .await
+                    .map_err(|typedb_source| HttpServiceError::State { typedb_source })?;
                 service
                     .server_state
                     .users()
@@ -1002,7 +1104,12 @@ impl HTTPTypeDBService {
 
                 let database_names = service.server_state.databases().all().await.map_err(to_http_error)?;
                 for database_name in &database_names {
-                    let db_accessor = service.server_state.users().as_database_accessor(accessor, database_name).await.map_err(to_http_error)?;
+                    let db_accessor = service
+                        .server_state
+                        .users()
+                        .as_database_accessor(accessor, database_name)
+                        .await
+                        .map_err(to_http_error)?;
                     let role_names = user_manager
                         .list_database_role_names_for(&db_accessor, &grantee, database_name)
                         .await
