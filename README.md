@@ -1,7 +1,7 @@
 [![TypeDB](https://github.com/typedb/.github/raw/master/profile/banner.png)](https://typedb.com/)
 
-[![Factory](https://factory.vaticle.com/api/status/typedb/typedb/badge.svg)](https://factory.vaticle.com/typedb/typedb)
-[![CircleCI](https://circleci.com/gh/typedb/typedb/tree/master.svg?style=shield)](https://circleci.com/gh/typedb/typedb/tree/master)
+[![Build](https://github.com/typedb/typedb/actions/workflows/build.yml/badge.svg)](https://github.com/typedb/typedb/actions/workflows/build.yml)
+[![Snapshot](https://github.com/typedb/typedb/actions/workflows/snapshot.yml/badge.svg)](https://github.com/typedb/typedb/actions/workflows/snapshot.yml)
 [![GitHub release](https://img.shields.io/github/release/typedb/typedb.svg)](https://github.com/typedb/typedb/releases/latest)
 [![Discord](https://img.shields.io/discord/665254494820368395?color=7389D8&label=discord&logo=discord&logoColor=ffffff)](https://typedb.com/discord)
 [![Hosted By: Cloudsmith](https://img.shields.io/badge/OSS%20hosting%20by-cloudsmith-blue?logo=cloudsmith&style=flat)](https://cloudsmith.com)

@@ -9,7 +9,9 @@ CALL refreshenv
 
 REM build file
 cargo build --profile=release --features server/published
+if %errorlevel% neq 0 exit /b %errorlevel%
 cargo build --profile=release -p typedb_admin_bin
+if %errorlevel% neq 0 exit /b %errorlevel%
 copy target\release\typedb_server_bin.exe  .\
 copy target\release\typedb_admin_bin.exe  .\
 
