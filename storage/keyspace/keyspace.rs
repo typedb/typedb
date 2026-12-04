@@ -208,7 +208,7 @@ pub(crate) struct Keyspace {
     path: PathBuf,
     name: &'static str,
     id: KeyspaceId,
-    pub(super) kv_storage: DB,
+    pub(crate) kv_storage: DB,
     read_options: ReadOptions,
     write_options: WriteOptions,
     prefix_length: Option<usize>,
