@@ -856,7 +856,6 @@ typedb_error! {
 
 // byte array inline size can be adjusted to avoid allocation since these key are often short-lived
 const MVCC_KEY_INLINE_SIZE: usize = 128;
-type MvccKeyBytes<'a> = Bytes<'a, MVCC_KEY_INLINE_SIZE>;
 type MvccKeyByteArray = ByteArray<MVCC_KEY_INLINE_SIZE>;
 
 pub struct MVCCKeyArray {
