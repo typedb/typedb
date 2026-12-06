@@ -389,6 +389,7 @@ impl Keyspace {
     }
 
     pub(crate) fn enable_bulk_loading(&self) -> Result<(), KeyspaceError> {
+        self.wait_for_background_compaction();
         CompactionConfiguration::BULK_LOAD
             .apply(&self.kv_storage)
             .map_err(|source| KeyspaceError::SetOptions { name: self.name, source })

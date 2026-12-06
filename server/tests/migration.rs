@@ -37,7 +37,9 @@ use diagnostics::diagnostics_manager::DiagnosticsManager;
 use options::{MvccCleanupStrategy, TransactionOptions, byte_size::ByteSize};
 use prost::Message;
 use resource::{constants::server::DISTRIBUTION_INFO, profile::CommitProfile};
-use server::service::migration::item::{EncodedItem, ImportableItem, decodable_item, decode_item, encode_item};
+use server::service::migration::item::{
+    BinaryProtoItem, EncodedItem, decodable_item, decode_migration_item, encode_item,
+};
 use storage::{durability_client::WALClient, keyspace::CompactionHandle};
 use test_utils::{TempDir, create_tmp_dir, init_logging};
 use tokio::sync::watch;
@@ -114,7 +116,7 @@ fn task_spawner() -> TokioTaskSpawner {
     TokioTaskTracker::new(shutdown_receiver).get_spawner()
 }
 
-fn importer(database_manager: &Arc<DatabaseManager>, name: &str) -> DatabaseImporterHandle<ImportableItem> {
+fn importer(database_manager: &Arc<DatabaseManager>, name: &str) -> DatabaseImporterHandle<BinaryProtoItem> {
     let staged_database = database_manager.prepare_imported_database(name.to_owned()).expect("prepare");
     let handle = TestImportingDatabaseHandle { database_manager: database_manager.clone(), staged_database };
     let configuration = ImporterConfiguration::new(database_manager.import_directory().to_owned());
@@ -150,7 +152,7 @@ fn encode_stream(items: Vec<MigrationItem>) -> Vec<u8> {
     let mut bytes = Vec::new();
     for item in items {
         match encode_item(ExportMessage::Item(item)) {
-            EncodedItem::Item(item) => item.encode_length_delimited(&mut bytes).expect("encode item"),
+            EncodedItem::ProtoItem(item) => item.encode_length_delimited(&mut bytes).expect("encode item"),
             EncodedItem::Schema(_) => unreachable!("an item never encodes as the schema"),
         }
     }
@@ -159,7 +161,7 @@ fn encode_stream(items: Vec<MigrationItem>) -> Vec<u8> {
 
 fn decode_items(items: &[Item]) -> Vec<MigrationItem> {
     let mut labels = LabelCache::default();
-    items.iter().cloned().map(|item| decode_item(item, &mut labels).expect("decoded item")).collect()
+    items.iter().cloned().map(|item| decode_migration_item(item, &mut labels).expect("decoded item")).collect()
 }
 
 async fn import(
@@ -172,7 +174,7 @@ async fn import(
     importer.send_schema(schema.to_owned()).await?;
     let items = items
         .into_iter()
-        .map(|item| decodable_item(ImportableItem::EncodedItem(item.encode_to_vec())).expect("routable item"))
+        .map(|item| decodable_item(BinaryProtoItem(item.encode_to_vec())).expect("routable item"))
         .collect();
     importer.send_batch(items).await?;
     importer.finalize().await.map(|_| ())

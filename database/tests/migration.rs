@@ -9,7 +9,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-use concept::thing::thing_manager::ConceptPersistenceGuarantees;
+use concept::thing::{attribute::Attribute, thing_manager::ConceptPersistenceGuarantees};
 use concurrency::{TokioTaskSpawner, TokioTaskTracker};
 use database::{
     Database,
@@ -23,7 +23,7 @@ use database::{
         },
         item::{
             AttributeItem, AttributeReferencedByValue, DecodableItem, EntityItem, Guarantees, ItemKind, ItemOrder,
-            LabelScopedId, MigrationItem, OwnedAttribute, Player, RelationItem, Role,
+            LabelScopedId, MigrationItem, OwnedAttribute, Player, RelationItem, Role, estimated_object_write_bytes,
         },
     },
     transaction::{
@@ -340,12 +340,30 @@ fn friends<const N: usize>(ids: [&str; N]) -> Role {
     }
 }
 
+fn as_decodable(item: MigrationItem) -> DecodableItem<MigrationItem> {
+    let (kind, estimated_write_bytes) = match &item {
+        MigrationItem::Header { .. } => (ItemKind::Header, 0),
+        MigrationItem::Checksums(_) => (ItemKind::Checksums, 0),
+        MigrationItem::Entity(EntityItem { attributes, .. }) => {
+            (ItemKind::Entity, estimated_object_write_bytes(attributes.len(), 0))
+        }
+        MigrationItem::Relation(RelationItem { attributes, roles, .. }) => {
+            let players = roles.iter().map(|role| role.players.len()).sum();
+            (ItemKind::Relation, estimated_object_write_bytes(attributes.len(), players))
+        }
+        MigrationItem::Attribute(AttributeItem { value, .. }) => {
+            (ItemKind::Attribute, Attribute::estimated_write_bytes(value))
+        }
+    };
+    DecodableItem::new(item, kind, estimated_write_bytes, |item, _| Ok(item))
+}
+
 fn empty_checksums() -> MigrationItem {
     MigrationItem::Checksums(Checksums::new())
 }
 
 async fn import_all(mut importer: DatabaseImporterHandle<MigrationItem>, items: Vec<MigrationItem>) {
-    importer.send_batch(items.into_iter().map(DecodableItem::decoded).collect()).await.expect("send");
+    importer.send_batch(items.into_iter().map(as_decodable).collect()).await.expect("send");
     importer.finalize().await.expect("import");
 }
 
@@ -530,7 +548,7 @@ async fn a_unique_ownership_is_validated_when_the_schema_is_restored() {
         }
     }
     let mut importer = importer_with_schema(&database_manager, "shared", UNIQUE_SCHEMA).await;
-    importer.send_batch(items.into_iter().map(DecodableItem::decoded).collect()).await.expect("send");
+    importer.send_batch(items.into_iter().map(as_decodable).collect()).await.expect("send");
     let result = importer.finalize().await;
     assert!(matches!(result, Err(DatabaseImportError::ConceptWrite { .. })), "{result:?}");
 }
@@ -603,7 +621,7 @@ async fn a_maximum_plays_cardinality_is_validated_when_the_schema_is_restored() 
     let mut importer =
         DatabaseImporter::start(importing_database(&database_manager, "exceeded"), configuration(), &task_spawner());
     importer.send_schema(PLAYS_SCHEMA.to_owned()).await.expect("schema");
-    importer.send_batch(items.into_iter().map(DecodableItem::decoded).collect()).await.expect("send");
+    importer.send_batch(items.into_iter().map(as_decodable).collect()).await.expect("send");
     let result = importer.finalize().await;
     assert!(matches!(result, Err(DatabaseImportError::FinalizationSchemaCommitFailed { .. })), "{result:?}");
 }
@@ -616,7 +634,7 @@ async fn an_out_of_order_stream_is_rejected() {
 
     let mut early = importer(&database_manager, "early");
     early
-        .send(DecodableItem::decoded(MigrationItem::Header {
+        .send(as_decodable(MigrationItem::Header {
             typedb_version: "3.0.0-test".to_owned(),
             original_database: "source".to_owned(),
             guarantees: Guarantees::default(),
@@ -634,9 +652,9 @@ async fn an_out_of_order_stream_is_rejected() {
 
     let mut late = importer_with_schema(&database_manager, "late", SCHEMA).await;
     for item in source_items() {
-        late.send(DecodableItem::decoded(item)).await.expect("send");
+        late.send(as_decodable(item)).await.expect("send");
     }
-    late.send(DecodableItem::decoded(MigrationItem::Entity(EntityItem {
+    late.send(as_decodable(MigrationItem::Entity(EntityItem {
         globally_unique_id: "p3".to_owned(),
         label: Arc::new(Label::build("person", None)),
         label_scoped_id: None,
@@ -649,7 +667,7 @@ async fn an_out_of_order_stream_is_rejected() {
 
     let mut duplicate = importer_with_schema(&database_manager, "duplicate", SCHEMA).await;
     for item in [empty_checksums(), empty_checksums()] {
-        duplicate.send(DecodableItem::decoded(item)).await.expect("send");
+        duplicate.send(as_decodable(item)).await.expect("send");
     }
     let result = duplicate.finalize().await;
     assert!(matches!(result, Err(DatabaseImportError::DuplicateClientChecksums { .. })), "{result:?}");
@@ -686,7 +704,7 @@ async fn an_inline_attribute_referenced_by_id_under_the_by_value_guarantee_is_re
         empty_checksums(),
     ];
     for item in items {
-        if importer.send(DecodableItem::decoded(item)).await.is_err() {
+        if importer.send(as_decodable(item)).await.is_err() {
             break;
         }
     }
@@ -897,7 +915,7 @@ async fn a_commit_rejected_more_often_than_the_retries_fails_the_import() {
     let database_manager = manager(&data_dir);
     let (mut importer, rejections_left) = importer_with_rejected_commits(&database_manager, "rejected", 4);
     importer.send_schema(SCHEMA.to_owned()).await.expect("schema");
-    importer.send_batch(source_items().into_iter().map(DecodableItem::decoded).collect()).await.expect("send");
+    importer.send_batch(source_items().into_iter().map(as_decodable).collect()).await.expect("send");
     let result = importer.finalize().await;
     assert!(matches!(result, Err(DatabaseImportError::DataCommitFailed { .. })), "{result:?}");
     assert_eq!(rejections_left.load(Ordering::Relaxed), 0);
@@ -914,7 +932,7 @@ async fn a_relation_without_role_players_is_rejected() {
     for (name, roles) in [("no-roles", no_roles), ("empty-role", empty_role)] {
         let mut importer = importer_with_schema(&database_manager, name, SCHEMA).await;
         importer
-            .send(DecodableItem::decoded(MigrationItem::Relation(RelationItem {
+            .send(as_decodable(MigrationItem::Relation(RelationItem {
                 globally_unique_id: "f1".to_owned(),
                 label: Arc::new(Label::build("friendship", None)),
                 label_scoped_id: None,

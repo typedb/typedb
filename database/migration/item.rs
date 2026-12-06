@@ -15,7 +15,7 @@ use bytes::util::Base64Formatter;
 use concept::{
     error::ConceptReadError,
     thing::{
-        ThingAPI, ThingKind,
+        ThingAPI,
         attribute::Attribute,
         entity::Entity,
         has::Has,
@@ -278,20 +278,6 @@ pub enum ItemKind {
     Attribute,
 }
 
-impl ItemKind {
-    // instances are imported by the workers, and the other items by the importer itself
-    pub(crate) fn thing_kind(&self) -> Option<ThingKind> {
-        match self {
-            Self::Header | Self::Checksums => None,
-            Self::Entity => Some(ThingKind::Entity),
-            Self::Relation => Some(ThingKind::Relation),
-            Self::Attribute => Some(ThingKind::Attribute),
-        }
-    }
-}
-
-// decoded labels by their wire string: an import names only the schema's few types and roles,
-// so each label is parsed once and then shared, instead of once per item, role and player
 #[derive(Debug, Default)]
 pub struct LabelCache {
     labels: HashMap<String, Arc<Label>>,
@@ -310,8 +296,6 @@ impl LabelCache {
 
 pub type ItemDecoder<T> = fn(T, &mut LabelCache) -> Result<MigrationItem, MigrationOperationError>;
 
-// an item as it was received, routed by its kind and decoded by the worker that writes it,
-// so that decoding is spread across the workers
 pub struct DecodableItem<T: 'static> {
     source: T,
     kind: ItemKind,
@@ -334,26 +318,6 @@ impl<T: 'static> DecodableItem<T> {
 
     pub(crate) fn decode(self, labels: &mut LabelCache) -> Result<MigrationItem, MigrationOperationError> {
         (self.decoder)(self.source, labels)
-    }
-}
-
-impl DecodableItem<MigrationItem> {
-    pub fn decoded(item: MigrationItem) -> Self {
-        let (kind, estimated_write_bytes) = match &item {
-            MigrationItem::Header { .. } => (ItemKind::Header, 0),
-            MigrationItem::Checksums(_) => (ItemKind::Checksums, 0),
-            MigrationItem::Entity(EntityItem { attributes, .. }) => {
-                (ItemKind::Entity, estimated_object_write_bytes(attributes.len(), 0))
-            }
-            MigrationItem::Relation(RelationItem { attributes, roles, .. }) => {
-                let players = roles.iter().map(|role| role.players.len()).sum();
-                (ItemKind::Relation, estimated_object_write_bytes(attributes.len(), players))
-            }
-            MigrationItem::Attribute(AttributeItem { value, .. }) => {
-                (ItemKind::Attribute, Attribute::estimated_write_bytes(value))
-            }
-        };
-        Self::new(item, kind, estimated_write_bytes, |item, _| Ok(item))
     }
 }
 

@@ -84,8 +84,9 @@ use crate::{
         Checksums, Counts, MigrationOperationError,
         importing_database_handle::ImportingDatabaseHandle,
         item::{
-            AttributeItem, AttributeReferencedByValue, DecodableItem, EntityItem, Guarantees, ItemOrder, LabelCache,
-            LabelScopedId, MigrationItem, OwnedAttribute, Player, RelationItem, Role, estimated_object_write_bytes,
+            AttributeItem, AttributeReferencedByValue, DecodableItem, EntityItem, Guarantees, ItemKind, ItemOrder,
+            LabelCache, LabelScopedId, MigrationItem, OwnedAttribute, Player, RelationItem, Role,
+            estimated_object_write_bytes,
         },
     },
     query::execute_schema_query,
@@ -302,6 +303,36 @@ impl DataInfo {
 }
 
 #[derive(Debug)]
+struct ObjectsInfo {
+    pub instance_id_mapping: InstanceIDMapping<Object>,
+    pub deferred_links: SpilloverLog<DeferredLinks>,
+}
+
+impl ObjectsInfo {
+    fn new(cache_directory: &PathBuf, database_name: &str) -> Self {
+        Self {
+            instance_id_mapping: InstanceIDMapping::new(cache_directory, database_name),
+            deferred_links: SpilloverLog::new(cache_directory, database_name),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct AttributesInfo {
+    pub instance_id_mapping: InstanceIDMapping<Attribute>,
+    pub deferred_ownerships: SpilloverLog<DeferredOwnership>,
+}
+
+impl AttributesInfo {
+    fn new(cache_directory: &PathBuf, database_name: &str) -> Self {
+        Self {
+            instance_id_mapping: InstanceIDMapping::new(cache_directory, database_name),
+            deferred_ownerships: SpilloverLog::new(cache_directory, database_name),
+        }
+    }
+}
+
+#[derive(Debug)]
 struct InstanceIDMapping<T: ThingAPI> {
     original_to_buffered_ids: SpilloverCache<IID>,
     _phantom_data: PhantomData<T>,
@@ -425,58 +456,6 @@ impl<T: Serialize + DeserializeOwned + Clone> SpilloverLog<T> {
     }
 }
 
-#[derive(Debug)]
-struct ObjectsInfo {
-    pub instance_id_mapping: InstanceIDMapping<Object>,
-    pub deferred_links: SpilloverLog<DeferredLinks>,
-}
-
-impl ObjectsInfo {
-    fn new(cache_directory: &PathBuf, database_name: &str) -> Self {
-        Self {
-            instance_id_mapping: InstanceIDMapping::new(cache_directory, database_name),
-            deferred_links: SpilloverLog::new(cache_directory, database_name),
-        }
-    }
-}
-
-#[derive(Debug)]
-struct AttributesInfo {
-    pub instance_id_mapping: InstanceIDMapping<Attribute>,
-    pub deferred_ownerships: SpilloverLog<DeferredOwnership>,
-}
-
-impl AttributesInfo {
-    fn new(cache_directory: &PathBuf, database_name: &str) -> Self {
-        Self {
-            instance_id_mapping: InstanceIDMapping::new(cache_directory, database_name),
-            deferred_ownerships: SpilloverLog::new(cache_directory, database_name),
-        }
-    }
-}
-
-// an item handed to a phase's workers: a received item is decoded by the worker that writes it
-enum PhaseItem<Source: 'static> {
-    Received(ThingKind, DecodableItem<Source>),
-    Concept(ImportConcept),
-}
-
-impl<Source> PhaseItem<Source> {
-    fn phase(&self, item_order: ItemOrder) -> ImportPhase {
-        match self {
-            Self::Received(thing_kind, _) => ImportPhase::phase_for(*thing_kind, item_order),
-            Self::Concept(concept) => concept.phase(item_order),
-        }
-    }
-
-    fn estimated_write_bytes(&self) -> usize {
-        match self {
-            Self::Received(_, item) => item.estimated_write_bytes(),
-            Self::Concept(concept) => concept.estimated_write_bytes(),
-        }
-    }
-}
-
 enum ImportMessage<Source: 'static> {
     Schema(String),
     Items(Vec<DecodableItem<Source>>),
@@ -579,7 +558,6 @@ pub struct DatabaseImporter<Source: 'static> {
 
     schema_imported: bool,
     phase: Option<DatabaseImporterPhase<Source>>,
-    labels: LabelCache,
     bulk_loading_configured: bool,
     bulk_load_compaction: Option<CompactionHandle>,
     activity: Arc<Mutex<ImportActivity>>,
@@ -726,7 +704,6 @@ impl<Source: Send + 'static> DatabaseImporter<Source> {
             error_state: error_state.clone(),
             schema_imported: false,
             phase: None,
-            labels: LabelCache::default(),
             bulk_loading_configured: false,
             bulk_load_compaction: None,
             activity,
@@ -774,16 +751,21 @@ impl<Source: Send + 'static> DatabaseImporter<Source> {
     }
 
     fn route(&mut self, item: DecodableItem<Source>) -> Result<(), DatabaseImportError> {
-        match item.kind().thing_kind() {
-            None => {
+        let thing_kind = match item.kind() {
+            ItemKind::Header | ItemKind::Checksums => {
                 let decoded = item
-                    .decode(&mut self.labels)
+                    .decode(&mut LabelCache::default())
                     .map_err(|typedb_source| DatabaseImportError::ItemDecode { typedb_source })?;
-                self.apply(decoded)
+                return self.apply(decoded);
             }
-            Some(_) if self.data_info.has_expected_checksums() => Err(DatabaseImportError::ItemAfterChecksums {}),
-            Some(thing_kind) => self.import_concept(PhaseItem::Received(thing_kind, item)),
+            ItemKind::Entity => ThingKind::Entity,
+            ItemKind::Relation => ThingKind::Relation,
+            ItemKind::Attribute => ThingKind::Attribute,
+        };
+        if self.data_info.has_expected_checksums() {
+            return Err(DatabaseImportError::ItemAfterChecksums {});
         }
+        self.import_concept(PhaseItem::Encoded(thing_kind, item))
     }
 
     fn apply(&mut self, item: MigrationItem) -> Result<(), DatabaseImportError> {
@@ -804,12 +786,12 @@ impl<Source: Send + 'static> DatabaseImporter<Source> {
                 );
                 Ok(())
             }
-            MigrationItem::Entity(entity) => self.import_concept(PhaseItem::Concept(ImportConcept::Entity(entity))),
+            MigrationItem::Entity(entity) => self.import_concept(PhaseItem::Decoded(ImportConcept::Entity(entity))),
             MigrationItem::Relation(relation) => {
-                self.import_concept(PhaseItem::Concept(ImportConcept::Relation(relation)))
+                self.import_concept(PhaseItem::Decoded(ImportConcept::Relation(relation)))
             }
             MigrationItem::Attribute(attribute) => {
-                self.import_concept(PhaseItem::Concept(ImportConcept::Attribute(attribute)))
+                self.import_concept(PhaseItem::Decoded(ImportConcept::Attribute(attribute)))
             }
         }
     }
@@ -997,7 +979,7 @@ impl<Source: Send + 'static> DatabaseImporter<Source> {
         for chunk in records.into_chunks(Self::DRAIN_CHUNK_SIZE) {
             self.check_stopped()?;
             for (_key, deferred) in chunk.map_err(|source| DatabaseImportError::CacheError { source })? {
-                self.import_concept(PhaseItem::Concept(to_import_concept(deferred)))?;
+                self.import_concept(PhaseItem::Decoded(to_import_concept(deferred)))?;
                 written += 1;
             }
         }
@@ -1528,6 +1510,27 @@ fn decode_object_vertex(iid: &[u8]) -> Result<ObjectVertex, DatabaseImportError>
     })
 }
 
+enum PhaseItem<Source: 'static> {
+    Encoded(ThingKind, DecodableItem<Source>),
+    Decoded(ImportConcept),
+}
+
+impl<Source> PhaseItem<Source> {
+    fn phase(&self, item_order: ItemOrder) -> ImportPhase {
+        match self {
+            Self::Encoded(thing_kind, _) => ImportPhase::phase_for(*thing_kind, item_order),
+            Self::Decoded(concept) => concept.phase(item_order),
+        }
+    }
+
+    fn estimated_write_bytes(&self) -> usize {
+        match self {
+            Self::Encoded(_, item) => item.estimated_write_bytes(),
+            Self::Decoded(concept) => concept.estimated_write_bytes(),
+        }
+    }
+}
+
 #[derive(Debug, Eq, PartialEq, Copy, Clone)]
 pub enum ImportPhase {
     AllUnordered,
@@ -1837,10 +1840,10 @@ impl ImportWorker {
 
     fn decode<Source>(&mut self, item: PhaseItem<Source>) -> Result<ImportConcept, DatabaseImportError> {
         let decoded = match item {
-            PhaseItem::Received(_, item) => item
+            PhaseItem::Encoded(_, item) => item
                 .decode(&mut self.labels)
                 .map_err(|typedb_source| DatabaseImportError::ItemDecode { typedb_source })?,
-            PhaseItem::Concept(concept) => return Ok(concept),
+            PhaseItem::Decoded(concept) => return Ok(concept),
         };
         match decoded {
             MigrationItem::Entity(entity) => Ok(ImportConcept::Entity(entity)),
@@ -2331,7 +2334,7 @@ impl ConceptPersistenceGuarantees for AttributesEntitiesRelationsConceptPersiste
         }
     }
 
-    fn concurrent_deletes_may_occur(&self) -> bool {
+    fn may_have_concurrent_deletes(&self) -> bool {
         false
     }
 }

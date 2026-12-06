@@ -389,7 +389,6 @@ impl Files {
     }
 }
 
-// compressed before taking the files lock, so writers only contend on writing to the file
 fn compress(bytes: &[u8]) -> Result<Vec<u8>, DurabilityServiceError> {
     let mut compressed_bytes = Vec::new();
     let mut encoder = lz4::EncoderBuilder::new()

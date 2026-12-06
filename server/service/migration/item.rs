@@ -35,7 +35,7 @@ use crate::service::grpc::concept::{
 
 pub enum EncodedItem {
     Schema(String),
-    Item(Item),
+    ProtoItem(Item),
 }
 
 pub fn encode_item(item: ExportMessage) -> EncodedItem {
@@ -87,46 +87,36 @@ pub fn encode_item(item: ExportMessage) -> EncodedItem {
             }
         },
     };
-    EncodedItem::Item(Item { item: Some(encoded) })
+    EncodedItem::ProtoItem(Item { item: Some(encoded) })
 }
 
-pub enum ImportableItem {
-    EncodedItem(Vec<u8>),
+pub struct BinaryProtoItem(pub Vec<u8>);
+
+pub fn decodable_item(item: BinaryProtoItem) -> Result<DecodableItem<BinaryProtoItem>, ItemDecodeError> {
+    let kind = read_proto_item_kind(&item.0)?;
+    let estimated_write_bytes = item.0.len();
+    Ok(DecodableItem::new(item, kind, estimated_write_bytes, decode_binary_proto_item))
 }
 
-// the item is routed by its kind, and decoded by the import worker that writes it
-pub fn decodable_item(item: ImportableItem) -> Result<DecodableItem<ImportableItem>, ItemDecodeError> {
-    let (kind, estimated_write_bytes) = match &item {
-        ImportableItem::EncodedItem(encoded) => (read_item_kind(encoded)?, encoded.len()),
-    };
-    Ok(DecodableItem::new(item, kind, estimated_write_bytes, decode_importable_item))
-}
+const MAX_PROTO_ITEM_FIELD: u8 = u8::MAX;
 
-const MAX_ITEM_FIELD: u32 = u8::MAX as u32;
+// a static mapping of ItemKind fields, since prost has no constants for one-of fields
+static ITEM_KINDS_BY_PROTO_FIELD: LazyLock<[Option<ItemKind>; MAX_PROTO_ITEM_FIELD as usize + 1]> =
+    LazyLock::new(|| {
+        std::array::from_fn(|field| empty_proto_item_at(field as u32).map(|item| migration_item_kind(&item)))
+    });
 
-// prost has no constants for the fields of the one-of, so each field up to the limit is probed with an empty item
-static ITEM_KINDS_BY_FIELD: LazyLock<[Option<ItemKind>; MAX_ITEM_FIELD as usize + 1]> =
-    LazyLock::new(|| std::array::from_fn(|field| empty_item_at(field as u32).map(|item| item_kind(&item))));
-
-fn read_item_kind(encoded: &[u8]) -> Result<ItemKind, ItemDecodeError> {
-    if encoded.is_empty() {
-        return Err(ItemDecodeError::EmptyItem {});
-    }
-    let field = read_field(encoded).map_err(|source| ItemDecodeError::MalformedItem { source })?;
-    ITEM_KINDS_BY_FIELD.get(field as usize).copied().flatten().ok_or(ItemDecodeError::UnknownItemKind { field })
-}
-
-fn empty_item_at(field: u32) -> Option<item::Item> {
+fn empty_proto_item_at(field: u32) -> Option<item::Item> {
     if field == 0 {
         return None;
     }
-    let mut encoded = Vec::new();
-    encode_key(field, WireType::LengthDelimited, &mut encoded);
-    encode_varint(0, &mut encoded);
-    Item::decode(encoded.as_slice()).ok()?.item
+    let mut binary_item = Vec::new();
+    encode_key(field, WireType::LengthDelimited, &mut binary_item);
+    encode_varint(0, &mut binary_item);
+    Item::decode(binary_item.as_slice()).ok()?.item
 }
 
-fn item_kind(item: &item::Item) -> ItemKind {
+fn migration_item_kind(item: &item::Item) -> ItemKind {
     match item {
         item::Item::Attribute(_) => ItemKind::Attribute,
         item::Item::Entity(_) => ItemKind::Entity,
@@ -136,23 +126,27 @@ fn item_kind(item: &item::Item) -> ItemKind {
     }
 }
 
-fn read_field(mut encoded: &[u8]) -> Result<u32, prost::DecodeError> {
-    prost::encoding::decode_key(&mut encoded).map(|(field, _)| field)
+fn read_proto_item_kind(binary_proto_item: &[u8]) -> Result<ItemKind, ItemDecodeError> {
+    if binary_proto_item.is_empty() {
+        return Err(ItemDecodeError::EmptyItem {});
+    }
+    let field = read_proto_item_field(binary_proto_item).map_err(|source| ItemDecodeError::MalformedItem { source })?;
+    ITEM_KINDS_BY_PROTO_FIELD.get(field as usize).copied().flatten().ok_or(ItemDecodeError::UnknownItemKind { field })
 }
 
-fn decode_importable_item(
-    item: ImportableItem,
+fn read_proto_item_field(mut binary_proto_item: &[u8]) -> Result<u32, prost::DecodeError> {
+    prost::encoding::decode_key(&mut binary_proto_item).map(|(field, _)| field)
+}
+
+fn decode_binary_proto_item(
+    BinaryProtoItem(encoded): BinaryProtoItem,
     labels: &mut LabelCache,
 ) -> Result<MigrationItem, MigrationOperationError> {
-    let item_proto = match item {
-        ImportableItem::EncodedItem(encoded) => {
-            Item::decode(encoded.as_slice()).map_err(|source| ItemDecodeError::MalformedItem { source })
-        }
-    };
-    item_proto.and_then(|item_proto| decode_item(item_proto, labels)).map_err(|error| Arc::new(error) as _)
+    let proto_item = Item::decode(encoded.as_slice()).map_err(|source| ItemDecodeError::MalformedItem { source });
+    proto_item.and_then(|item_proto| decode_migration_item(item_proto, labels)).map_err(|error| Arc::new(error) as _)
 }
 
-pub fn decode_item(item_proto: Item, labels: &mut LabelCache) -> Result<MigrationItem, ItemDecodeError> {
+pub fn decode_migration_item(item_proto: Item, labels: &mut LabelCache) -> Result<MigrationItem, ItemDecodeError> {
     let Item { item } = item_proto;
     let item = item.ok_or(ItemDecodeError::EmptyItem {})?;
     let decoded = match item {
@@ -377,7 +371,8 @@ mod tests {
     #[test]
     fn every_item_kind_has_a_field_within_the_limit() {
         // the table only probes up to the limit, so no item kind may have a field beyond it
-        let beyond_limit = (MAX_ITEM_FIELD + 1..=u16::MAX as u32).filter_map(empty_item_at).collect::<Vec<_>>();
+        let beyond_limit =
+            (u32::from(MAX_PROTO_ITEM_FIELD) + 1..=u16::MAX as u32).filter_map(empty_proto_item_at).collect::<Vec<_>>();
         assert!(beyond_limit.is_empty(), "item kinds beyond the probed fields: {beyond_limit:?}");
     }
 
@@ -392,7 +387,7 @@ mod tests {
                 | MigrationItem::Checksums(_) => (),
             }
             assert_eq!(wire_item(encode_item(ExportMessage::Item(item))), expected);
-            let decoded = decode_item(expected.clone(), &mut LabelCache::default()).expect("decoded item");
+            let decoded = decode_migration_item(expected.clone(), &mut LabelCache::default()).expect("decoded item");
             assert_eq!(
                 wire_item(encode_item(ExportMessage::Item(decoded))),
                 expected,
@@ -408,7 +403,7 @@ mod tests {
             original_database: "source".to_owned(),
             guarantees: None,
         }));
-        match decode_item(header, &mut LabelCache::default()).expect("decoded header") {
+        match decode_migration_item(header, &mut LabelCache::default()).expect("decoded header") {
             MigrationItem::Header { guarantees, .. } => assert_eq!(guarantees, Guarantees::default()),
             other => panic!("expected a header, got {other:?}"),
         }
@@ -422,7 +417,7 @@ mod tests {
             guarantees: Some(item::header::Guarantees { item_order: 99, ..Default::default() }),
         }));
         assert!(matches!(
-            decode_item(header, &mut LabelCache::default()),
+            decode_migration_item(header, &mut LabelCache::default()),
             Err(ItemDecodeError::UnknownItemOrder { item_order: 99 })
         ));
     }
@@ -431,7 +426,7 @@ mod tests {
     fn the_schema_is_not_a_wire_item() {
         match encode_item(ExportMessage::Schema("define entity person;".to_owned())) {
             EncodedItem::Schema(schema) => assert_eq!(schema, "define entity person;"),
-            EncodedItem::Item(item) => panic!("the schema must not be encoded as an item: {item:?}"),
+            EncodedItem::ProtoItem(item) => panic!("the schema must not be encoded as an item: {item:?}"),
         }
     }
 
@@ -588,7 +583,7 @@ mod tests {
 
     fn wire_item(encoded: EncodedItem) -> Item {
         match encoded {
-            EncodedItem::Item(item) => item,
+            EncodedItem::ProtoItem(item) => item,
             EncodedItem::Schema(schema) => panic!("expected a wire item, not a schema: {schema}"),
         }
     }

@@ -173,7 +173,6 @@ pub trait WritableSnapshot: ReadableSnapshot {
 
     fn read_snapshot_before_writes(&self) -> impl ReadableSnapshot;
 
-    // the buffered writes in the range in key order, borrowed from the buffer
     fn buffered_writes_in_range<const PS: usize>(
         &self,
         range: &KeyRange<StorageKey<'_, PS>>,

@@ -132,7 +132,7 @@ impl<Durability> MVCCStorage<Durability> {
             isolation_manager,
             highest_committed_snapshot: AtomicU64::new(next_sequence_number.number() - 1),
             earliest_uncleaned: AtomicU64::new(0),
-            durability_mode: RwLock::new(DurabilityMode::Strict),
+            durability_mode: RwLock::new(DurabilityMode::Full),
         })
     }
 
@@ -196,7 +196,7 @@ impl<Durability> MVCCStorage<Durability> {
             isolation_manager,
             highest_committed_snapshot: AtomicU64::new(next_sequence_number.number() - 1),
             earliest_uncleaned: AtomicU64::new(earliest_uncleaned.number()),
-            durability_mode: RwLock::new(DurabilityMode::Strict),
+            durability_mode: RwLock::new(DurabilityMode::Full),
         })
     }
 
@@ -288,7 +288,7 @@ impl<Durability> MVCCStorage<Durability> {
         fail_point!(COMMIT_DATA_UNSYNC_IN_WAL);
 
         let wait_for_sync = match *self.durability_mode.read().unwrap() {
-            DurabilityMode::Strict => true,
+            DurabilityMode::Full => true,
             DurabilityMode::Relaxed => false,
         };
         let sync_notifier = self.durability_client.request_sync(wait_for_sync);
@@ -298,7 +298,7 @@ impl<Durability> MVCCStorage<Durability> {
 
         let result = match validate_result {
             Ok(ValidatedCommit::Write(write_batches, commit_record)) => {
-                sync_notifier.recv().unwrap(); // in strict mode, the WAL is persisted before writing to the KV store
+                sync_notifier.recv().unwrap(); // in full durability mode, the WAL is persisted before writing to the KV store
                 if wait_for_sync {
                     commit_profile.snapshot_durable_write_data_confirmed();
                 }
@@ -486,16 +486,16 @@ impl<Durability> MVCCStorage<Durability> {
             .request_sync(true)
             .recv()
             .map_err(|source| StorageBulkLoadError::DurabilitySync { name: self.name.clone(), source })?;
-        *durability_mode = DurabilityMode::Strict;
+        *durability_mode = DurabilityMode::Full;
         Ok(compaction_handle)
     }
 
+    // checkpoint storage, then sync WAL to ensure WAL contains all commits in the checkpoint
     pub fn checkpoint(&self, checkpoint: &CheckpointWriter) -> Result<(), CheckpointCreateError>
     where
         Durability: DurabilityClient,
     {
         checkpoint.add_storage(&self.keyspaces, self.metadata())?;
-        // relaxed commits may be in the checkpointed keyspaces before they are synced to the WAL
         self.durability_client
             .request_sync(true)
             .recv()
@@ -969,7 +969,7 @@ impl StorageOperation {
 #[derive(Debug)]
 enum DurabilityMode {
     // a commit waits for its WAL record to be synced before writing to the KV store
-    Strict,
+    Full,
     // a commit does not wait for its WAL record to be synced, so a crash may lose the most recent commits
     Relaxed,
 }

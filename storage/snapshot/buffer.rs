@@ -130,7 +130,6 @@ impl<'a> IntoIterator for &'a OperationsBuffer {
 pub struct WriteBuffer {
     pub(crate) keyspace_id: KeyspaceId,
     writes: BTreeMap<ByteArray<BUFFER_KEY_INLINE>, Write>,
-    // set by any delete since the buffer was cleared, even if the key is written again after it
     contains_delete: bool,
 }
 
@@ -237,7 +236,7 @@ impl WriteBuffer {
         self.writes_in_range(range).any(|(_, write)| !write.is_delete())
     }
 
-    // the writes in the range in key order, borrowed from the buffer
+    // borrowed range read
     pub fn writes_in_range<const INLINE: usize>(
         &self,
         range: KeyRange<Bytes<'_, INLINE>>,

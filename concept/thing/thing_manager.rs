@@ -139,7 +139,7 @@ pub trait ConceptPersistenceGuarantees: fmt::Debug + Send + Sync {
 
     fn new_edge_may_exist(&self) -> bool;
 
-    fn concurrent_deletes_may_occur(&self) -> bool;
+    fn may_have_concurrent_deletes(&self) -> bool;
 }
 
 impl ThingManager {
@@ -1965,8 +1965,8 @@ impl ThingManager {
             .map_err(|error| Box::new(ConceptReadError::SnapshotGet { source: error }))
     }
 
-    pub fn concurrent_deletes_may_occur(&self) -> bool {
-        self.concept_persistence_guarantees.as_ref().is_none_or(|guarantees| guarantees.concurrent_deletes_may_occur())
+    pub fn may_have_concurrent_deletes(&self) -> bool {
+        self.concept_persistence_guarantees.as_ref().is_none_or(|guarantees| guarantees.may_have_concurrent_deletes())
     }
 
     pub(crate) fn for_each_relation_with_modified_links<Snapshot: ReadableSnapshot, E>(

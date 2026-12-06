@@ -112,7 +112,7 @@ impl DatabaseExportService {
             for item in items {
                 match encode_item(item) {
                     EncodedItem::Schema(schema) => self.send_schema(schema).await.map_err(Self::error_export_status)?,
-                    EncodedItem::Item(item) => batch.push(item),
+                    EncodedItem::ProtoItem(item) => batch.push(item),
                 }
             }
             self.count_items(&batch);

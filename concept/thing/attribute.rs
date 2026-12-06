@@ -193,7 +193,7 @@ impl ThingAPI for Attribute {
         // or even put again later in this transaction.
         // Contrast this with entities/relations: those cannot be shared or concurrently created
         // by other transactions unless pre-existing as Persisted
-        if thing_manager.concurrent_deletes_may_occur() {
+        if thing_manager.may_have_concurrent_deletes() {
             thing_manager.lock_existing_attribute(snapshot, self);
         }
         Ok(())
