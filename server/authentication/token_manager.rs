@@ -17,7 +17,7 @@ use resource::constants::server::{MAX_AUTHENTICATION_TOKEN_EXPIRATION, MIN_AUTHE
 use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
 
-use crate::authentication::{Accessor, session::UserSession};
+use crate::authentication::Accessor;
 
 #[derive(Clone, Debug)]
 pub struct TokenManager {

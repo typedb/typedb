@@ -3,6 +3,9 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 define
+    # schema version markers.
+    entity system-schema-marker-v1_0 @abstract;
+
     # users
     attribute name value string;
     attribute uuid value string;

@@ -28,6 +28,7 @@ use crate::{
         token_manager::TokenManager,
     },
     error::{ArcServerStateError, LocalServerStateError, arc_server_state_err},
+    system_init,
     system_init::SYSTEM_DB,
 };
 
@@ -270,8 +271,8 @@ impl UserOperator for LocalUserOperator {
         let Some(system_db) = self.database_manager.database_unrestricted(SYSTEM_DB) else {
             return false;
         };
-        let user_manager = UserManager::new(system_db);
-        user_manager.contains(DEFAULT_USER_NAME).unwrap_or(false)
+        system_init::is_schema_upto_date(system_db.clone())
+            && UserManager::new(system_db).contains(DEFAULT_USER_NAME).unwrap_or(false)
     }
 
     async fn all(&self, accessor: &SystemAccessorProfile) -> Result<Vec<User>, ArcServerStateError> {

@@ -52,10 +52,6 @@ impl UserSession {
         self.username.as_str()
     }
 
-    fn as_grantee(&self) -> Grantee {
-        Grantee::User(User::new(self.username.clone()))
-    }
-
     pub(crate) fn get_system_permissions(
         &self,
         or_else: impl Fn() -> Result<UserSystemPermissions, ArcServerStateError>,
