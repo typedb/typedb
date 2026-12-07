@@ -4,7 +4,6 @@
 
 name: Build
 
-# Runs on every push and PR
 on:
   push:
   pull_request:
@@ -79,29 +78,55 @@ jobs:
       matrix:
         include:
           - name: unit
-            run: >-
-              bazel test --config=ci --test_output=streamed
-              //common/cache:test_crate_cache //common/concurrency:test_crate_concurrency
-              //common/lending_iterator:test_crate_lending_iterator //common/logger:test_crate_logger
-              //common/primitive:test_crate_primitive //compiler:test_crate_compiler //concept:test_crate_concept
-              //database:test_crate_database //durability:test_crate_durability //encoding:test_crate_encoding
-              //executor:test_crate_executor //function:test_crate_function //ir:test_crate_ir
-              //query:test_crate_query //server:test_crate_server //server:test_admin_service
-              //admin/client:test_crate_client //storage:test_crate_storage
+            run: |
+              bazel test --config=ci --test_output=streamed \
+                //common/cache:test_crate_cache \
+                //common/concurrency:test_crate_concurrency \
+                //common/lending_iterator:test_crate_lending_iterator \
+                //common/logger:test_crate_logger \
+                //common/primitive:test_crate_primitive \
+                //compiler:test_crate_compiler \
+                //concept:test_crate_concept \
+                //database:test_crate_database \
+                //durability:test_crate_durability \
+                //encoding:test_crate_encoding \
+                //executor:test_crate_executor \
+                //function:test_crate_function \
+                //ir:test_crate_ir \
+                //query:test_crate_query \
+                //server:test_crate_server \
+                //server:test_admin_service \
+                //admin/client:test_crate_client \
+                //storage:test_crate_storage
           - name: integration
             run: |
               bazel test --config=ci --test_output=streamed $(bazel query 'kind(rust_test,
-                //compiler/tests/... + //concept/tests/... + //database/tests/... + //durability/tests/... +
-                //encoding/tests/... + //executor/tests/... + //function/tests/... + //ir/tests/... +
-                //query/tests/... + //server/tests/...)')
+                //compiler/tests/...
+                + //concept/tests/...
+                + //database/tests/...
+                + //durability/tests/...
+                + //encoding/tests/...
+                + //executor/tests/...
+                + //function/tests/...
+                + //ir/tests/...
+                + //query/tests/...
+                + //server/tests/...
+              )')
               # TODO: Test all of //storage/tests/...
-              bazel test --config=ci --test_output=streamed //storage/tests:test_mvcc //storage/tests:test_snapshot \
-                //storage/tests:test_isolation //storage/tests:test_storage //storage/tests:test_cleanup
+              bazel test --config=ci --test_output=streamed \
+                //storage/tests:test_mvcc \
+                //storage/tests:test_snapshot \
+                //storage/tests:test_isolation \
+                //storage/tests:test_storage \
+                //storage/tests:test_cleanup
               bazel test --config=ci --config=stress //database/tests:test_statistics_synchronization
+          # TODO: Fix these tests
+          # - name: storage
+          #   run: bazel test --config=ci //storage/tests/... --test_output=streamed
           - name: behaviour connection
-            run: >-
-              bazel test --config=ci //tests/behaviour/connection:test_connection
-              --test_output=streamed --test_arg=--test-threads=1
+            run: |
+              bazel test --config=ci //tests/behaviour/connection:test_connection \
+                --test_output=streamed --test_arg=--test-threads=1
           - name: behaviour concept
             run: bazel test --config=ci //tests/behaviour/concept:test_concept --test_output=errors
           - name: behaviour query read
@@ -115,30 +140,33 @@ jobs:
               bazel test --config=ci //tests/behaviour/service/http/driver:test_http_driver_deprecated_optionals \
                 --test_output=streamed --test_arg=test_deprecated_optionals
           - name: behaviour query analyze
-            run: >-
-              bazel test --config=ci //tests/behaviour/query:test_query --test_output=streamed --test_arg=test_analyze
+            run: |
+              bazel test --config=ci //tests/behaviour/query:test_query \
+                --test_output=streamed --test_arg=test_analyze
           - name: behaviour query definable
-            run: >-
-              bazel test --config=ci //tests/behaviour/query:test_query --test_output=streamed --test_arg=test_definable
+            run: |
+              bazel test --config=ci //tests/behaviour/query:test_query \
+                --test_output=streamed --test_arg=test_definable
           - name: behaviour functions
-            run: >-
-              bazel test --config=ci //tests/behaviour/query:test_query --test_output=streamed --test_arg=functions::
+            run: |
+              bazel test --config=ci //tests/behaviour/query:test_query \
+                --test_output=streamed --test_arg=functions::
           - name: behaviour service
-            run: >-
-              bazel test --config=ci $(bazel query 'kind(rust_test, //tests/behaviour/service/...)')
-              --test_output=streamed
+            run: |
+              bazel test --config=ci $(bazel query 'kind(rust_test, //tests/behaviour/service/...)') \
+                --test_output=streamed
           - name: assembly
             run: bazel test --config=ci //tests/assembly:test_assembly
           - name: admin assembly
             run: bazel test --config=ci //admin:test_admin_assembly --test_output=errors
           - name: fail points deterministic
-            run: >-
-              bazel test --config=ci //tests/assembly:test_fail_points
-              --test_arg=test_fail_point_always --test_output=streamed
+            run: |
+              bazel test --config=ci //tests/assembly:test_fail_points \
+                --test_arg=test_fail_point_always --test_output=streamed
           - name: fail points randomized
-            run: >-
-              bazel test --config=ci //tests/assembly:test_fail_points
-              --test_arg=test_fail_point_chance --test_output=streamed --cache_test_results=no
+            run: |
+              bazel test --config=ci //tests/assembly:test_fail_points \
+                --test_arg=test_fail_point_chance --test_output=streamed --cache_test_results=no
           - name: microbenchmarks
             run: |
               bazel run --config=ci //tests/benchmarks/micro/sample:microbench_samples
