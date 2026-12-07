@@ -13,10 +13,16 @@ if %errorlevel% neq 0 (
 choco install .github\windows\dependencies.config --yes --no-progress
 if %errorlevel% neq 0 exit /b %errorlevel%
 
-REM the runner preinstalls a newer Rust; build with the same version as the Bazel toolchain
-rustup toolchain install 1.93.0 --profile minimal
+REM the runner preinstalls a newer Rust; build with the Bazel toolchain version from MODULE.bazel
+set "GET_RUST_VERSION=[regex]::Match((Get-Content -Raw MODULE.bazel), 'versions = \[.([0-9.]+).\]').Groups[1].Value"
+for /f %%v in ('powershell -NoProfile -Command "%GET_RUST_VERSION%"') do set RUST_VERSION=%%v
+if not defined RUST_VERSION (
+    echo "Failed to find the Rust version in MODULE.bazel. Exiting..."
+    exit /b 1
+)
+rustup toolchain install %RUST_VERSION% --profile minimal
 if %errorlevel% neq 0 exit /b %errorlevel%
-rustup default 1.93.0
+rustup default %RUST_VERSION%
 if %errorlevel% neq 0 exit /b %errorlevel%
 
 REM permanently set variables for Bazel build
