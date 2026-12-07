@@ -104,14 +104,18 @@ impl BinaryProtoItem {
         if binary_proto_item.is_empty() {
             return Err(ItemDecodeError::EmptyItem {});
         }
-        let field = Self::read_proto_item_field(binary_proto_item).map_err(|source| ItemDecodeError::MalformedItem { source })?;
-        ITEM_KINDS_BY_PROTO_FIELD.get(field as usize).copied().flatten().ok_or(ItemDecodeError::UnknownItemKind { field })
+        let field = Self::read_proto_item_field(binary_proto_item)
+            .map_err(|source| ItemDecodeError::MalformedItem { source })?;
+        ITEM_KINDS_BY_PROTO_FIELD
+            .get(field as usize)
+            .copied()
+            .flatten()
+            .ok_or(ItemDecodeError::UnknownItemKind { field })
     }
 
     fn read_proto_item_field(mut binary_proto_item: &[u8]) -> Result<u32, prost::DecodeError> {
         prost::encoding::decode_key(&mut binary_proto_item).map(|(field, _)| field)
     }
-
 }
 
 impl DecodableItem for BinaryProtoItem {
