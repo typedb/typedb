@@ -346,7 +346,7 @@ impl Database<WALClient> {
 
         fs::create_dir(path).map_err(|source| DirectoryCreate { name: name.to_string(), source: Arc::new(source) })?;
 
-        let properties = DatabaseProperties::create_for_new_database();
+        let properties = DatabaseProperties::create_for_new_database(name);
         debug_assert!(DatabaseProperties::validate_compatibility(&properties).is_ok());
         properties.write(path, name)?;
 
@@ -448,7 +448,7 @@ impl Database<WALClient> {
         event!(Level::TRACE, "Reading database '{}' properties.", &name);
         let properties = match DatabaseProperties::try_read(path, name)? {
             None => {
-                let properties = DatabaseProperties::values_for_pre_properties_database();
+                let properties = DatabaseProperties::values_for_pre_properties_database(name);
                 DatabaseProperties::validate_compatibility(&properties)?;
                 event!(
                     Level::INFO,

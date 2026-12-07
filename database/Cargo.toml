@@ -93,6 +93,9 @@
 	[dependencies.versioning]
 		workspace = true
 
+	[dependencies.xxhash-rust]
+		workspace = true
+
 [dev-dependencies]
 
 	[dev-dependencies.serde_json]
