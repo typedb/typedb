@@ -332,9 +332,9 @@ impl Files {
     }
 
     pub(crate) fn sync_all(&mut self) -> Result<(), DurabilityServiceError> {
-        self.files
-            .last_mut()
-            .expect("Expected at least one file")
+        // nothing has been written yet
+        let Some(last_file) = self.files.last_mut() else { return Ok(()) };
+        last_file
             .writer()
             .expect("Expected file writer on sync all")
             .get_mut()
@@ -865,6 +865,13 @@ mod test {
 
         let read_record = TestRecord::new(&bytes);
         assert_eq!(record, read_record);
+    }
+
+    #[test]
+    fn test_wal_sync_before_any_write() {
+        let directory = TempDir::new("wal-test").unwrap();
+        let wal = create_wal(&directory);
+        wal.request_sync(true).recv_timeout(std::time::Duration::from_secs(10)).expect("sync acknowledged");
     }
 
     #[test]
