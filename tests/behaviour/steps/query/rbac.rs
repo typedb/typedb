@@ -321,7 +321,7 @@ async fn ungrant_user_database_role(
 // --- User group steps ---
 
 #[apply(generic_step)]
-#[step(expr = "create user group '{word}'{may_error}")]
+#[step(expr = "create user group: {word}{may_error}")]
 async fn create_user_group(context: &mut Context, group_name: String, may_error: MayError) {
     let accessor = context.active_connection().cloned().expect("Expected active connection");
     let server_state = context.server_state();
@@ -331,7 +331,7 @@ async fn create_user_group(context: &mut Context, group_name: String, may_error:
 }
 
 #[apply(generic_step)]
-#[step(expr = "delete user group '{word}'{may_error}")]
+#[step(expr = "delete user group: {word}{may_error}")]
 async fn delete_user_group(context: &mut Context, group_name: String, may_error: MayError) {
     let accessor = context.active_connection().cloned().expect("Expected active connection");
     let server_state = context.server_state();

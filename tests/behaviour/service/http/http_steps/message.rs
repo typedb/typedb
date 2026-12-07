@@ -271,6 +271,79 @@ pub async fn users_delete(
     Ok(())
 }
 
+pub async fn user_groups_create(
+    http_client: &Client<HttpConnector>,
+    auth_token: Option<impl AsRef<str>>,
+    group_name: &str,
+) -> Result<(), HttpBehaviourTestError> {
+    let url = format!("{}/user-groups/{}", Context::default_versioned_endpoint(), encode_path_variable(group_name));
+    let response = send_request(http_client, auth_token, Method::POST, &url, None).await?;
+    assert!(response.is_empty(), "Expected empty response, got {response} instead");
+    Ok(())
+}
+
+pub async fn user_groups_delete(
+    http_client: &Client<HttpConnector>,
+    auth_token: Option<impl AsRef<str>>,
+    group_name: &str,
+) -> Result<(), HttpBehaviourTestError> {
+    let url = format!("{}/user-groups/{}", Context::default_versioned_endpoint(), encode_path_variable(group_name));
+    let response = send_request(http_client, auth_token, Method::DELETE, &url, None).await?;
+    assert!(response.is_empty(), "Expected empty response, got {response} instead");
+    Ok(())
+}
+
+pub async fn user_groups_add_member(
+    http_client: &Client<HttpConnector>,
+    auth_token: Option<impl AsRef<str>>,
+    group_name: &str,
+    username: &str,
+) -> Result<(), HttpBehaviourTestError> {
+    let url = format!(
+        "{}/user-groups/{}/members/{}",
+        Context::default_versioned_endpoint(),
+        encode_path_variable(group_name),
+        encode_path_variable(username),
+    );
+    let response = send_request(http_client, auth_token, Method::POST, &url, None).await?;
+    assert!(response.is_empty(), "Expected empty response, got {response} instead");
+    Ok(())
+}
+
+pub async fn user_groups_remove_member(
+    http_client: &Client<HttpConnector>,
+    auth_token: Option<impl AsRef<str>>,
+    group_name: &str,
+    username: &str,
+) -> Result<(), HttpBehaviourTestError> {
+    let url = format!(
+        "{}/user-groups/{}/members/{}",
+        Context::default_versioned_endpoint(),
+        encode_path_variable(group_name),
+        encode_path_variable(username),
+    );
+    let response = send_request(http_client, auth_token, Method::DELETE, &url, None).await?;
+    assert!(response.is_empty(), "Expected empty response, got {response} instead");
+    Ok(())
+}
+
+pub async fn user_groups_grant_permission(
+    http_client: &Client<HttpConnector>,
+    auth_token: Option<impl AsRef<str>>,
+    group_name: &str,
+    permission: &PermissionPayload,
+) -> Result<(), HttpBehaviourTestError> {
+    let url = format!(
+        "{}/user-groups/{}/permissions",
+        Context::default_versioned_endpoint(),
+        encode_path_variable(group_name)
+    );
+    let body = serde_json::to_string(permission).expect("Failed to serialise PermissionPayload");
+    let response = send_request(http_client, auth_token, Method::POST, &url, Some(&body)).await?;
+    assert!(response.is_empty(), "Expected empty response, got {response} instead");
+    Ok(())
+}
+
 pub async fn users_grant_permission(
     http_client: &Client<HttpConnector>,
     auth_token: Option<impl AsRef<str>>,

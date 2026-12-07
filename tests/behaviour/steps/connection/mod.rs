@@ -84,7 +84,7 @@ async fn create_user(context: &mut Context, username: String, password: String, 
 }
 
 #[apply(generic_step)]
-#[step(expr = "delete user {string}{may_error}")]
+#[step(expr = "delete user: {string}{may_error}")]
 async fn delete_user(context: &mut Context, username: String, may_error: MayError) {
     let accessor = context.active_connection().cloned().expect("Expected active connection");
     let server_state = context.server_state();
