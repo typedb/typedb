@@ -145,17 +145,6 @@ impl DatabaseAccessorProfile {
         }
     }
 
-    pub(crate) fn validate_self_or_has_permission(
-        &self,
-        grantee: &Grantee,
-        permission: &DatabasePermission,
-    ) -> Result<(), ArcServerStateError> {
-        match &grantee {
-            Grantee::User(user) if self.username() == user.name.as_str() => Ok(()),
-            Grantee::User(_) | Grantee::UserGroup(_) => self.validate_has_permission(permission),
-        }
-    }
-
     pub fn validate_has_permission(&self, permission: &DatabasePermission) -> Result<(), ArcServerStateError> {
         let has_permission = match self {
             Self::Default => true,

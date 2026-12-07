@@ -15,9 +15,7 @@ use database::{database::DatabaseUid, database_manager::DatabaseManager};
 use resource::constants::server::DEFAULT_USER_NAME;
 use system::concepts::{Credential, DatabasePermission, Grantee, SchemaDefinedRole, SystemPermission, User, UserGroup};
 use user::{
-    errors::{PermissionManagementError, UserGroupCreateError, UserGroupDeleteError, UserGroupMemberError},
-    permission_manager::PermissionManager,
-    user_group_manager::UserGroupManager,
+    errors::PermissionManagementError, permission_manager::PermissionManager, user_group_manager::UserGroupManager,
     user_manager::UserManager,
 };
 use uuid::Uuid;
