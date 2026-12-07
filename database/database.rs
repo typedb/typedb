@@ -49,7 +49,9 @@ use function::{FunctionError, function_cache::FunctionCache};
 use itertools::Itertools;
 use options::MvccCleanupStrategy;
 use query::query_cache::QueryCache;
+use rand::RngCore;
 use resource::constants::database::{CHECKPOINT_INTERVAL, CLEANUP_WAKEUP_INTERVAL, STATISTICS_UPDATE_INTERVAL};
+use serde::{Deserialize, Serialize};
 use storage::{
     MVCCStorage, StorageDeleteError, StorageOpenError, StorageResetError,
     durability_client::{DurabilityClient, DurabilityClientError, WALClient},
@@ -79,6 +81,26 @@ pub(super) struct Schema {
     pub(super) thing_statistics: Arc<Statistics>,
     pub(super) type_cache: Arc<TypeCache>,
     pub(super) function_cache: Arc<FunctionCache>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Eq, PartialEq, Ord, PartialOrd, Hash)]
+#[serde(transparent)]
+pub struct DatabaseUid(u64);
+
+impl DatabaseUid {
+    pub fn new(id: u64) -> DatabaseUid {
+        // compile_error!("Rebase me and use the xxhash");
+        Self(id)
+    }
+
+    pub(crate) fn next_random() -> Self {
+        // Keep within i64 range so we can store in a TypeDB integer.
+        Self(rand::thread_rng().next_u64() >> 1)
+    }
+
+    pub fn as_u64(&self) -> u64 {
+        self.0
+    }
 }
 
 type ReservationRequestId = u64;
@@ -201,6 +223,10 @@ impl<D> Database<D> {
 
     pub fn name_arc(&self) -> Arc<str> {
         self.name.clone()
+    }
+
+    pub fn database_id(&self) -> DatabaseUid {
+        self.properties.database_id
     }
 
     // Must be called before serving write transactions in case the storage was modified with

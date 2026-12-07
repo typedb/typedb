@@ -9,8 +9,9 @@ use database::{
     Database,
     transaction::{CommitIntent, SchemaCommitIntent},
 };
+use error::TypeDBError;
 use resource::{
-    constants::server::{DEFAULT_USER_NAME, DEFAULT_USER_PASSWORD},
+    constants::server::{DEFAULT_USER_NAME, DEFAULT_USER_PASSWORD, SYSTEM_SCHEMA_VERSION_MARKER},
     internal_database_prefix,
     profile::TransactionProfile,
 };
@@ -18,11 +19,11 @@ use storage::durability_client::WALClient;
 use system::{
     concepts::{Credential, PasswordHash, User},
     repositories::SCHEMA,
-    util::transaction_util::TransactionUtil,
+    util::{query_util::execute_read_pipeline, transaction_util::TransactionUtil},
 };
 
 use crate::{
-    authentication::Accessor,
+    authentication::SystemAccessorProfile,
     error::{ArcServerStateError, LocalServerStateError},
     state::ServerState,
 };
@@ -43,24 +44,28 @@ pub async fn initialise_system_database_schema(server_state: &ServerState) -> Re
         .get_unrestricted(SYSTEM_DB)
         .await?
         .expect("Critical: system database must exist before schema initialisation");
-    let (mut transaction_profile, commit_intent_opt) = get_system_database_schema_commit_intent(db)?;
+    if is_schema_upto_date(db.clone()) {
+        return Ok(());
+    }
+    let (mut transaction_profile, commit_intent_opt) = get_system_database_schema_commit_intent(db.clone())?;
     if let Some(commit_intent) = commit_intent_opt {
         let commit_profile = transaction_profile.take_commit_profile();
         let (commit_profile, result) = server_state.databases().schema_commit(commit_intent, commit_profile).await;
         transaction_profile.set_commit_profile(commit_profile);
         result?;
     }
+    debug_assert!(is_schema_upto_date(db));
     Ok(())
 }
 
 pub async fn initialise_default_user(server_state: &ServerState) -> Result<(), ArcServerStateError> {
-    let accessor = Accessor(DEFAULT_USER_NAME.to_string());
-    let exists = server_state.users().contains(accessor.clone(), DEFAULT_USER_NAME).await?;
+    let accessor = SystemAccessorProfile::Default;
+    let exists = server_state.users().contains(&accessor, DEFAULT_USER_NAME).await?;
     if !exists {
         server_state
             .users()
             .create(
-                accessor,
+                &accessor,
                 User::new(DEFAULT_USER_NAME.to_string()),
                 Credential::PasswordType { password_hash: PasswordHash::from_password(DEFAULT_USER_PASSWORD) },
                 None,
@@ -71,7 +76,34 @@ pub async fn initialise_default_user(server_state: &ServerState) -> Result<(), A
     Ok(())
 }
 
-pub fn get_system_database_schema_commit_intent(
+pub fn is_schema_upto_date(db: Arc<Database<WALClient>>) -> bool {
+    let tx_util = TransactionUtil::new(db);
+    tx_util.read_transaction(|tx| {
+        let unexpected_error_msg = "An unexpected error occurred when establishing schema version";
+        let query_str = format!("match $t label {SYSTEM_SCHEMA_VERSION_MARKER};");
+        let query = typeql::parse_query(query_str.as_str()).expect(unexpected_error_msg);
+        let (_tx, result) = execute_read_pipeline(tx, query.into_structure().into_pipeline(), query_str.as_str());
+        match result {
+            Ok(rows) => {
+                debug_assert!(rows.len() <= 1);
+                rows.len() >= 1
+            }
+            Err(query_error) => {
+                use compiler::annotation::AnnotationError;
+                use query::error::QueryError;
+                if let QueryError::Annotation { typedb_source: annotation_err, .. } = &*query_error {
+                    if let AnnotationError::TypeInference { .. } = annotation_err {
+                        return false;
+                    }
+                }
+                // Panic because this is totally unexpected
+                panic!("{unexpected_error_msg}: {}", query_error.format_description());
+            }
+        }
+    })
+}
+
+fn get_system_database_schema_commit_intent(
     db: Arc<Database<WALClient>>,
 ) -> Result<(TransactionProfile, Option<SchemaCommitIntent<WALClient>>), ArcServerStateError> {
     let tx_util = TransactionUtil::new(db);
