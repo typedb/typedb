@@ -91,16 +91,41 @@ impl Accessor {
 }
 
 #[derive(Debug)]
-pub enum SystemAccessorProfile {
+pub enum AccessorServerPermissions {
     Default,
     Session { username: String, permissions: Arc<UserSystemPermissions> },
 }
 
-impl SystemAccessorProfile {
+impl AccessorServerPermissions {
     fn username(&self) -> &str {
         match self {
             Self::Default => DEFAULT_USER_NAME,
             Self::Session { username, .. } => username.as_str(),
+        }
+    }
+
+    fn is_self(&self, grantee: &Grantee) -> bool {
+        match grantee {
+            Grantee::User(user) => self.username() == user.name.as_str(),
+            Grantee::UserGroup(_) => false,
+        }
+    }
+
+    fn is_super_admin(&self) -> bool {
+        match self {
+            AccessorServerPermissions::Default => true,
+            AccessorServerPermissions::Session { .. } => false,
+        }
+    }
+
+    pub(crate) fn validate_self_or_super(&self, grantee: &Grantee) -> Result<(), ArcServerStateError> {
+        if self.is_self(grantee) || self.is_super_admin() {
+            Ok(())
+        } else {
+            Err(arc_server_state_err(LocalServerStateError::PermissionDenied {
+                accessor: self.username().to_owned(),
+                permission: PermissionRequirement::SuperAdmin,
+            }))
         }
     }
 
@@ -109,7 +134,7 @@ impl SystemAccessorProfile {
         grantee: &Grantee,
         permission: &SystemPermission,
     ) -> Result<(), ArcServerStateError> {
-        match &grantee {
+        match grantee {
             Grantee::User(user) if self.username() == user.name.as_str() => Ok(()),
             Grantee::User(_) | Grantee::UserGroup(_) => self.validate_has_permission(permission),
         }
@@ -132,12 +157,12 @@ impl SystemAccessorProfile {
 }
 
 #[derive(Debug)]
-pub enum DatabaseAccessorProfile {
+pub enum AccessorDatabasePermissions {
     Default,
     Session { username: String, permissions: Arc<UserDatabasePermissions> },
 }
 
-impl DatabaseAccessorProfile {
+impl AccessorDatabasePermissions {
     pub(crate) fn username(&self) -> &str {
         match self {
             Self::Default => DEFAULT_USER_NAME,

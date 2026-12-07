@@ -6,7 +6,7 @@
 
 use std::fmt;
 
-use database::database::DatabaseUid;
+use database::database::DatabaseId;
 use encoding::graph::rbac::RBACRoleId;
 use pwhash::bcrypt;
 
@@ -73,14 +73,13 @@ pub enum SystemPermission {
 pub enum DatabasePermission {
     TransactionRead,
     TransactionWrite,
-    SchemaTypes,
-    SchemaRoles,
+    TransactionSchema,
     ManageRoles,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
-pub struct SchemaDefinedRole {
-    pub database: DatabaseUid,
+pub struct DatabaseRBACRole {
+    pub database: DatabaseId,
     pub role_id: RBACRoleId,
 }
 
@@ -148,8 +147,7 @@ impl DatabasePermission {
         match label {
             "transaction-read" => Some(DatabasePermission::TransactionRead),
             "transaction-write" => Some(DatabasePermission::TransactionWrite),
-            "schema-types" => Some(DatabasePermission::SchemaTypes),
-            "schema-roles" => Some(DatabasePermission::SchemaRoles),
+            "transaction-schema" => Some(DatabasePermission::TransactionSchema),
             "manage-roles" => Some(DatabasePermission::ManageRoles),
             other => {
                 tracing::warn!("Unrecognised label for database-permission: {other}");
@@ -162,8 +160,7 @@ impl DatabasePermission {
         match self {
             DatabasePermission::TransactionRead => "transaction-read",
             DatabasePermission::TransactionWrite => "transaction-write",
-            DatabasePermission::SchemaTypes => "schema-types",
-            DatabasePermission::SchemaRoles => "schema-roles",
+            DatabasePermission::TransactionSchema => "transaction-schema",
             DatabasePermission::ManageRoles => "manage-roles",
         }
     }

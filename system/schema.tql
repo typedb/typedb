@@ -64,8 +64,7 @@ define
     relation manage-roles sub database-permission;
     relation transaction-read sub database-permission;
     relation transaction-write sub database-permission;
-    relation schema-types sub database-permission;
-    relation schema-roles sub database-permission;
+    relation transaction-schema sub database-permission;
 
     ## role assignment
     attribute role-id, value integer;

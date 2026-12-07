@@ -19,7 +19,7 @@ use system::concepts::DatabasePermission;
 use tokio::sync::{RwLock, mpsc::Sender};
 
 use crate::{
-    authentication::DatabaseAccessorProfile,
+    authentication::AccessorDatabasePermissions,
     error::{ArcServerStateError, LocalServerStateError, arc_server_state_err},
     service::TransactionType,
     transaction::{Transaction, open_transaction_blocking},
@@ -37,7 +37,7 @@ pub(crate) struct TransactionInfo {
 pub trait TransactionOperator: Debug + Send + Sync {
     async fn open(
         &self,
-        accessor: &DatabaseAccessorProfile,
+        accessor: &AccessorDatabasePermissions,
         database_name: &str,
         transaction_type: TransactionType,
         options: TransactionOptions,
@@ -103,7 +103,7 @@ impl LocalTransactionOperator {
 impl TransactionOperator for LocalTransactionOperator {
     async fn open(
         &self,
-        accessor: &DatabaseAccessorProfile,
+        accessor: &AccessorDatabasePermissions,
         database_name: &str,
         transaction_type: TransactionType,
         options: TransactionOptions,
@@ -115,7 +115,7 @@ impl TransactionOperator for LocalTransactionOperator {
         let required_permission = match transaction_type {
             TransactionType::Read => DatabasePermission::TransactionRead,
             TransactionType::Write => DatabasePermission::TransactionWrite,
-            TransactionType::Schema => DatabasePermission::SchemaTypes,
+            TransactionType::Schema => DatabasePermission::TransactionSchema,
         };
         accessor.validate_has_permission(&required_permission)?;
         let transaction =

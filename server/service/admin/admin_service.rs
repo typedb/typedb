@@ -12,7 +12,7 @@ use tonic::{Request, Response, Status};
 
 use crate::{
     admin_proto,
-    authentication::SystemAccessorProfile,
+    authentication::AccessorServerPermissions,
     service::{
         action::{Action, ActionOrigin},
         grpc::IntoGrpcStatus,
@@ -82,7 +82,7 @@ impl admin_proto::type_db_admin_server::TypeDbAdmin for AdminService {
             .with_target_username(username.as_str())
             .run(|| async {
                 let credential = Credential::new_password(&password);
-                let accessor = &SystemAccessorProfile::Default;
+                let accessor = &AccessorServerPermissions::Default;
                 self.server_state
                     .users()
                     .update(accessor, &username, None, Some(credential))

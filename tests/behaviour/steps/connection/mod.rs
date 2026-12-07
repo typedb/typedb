@@ -75,7 +75,7 @@ async fn create_user(context: &mut Context, username: String, password: String, 
     let accessor = context.active_connection().cloned().expect("Expected active connection");
     let server_state = context.server_state();
     let system_accessor =
-        server_state.users().as_system_accessor(&accessor).await.expect("Failed to get system accessor");
+        server_state.users().accessor_server_permissions(&accessor).await.expect("Failed to get system accessor");
     may_error.check(
         server_state
             .users()
@@ -90,7 +90,7 @@ async fn delete_user(context: &mut Context, username: String, may_error: MayErro
     let accessor = context.active_connection().cloned().expect("Expected active connection");
     let server_state = context.server_state();
     let system_accessor =
-        server_state.users().as_system_accessor(&accessor).await.expect("Failed to get system accessor");
+        server_state.users().accessor_server_permissions(&accessor).await.expect("Failed to get system accessor");
     may_error.check(server_state.users().delete(&system_accessor, &username).await);
 }
 

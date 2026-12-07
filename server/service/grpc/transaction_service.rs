@@ -534,7 +534,7 @@ impl TransactionService {
         let db_accessor = self
             .server_state
             .users()
-            .as_database_accessor(&self.accessor, &database_name)
+            .accessor_database_permissions(&self.accessor, &database_name)
             .await
             .map_err(|err| err.into_status())?;
         let transaction = self

@@ -970,17 +970,17 @@ impl FromStr for BDDPermission {
 }
 /// Parses `mydb:my-role`.
 #[derive(Debug, Parameter)]
-#[param(name = "schema_defined_role", regex = r"[a-z0-9_-]+:[a-z0-9_-]+")]
-pub struct SchemaDefinedRoleParam {
+#[param(name = "database_rbac_role", regex = r"[a-z0-9_-]+:[a-z0-9_-]+")]
+pub struct DatabaseRBACRoleParam {
     pub database: String,
     pub role: String,
 }
 
-impl FromStr for SchemaDefinedRoleParam {
+impl FromStr for DatabaseRBACRoleParam {
     type Err = String;
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let (database, role) =
-            s.split_once(':').ok_or_else(|| format!("Invalid `SchemaDefinedRoleParam` (expected 'db:role'): {s}"))?;
+            s.split_once(':').ok_or_else(|| format!("Invalid `DatabaseRBACRoleParam` (expected 'db:role'): {s}"))?;
         Ok(Self { database: database.to_owned(), role: role.to_owned() })
     }
 }

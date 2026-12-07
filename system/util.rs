@@ -24,7 +24,7 @@ pub mod transaction_util {
         snapshot::{SchemaSnapshot, WriteSnapshot},
     };
 
-    pub struct TxManagers {
+    pub struct TxnManagers {
         pub type_manager: Arc<TypeManager>,
         pub thing_manager: Arc<ThingManager>,
         pub function_manager: Arc<FunctionManager>,
@@ -80,7 +80,7 @@ pub mod transaction_util {
 
         pub fn write_transaction<T>(
             &self,
-            fn_: impl FnOnce(WriteSnapshot<WALClient>, TxManagers) -> (T, Arc<WriteSnapshot<WALClient>>),
+            fn_: impl FnOnce(WriteSnapshot<WALClient>, TxnManagers) -> (T, Arc<WriteSnapshot<WALClient>>),
         ) -> (TransactionProfile, Result<T, DataCommitError>) {
             let TransactionWrite {
                 snapshot,
@@ -92,7 +92,7 @@ pub mod transaction_util {
                 transaction_options,
                 profile,
             } = TransactionWrite::open(self.database.clone(), TransactionOptions::default()).unwrap();
-            let tx_managers = TxManagers {
+            let txn_managers = TxnManagers {
                 type_manager: type_manager.clone(),
                 thing_manager: thing_manager.clone(),
                 function_manager: function_manager.clone(),
@@ -100,7 +100,7 @@ pub mod transaction_util {
             };
             let snapshot =
                 Arc::try_unwrap(snapshot).unwrap_or_else(|_| panic!("Expected unique ownership of snapshot"));
-            let (result, snapshot) = fn_(snapshot, tx_managers);
+            let (result, snapshot) = fn_(snapshot, txn_managers);
             let tx = TransactionWrite::from_parts(
                 snapshot,
                 type_manager,
@@ -128,14 +128,11 @@ pub mod query_util {
         ExecutionInterrupt,
         pipeline::stage::{ExecutionContext, StageIterator},
     };
-    use query::{
-        error::QueryError,
-        given_rows::{GivenRowEntry, GivenRowsSimple},
-    };
+    use query::{error::QueryError, given_rows::GivenRowsSimple};
     use storage::{durability_client::WALClient, snapshot::WriteSnapshot};
     use typeql::query::Pipeline;
 
-    use crate::util::{answer_util::collect_answer, transaction_util::TxManagers};
+    use crate::util::{answer_util::collect_answer, transaction_util::TxnManagers};
 
     pub fn execute_read_pipeline(
         tx: TransactionRead<WALClient>,
@@ -147,11 +144,11 @@ pub mod query_util {
 
     pub fn execute_write_pipeline(
         snapshot: WriteSnapshot<WALClient>,
-        tx_managers: &TxManagers,
+        txn_managers: &TxnManagers,
         pipeline: Pipeline,
         source_query: &str,
     ) -> (Result<Vec<HashMap<String, VariableValue<'static>>>, Box<QueryError>>, Arc<WriteSnapshot<WALClient>>) {
-        execute_write_pipeline_with_given(snapshot, tx_managers, pipeline, source_query, None)
+        execute_write_pipeline_with_given(snapshot, txn_managers, pipeline, source_query, None)
     }
 
     pub fn execute_read_pipeline_with_given(
@@ -203,16 +200,16 @@ pub mod query_util {
 
     pub fn execute_write_pipeline_with_given(
         snapshot: WriteSnapshot<WALClient>,
-        tx_managers: &TxManagers,
+        txn_managers: &TxnManagers,
         pipeline: Pipeline,
         source_query: &str,
         given_rows: Option<GivenRowsSimple>,
     ) -> (Result<Vec<HashMap<String, VariableValue<'static>>>, Box<QueryError>>, Arc<WriteSnapshot<WALClient>>) {
-        let prepared_pipeline = match tx_managers.query_manager.prepare_write_pipeline(
+        let prepared_pipeline = match txn_managers.query_manager.prepare_write_pipeline(
             snapshot,
-            &tx_managers.type_manager,
-            tx_managers.thing_manager.clone(),
-            tx_managers.function_manager.clone(),
+            &txn_managers.type_manager,
+            txn_managers.thing_manager.clone(),
+            txn_managers.function_manager.clone(),
             &pipeline,
             given_rows,
             source_query,

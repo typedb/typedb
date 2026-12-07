@@ -26,7 +26,7 @@ use typedb_protocol::{
 };
 
 use crate::{
-    authentication::{Accessor, DatabaseAccessorProfile},
+    authentication::{Accessor, AccessorDatabasePermissions},
     error::LocalServerStateError,
     service::{
         TransactionType,
@@ -199,13 +199,13 @@ impl DatabaseExportService {
     async fn open_transaction(&self) -> Result<TransactionRead<WALClient>, Status> {
         // Verify we have ManageDatabases, then run as Default
         let system_accessor =
-            self.server_state.users().as_system_accessor(&self.accessor).await.map_err(|err| err.into_status())?;
+            self.server_state.users().accessor_server_permissions(&self.accessor).await.map_err(|err| err.into_status())?;
         system_accessor.validate_has_permission(&SystemPermission::ManageDatabases).map_err(|err| err.into_status())?;
         let opened = self
             .server_state
             .transactions()
             .open(
-                &DatabaseAccessorProfile::Default,
+                &AccessorDatabasePermissions::Default,
                 &self.database_name,
                 TransactionType::Read,
                 Self::transaction_options(),

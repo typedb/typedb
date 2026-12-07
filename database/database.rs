@@ -49,7 +49,6 @@ use function::{FunctionError, function_cache::FunctionCache};
 use itertools::Itertools;
 use options::MvccCleanupStrategy;
 use query::query_cache::QueryCache;
-use rand::RngCore;
 use resource::constants::database::{CHECKPOINT_INTERVAL, CLEANUP_WAKEUP_INTERVAL, STATISTICS_UPDATE_INTERVAL};
 use serde::{Deserialize, Serialize};
 use storage::{
@@ -86,10 +85,10 @@ pub(super) struct Schema {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Eq, PartialEq, Ord, PartialOrd, Hash)]
 #[serde(transparent)]
-pub struct DatabaseUid(u64);
+pub struct DatabaseId(u64);
 
-impl DatabaseUid {
-    pub fn new(id: u64) -> DatabaseUid {
+impl DatabaseId {
+    pub fn new(id: u64) -> DatabaseId {
         Self(id)
     }
 
@@ -97,7 +96,7 @@ impl DatabaseUid {
         // Deterministic DatabaseID based on name, until we have the machinery to use a random u64 in cluster.
         let mut hasher = Xxh3::with_seed(0); // DO NOT CHANGE SEED!
         hasher.update(name.as_bytes());
-        DatabaseUid(hasher.digest())
+        DatabaseId(hasher.digest())
     }
 
     pub fn as_u64(&self) -> u64 {
@@ -227,7 +226,7 @@ impl<D> Database<D> {
         self.name.clone()
     }
 
-    pub fn database_id(&self) -> DatabaseUid {
+    pub fn database_id(&self) -> DatabaseId {
         self.properties.database_id
     }
 

@@ -219,7 +219,7 @@ impl Context {
             for database_name in state.databases().all().await.unwrap() {
                 state
                     .databases()
-                    .delete(&server::authentication::SystemAccessorProfile::Default, &database_name)
+                    .delete(&server::authentication::AccessorServerPermissions::Default, &database_name)
                     .await
                     .unwrap();
             }

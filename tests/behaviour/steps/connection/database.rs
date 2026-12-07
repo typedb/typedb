@@ -18,7 +18,7 @@ async fn server_create_database(
     name: String,
     may_error: params::MayError,
 ) {
-    let system_accessor = state.users().as_system_accessor(accessor).await.expect("Failed to get system accessor");
+    let system_accessor = state.users().accessor_server_permissions(accessor).await.expect("Failed to get system accessor");
     may_error.check(state.databases().create(&system_accessor, &name).await);
 }
 
@@ -28,7 +28,7 @@ async fn server_delete_database(
     name: String,
     may_error: params::MayError,
 ) {
-    let system_accessor = state.users().as_system_accessor(accessor).await.expect("Failed to get system accessor");
+    let system_accessor = state.users().accessor_server_permissions(accessor).await.expect("Failed to get system accessor");
     may_error.check(state.databases().delete(&system_accessor, &name).await);
 }
 
@@ -71,7 +71,7 @@ pub async fn connection_reset_database(context: &mut Context, name: String) {
     }
     let state = context.server_state();
     let accessor = context.active_connection().unwrap();
-    let system_accessor = state.users().as_system_accessor(accessor).await.expect("Failed to get system accessor");
+    let system_accessor = state.users().accessor_server_permissions(accessor).await.expect("Failed to get system accessor");
     if state.databases().contains(&name).await.unwrap() {
         state.databases().delete(&system_accessor, &name).await.unwrap();
     }

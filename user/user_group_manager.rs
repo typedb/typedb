@@ -10,7 +10,7 @@ use database::Database;
 use storage::durability_client::WALClient;
 use system::{
     concepts::{User, UserGroup},
-    repositories::{SystemDBError, user_group_repository},
+    repositories::{SystemDBError, user_group_repository, user_repository},
     util::transaction_util::TransactionUtil,
 };
 
@@ -51,8 +51,8 @@ impl UserGroupManager {
         }
         let result = self
             .transaction_util
-            .write_transaction(|snapshot, tx_managers| {
-                user_group_repository::create(snapshot, &tx_managers, group_name)
+            .write_transaction(|snapshot, txn_managers| {
+                user_group_repository::create(snapshot, &txn_managers, group_name)
             })
             .1;
         match result {
@@ -69,8 +69,8 @@ impl UserGroupManager {
         // Delete all memberships first (there may be 0, which is fine).
         let memberships_result = self
             .transaction_util
-            .write_transaction(|snapshot, tx_managers| {
-                user_group_repository::delete_memberships(snapshot, &tx_managers, group_name)
+            .write_transaction(|snapshot, txn_managers| {
+                user_group_repository::delete_memberships(snapshot, &txn_managers, group_name)
             })
             .1;
         match memberships_result {
@@ -83,8 +83,8 @@ impl UserGroupManager {
         // Then delete the group entity.
         let group_result = self
             .transaction_util
-            .write_transaction(|snapshot, tx_managers| {
-                user_group_repository::delete_group(snapshot, &tx_managers, group_name)
+            .write_transaction(|snapshot, txn_managers| {
+                user_group_repository::delete_group(snapshot, &txn_managers, group_name)
             })
             .1;
         match group_result {
@@ -97,8 +97,8 @@ impl UserGroupManager {
     pub fn add_member(&self, group_name: &str, username: &str) -> Result<(), UserGroupMemberError> {
         let result = self
             .transaction_util
-            .write_transaction(|snapshot, tx_managers| {
-                user_group_repository::add_member(snapshot, &tx_managers, group_name, username)
+            .write_transaction(|snapshot, txn_managers| {
+                user_group_repository::add_member(snapshot, &txn_managers, group_name, username)
             })
             .1;
         match result {
@@ -109,7 +109,7 @@ impl UserGroupManager {
                 }
                 let user_exists = self
                     .transaction_util
-                    .read_transaction(|tx| user_group_repository::user_exists(tx, username))
+                    .read_transaction(|tx| user_repository::exists(tx, username))
                     .map_err(|_| UserGroupMemberError::Unexpected {})?;
                 if !user_exists {
                     return Err(UserGroupMemberError::UserNotFound {});
@@ -125,8 +125,8 @@ impl UserGroupManager {
     pub fn remove_member(&self, group_name: &str, username: &str) -> Result<(), UserGroupMemberError> {
         let result = self
             .transaction_util
-            .write_transaction(|snapshot, tx_managers| {
-                user_group_repository::remove_member(snapshot, &tx_managers, group_name, username)
+            .write_transaction(|snapshot, txn_managers| {
+                user_group_repository::remove_member(snapshot, &txn_managers, group_name, username)
             })
             .1;
         match result {

@@ -58,8 +58,8 @@ impl UserManager {
         }
         let create_result = self
             .transaction_util
-            .write_transaction(|snapshot, tx_managers| {
-                user_repository::create(snapshot, &tx_managers, user, credential, user_uuid, credential_uuid)
+            .write_transaction(|snapshot, txn_managers| {
+                user_repository::create(snapshot, &txn_managers, user, credential, user_uuid, credential_uuid)
             })
             .1;
         match create_result {
@@ -81,8 +81,8 @@ impl UserManager {
 
         let update_result = self
             .transaction_util
-            .write_transaction(|snapshot, tx_managers| {
-                user_repository::update(snapshot, &tx_managers, username, user, credential)
+            .write_transaction(|snapshot, txn_managers| {
+                user_repository::update(snapshot, &txn_managers, username, user, credential)
             })
             .1;
         match update_result {
@@ -102,7 +102,7 @@ impl UserManager {
         // TODO: Clean up memberships, permissions & role-assignments
         let delete_result = self
             .transaction_util
-            .write_transaction(|snapshot, tx_managers| user_repository::delete(snapshot, &tx_managers, username))
+            .write_transaction(|snapshot, txn_managers| user_repository::delete(snapshot, &txn_managers, username))
             .1;
         match delete_result {
             Ok(Ok(())) => Ok(()),

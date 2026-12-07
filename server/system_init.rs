@@ -9,7 +9,7 @@ use database::{
     Database,
     transaction::{CommitIntent, SchemaCommitIntent},
 };
-use error::TypeDBError;
+use encoding::value::label::Label;
 use resource::{
     constants::server::{DEFAULT_USER_NAME, DEFAULT_USER_PASSWORD, SYSTEM_SCHEMA_VERSION_MARKER},
     internal_database_prefix,
@@ -19,12 +19,12 @@ use storage::durability_client::WALClient;
 use system::{
     concepts::{Credential, PasswordHash, User},
     repositories::SCHEMA,
-    util::{query_util::execute_read_pipeline, transaction_util::TransactionUtil},
+    util::transaction_util::TransactionUtil,
 };
 
 use crate::{
-    authentication::SystemAccessorProfile,
-    error::{ArcServerStateError, LocalServerStateError},
+    authentication::AccessorServerPermissions,
+    error::{ArcServerStateError, LocalServerStateError, arc_server_state_err},
     state::ServerState,
 };
 
@@ -44,7 +44,7 @@ pub async fn initialise_system_database_schema(server_state: &ServerState) -> Re
         .get_unrestricted(SYSTEM_DB)
         .await?
         .expect("Critical: system database must exist before schema initialisation");
-    if is_schema_upto_date(db.clone()) {
+    if is_schema_up_to_date(db.clone())? {
         return Ok(());
     }
     let (mut transaction_profile, commit_intent_opt) = get_system_database_schema_commit_intent(db.clone())?;
@@ -54,12 +54,12 @@ pub async fn initialise_system_database_schema(server_state: &ServerState) -> Re
         transaction_profile.set_commit_profile(commit_profile);
         result?;
     }
-    debug_assert!(is_schema_upto_date(db));
+    debug_assert!(is_schema_up_to_date(db).unwrap() == true);
     Ok(())
 }
 
 pub async fn initialise_default_user(server_state: &ServerState) -> Result<(), ArcServerStateError> {
-    let accessor = SystemAccessorProfile::Default;
+    let accessor = AccessorServerPermissions::Default;
     let exists = server_state.users().contains(&accessor, DEFAULT_USER_NAME).await?;
     if !exists {
         server_state
@@ -76,30 +76,15 @@ pub async fn initialise_default_user(server_state: &ServerState) -> Result<(), A
     Ok(())
 }
 
-pub fn is_schema_upto_date(db: Arc<Database<WALClient>>) -> bool {
+pub fn is_schema_up_to_date(db: Arc<Database<WALClient>>) -> Result<bool, ArcServerStateError> {
     let tx_util = TransactionUtil::new(db);
     tx_util.read_transaction(|tx| {
-        let unexpected_error_msg = "An unexpected error occurred when establishing schema version";
-        let query_str = format!("match $t label {SYSTEM_SCHEMA_VERSION_MARKER};");
-        let query = typeql::parse_query(query_str.as_str()).expect(unexpected_error_msg);
-        let (_tx, result) = execute_read_pipeline(tx, query.into_structure().into_pipeline(), query_str.as_str());
-        match result {
-            Ok(rows) => {
-                debug_assert!(rows.len() <= 1);
-                rows.len() >= 1
-            }
-            Err(query_error) => {
-                use compiler::annotation::AnnotationError;
-                use query::error::QueryError;
-                if let QueryError::Annotation { typedb_source: annotation_err, .. } = &*query_error {
-                    if let AnnotationError::TypeInference { .. } = annotation_err {
-                        return false;
-                    }
-                }
-                // Panic because this is totally unexpected
-                panic!("{unexpected_error_msg}: {}", query_error.format_description());
-            }
-        }
+        let marker_label = Label::build(SYSTEM_SCHEMA_VERSION_MARKER, None);
+        let marker_entity_opt =
+            tx.type_manager.get_entity_type(&*tx.snapshot, &marker_label).map_err(|typedb_source| {
+                arc_server_state_err(LocalServerStateError::ErrorCheckingSchemaVersion { typedb_source })
+            })?;
+        Ok(marker_entity_opt.is_some())
     })
 }
 

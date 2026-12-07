@@ -11,19 +11,16 @@ use std::{
 };
 
 use async_trait::async_trait;
-use database::{database::DatabaseUid, database_manager::DatabaseManager};
+use database::{database::DatabaseId, database_manager::DatabaseManager};
 use resource::constants::server::DEFAULT_USER_NAME;
-use system::concepts::{Credential, DatabasePermission, Grantee, SchemaDefinedRole, SystemPermission, User, UserGroup};
-use user::{
-    errors::PermissionManagementError, permission_manager::PermissionManager, user_group_manager::UserGroupManager,
-    user_manager::UserManager,
-};
+use system::concepts::{Credential, DatabasePermission, DatabaseRBACRole, Grantee, SystemPermission, User, UserGroup};
+use user::{permission_manager::PermissionManager, user_group_manager::UserGroupManager, user_manager::UserManager};
 use uuid::Uuid;
 
 use super::TransactionOperator;
 use crate::{
     authentication::{
-        Accessor, DatabaseAccessorProfile, SystemAccessorProfile,
+        Accessor, AccessorDatabasePermissions, AccessorServerPermissions,
         credential_verifier::CredentialVerifier,
         session::{UserDatabasePermissions, UserSession, UserSystemPermissions},
         token_manager::TokenManager,
@@ -37,15 +34,15 @@ use crate::{
 pub trait UserOperator: Debug + Send + Sync {
     fn is_initialised(&self) -> bool;
 
-    async fn all(&self, accessor: &SystemAccessorProfile) -> Result<Vec<User>, ArcServerStateError>;
+    async fn all(&self, accessor: &AccessorServerPermissions) -> Result<Vec<User>, ArcServerStateError>;
 
-    async fn contains(&self, accessor: &SystemAccessorProfile, name: &str) -> Result<bool, ArcServerStateError>;
+    async fn contains(&self, accessor: &AccessorServerPermissions, name: &str) -> Result<bool, ArcServerStateError>;
 
-    async fn get(&self, accessor: &SystemAccessorProfile, name: &str) -> Result<User, ArcServerStateError>;
+    async fn get(&self, accessor: &AccessorServerPermissions, name: &str) -> Result<User, ArcServerStateError>;
 
     async fn create(
         &self,
-        accessor: &SystemAccessorProfile,
+        accessor: &AccessorServerPermissions,
         user: User,
         credential: Credential,
         user_uuid: Option<Uuid>,
@@ -54,13 +51,13 @@ pub trait UserOperator: Debug + Send + Sync {
 
     async fn update(
         &self,
-        accessor: &SystemAccessorProfile,
+        accessor: &AccessorServerPermissions,
         username: &str,
         user_update: Option<User>,
         credential_update: Option<Credential>,
     ) -> Result<(), ArcServerStateError>;
 
-    async fn delete(&self, accessor: &SystemAccessorProfile, username: &str) -> Result<(), ArcServerStateError>;
+    async fn delete(&self, accessor: &AccessorServerPermissions, username: &str) -> Result<(), ArcServerStateError>;
 
     async fn verify_password(&self, username: &str, password: &str) -> Result<(), ArcServerStateError>;
 
@@ -68,44 +65,44 @@ pub trait UserOperator: Debug + Send + Sync {
 
     async fn token_get_accessor(&self, token: &str) -> Option<Accessor>;
 
-    async fn as_system_accessor(&self, accessor: &Accessor) -> Result<SystemAccessorProfile, ArcServerStateError>;
+    async fn accessor_server_permissions(&self, accessor: &Accessor) -> Result<AccessorServerPermissions, ArcServerStateError>;
 
-    async fn as_database_accessor(
+    async fn accessor_database_permissions(
         &self,
         accessor: &Accessor,
         database: &str,
-    ) -> Result<DatabaseAccessorProfile, ArcServerStateError>;
+    ) -> Result<AccessorDatabasePermissions, ArcServerStateError>;
 
     async fn list_system_permissions(
         &self,
-        accessor: &SystemAccessorProfile,
+        accessor: &AccessorServerPermissions,
         grantee: &Grantee,
     ) -> Result<HashSet<SystemPermission>, ArcServerStateError>;
 
     async fn grant_system_permission(
         &self,
-        accessor: &SystemAccessorProfile,
+        accessor: &AccessorServerPermissions,
         grantee: Grantee,
         permission: SystemPermission,
     ) -> Result<(), ArcServerStateError>;
 
     async fn revoke_system_permission(
         &self,
-        accessor: &SystemAccessorProfile,
+        accessor: &AccessorServerPermissions,
         grantee: Grantee,
         permission: SystemPermission,
     ) -> Result<(), ArcServerStateError>;
 
     async fn list_database_permissions(
         &self,
-        accessor: &SystemAccessorProfile,
+        accessor: &AccessorServerPermissions,
         grantee: &Grantee,
         database: &str,
     ) -> Result<HashSet<DatabasePermission>, ArcServerStateError>;
 
     async fn grant_database_permission(
         &self,
-        accessor: &SystemAccessorProfile,
+        accessor: &AccessorServerPermissions,
         grantee: Grantee,
         database: &str,
         permission: DatabasePermission,
@@ -113,7 +110,7 @@ pub trait UserOperator: Debug + Send + Sync {
 
     async fn revoke_database_permission(
         &self,
-        accessor: &SystemAccessorProfile,
+        accessor: &AccessorServerPermissions,
         grantee: Grantee,
         database: &str,
         permission: DatabasePermission,
@@ -121,14 +118,14 @@ pub trait UserOperator: Debug + Send + Sync {
 
     async fn list_database_roles_for(
         &self,
-        accessor: &DatabaseAccessorProfile,
+        accessor: &AccessorDatabasePermissions,
         grantee: &Grantee,
         database: &str,
-    ) -> Result<HashSet<SchemaDefinedRole>, ArcServerStateError>;
+    ) -> Result<HashSet<DatabaseRBACRole>, ArcServerStateError>;
 
     async fn grant_role(
         &self,
-        accessor: &DatabaseAccessorProfile,
+        accessor: &AccessorDatabasePermissions,
         grantee: Grantee,
         database: &str,
         role: &str,
@@ -136,7 +133,7 @@ pub trait UserOperator: Debug + Send + Sync {
 
     async fn revoke_role(
         &self,
-        accessor: &DatabaseAccessorProfile,
+        accessor: &AccessorDatabasePermissions,
         grantee: Grantee,
         database: &str,
         role: &str,
@@ -144,7 +141,7 @@ pub trait UserOperator: Debug + Send + Sync {
 
     async fn list_database_role_names_for(
         &self,
-        accessor: &DatabaseAccessorProfile,
+        accessor: &AccessorDatabasePermissions,
         grantee: &Grantee,
         database: &str,
     ) -> Result<HashSet<String>, ArcServerStateError>;
@@ -164,39 +161,45 @@ pub trait UserOperator: Debug + Send + Sync {
         &self,
         grantee: &Grantee,
         database: &str,
-    ) -> Result<HashSet<SchemaDefinedRole>, ArcServerStateError>;
+    ) -> Result<HashSet<DatabaseRBACRole>, ArcServerStateError>;
 
-    async fn all_groups(&self, accessor: &SystemAccessorProfile) -> Result<Vec<UserGroup>, ArcServerStateError>;
+    async fn all_groups(&self, accessor: &AccessorServerPermissions) -> Result<Vec<UserGroup>, ArcServerStateError>;
 
-    async fn create_group(&self, accessor: &SystemAccessorProfile, group_name: &str)
-    -> Result<(), ArcServerStateError>;
+    async fn create_group(
+        &self,
+        accessor: &AccessorServerPermissions,
+        group_name: &str,
+    ) -> Result<(), ArcServerStateError>;
 
-    async fn delete_group(&self, accessor: &SystemAccessorProfile, group_name: &str)
-    -> Result<(), ArcServerStateError>;
+    async fn delete_group(
+        &self,
+        accessor: &AccessorServerPermissions,
+        group_name: &str,
+    ) -> Result<(), ArcServerStateError>;
 
     async fn add_group_member(
         &self,
-        accessor: &SystemAccessorProfile,
+        accessor: &AccessorServerPermissions,
         group_name: &str,
         username: &str,
     ) -> Result<(), ArcServerStateError>;
 
     async fn remove_group_member(
         &self,
-        accessor: &SystemAccessorProfile,
+        accessor: &AccessorServerPermissions,
         group_name: &str,
         username: &str,
     ) -> Result<(), ArcServerStateError>;
 
     async fn list_group_members(
         &self,
-        accessor: &SystemAccessorProfile,
+        accessor: &AccessorServerPermissions,
         group_name: &str,
     ) -> Result<Vec<User>, ArcServerStateError>;
 
     async fn list_group_membership(
         &self,
-        accessor: &SystemAccessorProfile,
+        accessor: &AccessorServerPermissions,
         username: &str,
     ) -> Result<Vec<UserGroup>, ArcServerStateError>;
 }
@@ -274,11 +277,11 @@ impl LocalUserOperator {
         self.permission_manager.read().unwrap().clone().ok_or(LocalServerStateError::NotInitialised {})
     }
 
-    fn resolve_database_for_permissions(&self, database: &str) -> Result<DatabaseUid, PermissionManagementError> {
+    fn resolve_database_for_permissions(&self, database: &str) -> Result<DatabaseId, ArcServerStateError> {
         if let Some(db) = self.database_manager.database(database) {
             Ok(db.database_id())
         } else {
-            Err(PermissionManagementError::DatabaseNotFound { database: database.to_owned() })
+            Err(arc_server_state_err(LocalServerStateError::DatabaseNotFound { name: database.to_owned() }))
         }
     }
 }
@@ -289,11 +292,11 @@ impl UserOperator for LocalUserOperator {
         let Some(system_db) = self.database_manager.database_unrestricted(SYSTEM_DB) else {
             return false;
         };
-        system_init::is_schema_upto_date(system_db.clone())
+        system_init::is_schema_up_to_date(system_db.clone()).unwrap_or(false)
             && UserManager::new(system_db).contains(DEFAULT_USER_NAME).unwrap_or(false)
     }
 
-    async fn all(&self, accessor: &SystemAccessorProfile) -> Result<Vec<User>, ArcServerStateError> {
+    async fn all(&self, accessor: &AccessorServerPermissions) -> Result<Vec<User>, ArcServerStateError> {
         accessor.validate_has_permission(&SystemPermission::ManageUsers)?;
         match self.get_user_manager() {
             Ok(user_manager) => Ok(user_manager.all()),
@@ -301,8 +304,9 @@ impl UserOperator for LocalUserOperator {
         }
     }
 
-    async fn contains(&self, accessor: &SystemAccessorProfile, name: &str) -> Result<bool, ArcServerStateError> {
-        accessor.validate_has_permission(&SystemPermission::ManageUsers)?;
+    async fn contains(&self, accessor: &AccessorServerPermissions, name: &str) -> Result<bool, ArcServerStateError> {
+        let target_as_grantee = Grantee::User(User::new(name.to_owned()));
+        accessor.validate_self_or_has_permission(&target_as_grantee, &SystemPermission::ManageUsers)?;
 
         match self.get_user_manager() {
             Ok(user_manager) => match user_manager.contains(name) {
@@ -313,7 +317,7 @@ impl UserOperator for LocalUserOperator {
         }
     }
 
-    async fn get(&self, accessor: &SystemAccessorProfile, name: &str) -> Result<User, ArcServerStateError> {
+    async fn get(&self, accessor: &AccessorServerPermissions, name: &str) -> Result<User, ArcServerStateError> {
         let target_as_grantee = Grantee::User(User::new(name.to_owned()));
         accessor.validate_self_or_has_permission(&target_as_grantee, &SystemPermission::ManageUsers)?;
 
@@ -331,7 +335,7 @@ impl UserOperator for LocalUserOperator {
 
     async fn create(
         &self,
-        accessor: &SystemAccessorProfile,
+        accessor: &AccessorServerPermissions,
         user: User,
         credential: Credential,
         user_uuid: Option<Uuid>,
@@ -349,13 +353,13 @@ impl UserOperator for LocalUserOperator {
 
     async fn update(
         &self,
-        accessor: &SystemAccessorProfile,
+        accessor: &AccessorServerPermissions,
         username: &str,
         user_update: Option<User>,
         credential_update: Option<Credential>,
     ) -> Result<(), ArcServerStateError> {
         let target_as_grantee = Grantee::User(User::new(username.to_owned()));
-        accessor.validate_self_or_has_permission(&target_as_grantee, &SystemPermission::ManageUsers)?;
+        accessor.validate_self_or_super(&target_as_grantee)?;
 
         let user_manager = self.get_user_manager().map_err(arc_server_state_err)?;
         user_manager.update(username, &user_update, &credential_update).map_err(|typedb_source| {
@@ -367,7 +371,7 @@ impl UserOperator for LocalUserOperator {
         Ok(())
     }
 
-    async fn delete(&self, accessor: &SystemAccessorProfile, username: &str) -> Result<(), ArcServerStateError> {
+    async fn delete(&self, accessor: &AccessorServerPermissions, username: &str) -> Result<(), ArcServerStateError> {
         accessor.validate_has_permission(&SystemPermission::ManageUsers)?;
 
         let user_manager = self.get_user_manager().map_err(arc_server_state_err)?;
@@ -407,47 +411,45 @@ impl UserOperator for LocalUserOperator {
         self.token_manager.get_valid_token_accessor(token).await
     }
 
-    async fn as_system_accessor(&self, accessor: &Accessor) -> Result<SystemAccessorProfile, ArcServerStateError> {
+    async fn accessor_server_permissions(&self, accessor: &Accessor) -> Result<AccessorServerPermissions, ArcServerStateError> {
         match accessor {
-            Accessor::Default => Ok(SystemAccessorProfile::Default),
+            Accessor::Default => Ok(AccessorServerPermissions::Default),
             Accessor::Session(session) => {
                 let username = session.username().to_owned();
-                let permissions = session.get_system_permissions(|| {
+                let permissions = session.get_server_permissions(|| {
                     let grantee = Grantee::User(User::new(accessor.username().to_owned()));
                     let permissions = self.list_system_permissions_unrestricted(&grantee)?;
                     Ok(UserSystemPermissions { permissions })
                 })?;
-                Ok(SystemAccessorProfile::Session { username, permissions })
+                Ok(AccessorServerPermissions::Session { username, permissions })
             }
         }
     }
 
-    async fn as_database_accessor(
+    async fn accessor_database_permissions(
         &self,
         accessor: &Accessor,
         database: &str,
-    ) -> Result<DatabaseAccessorProfile, ArcServerStateError> {
+    ) -> Result<AccessorDatabasePermissions, ArcServerStateError> {
         match accessor {
-            Accessor::Default => Ok(DatabaseAccessorProfile::Default),
+            Accessor::Default => Ok(AccessorDatabasePermissions::Default),
             Accessor::Session(session) => {
                 let username = session.username().to_owned();
-                let database_id = self.resolve_database_for_permissions(database).map_err(|typedb_source| {
-                    arc_server_state_err(LocalServerStateError::PermissionReadError { typedb_source })
-                })?;
+                let database_id = self.resolve_database_for_permissions(database)?;
                 let permissions = session.get_database_permissions(&database_id, || {
                     let grantee = Grantee::User(User::new(accessor.username().to_owned()));
                     let permissions = self.list_database_permissions_unrestricted(&grantee, database)?;
                     let roles = self.list_database_roles_unrestricted(&grantee, database)?;
                     Ok(UserDatabasePermissions { permissions, roles })
                 })?;
-                Ok(DatabaseAccessorProfile::Session { username, permissions })
+                Ok(AccessorDatabasePermissions::Session { username, permissions })
             }
         }
     }
 
     async fn list_system_permissions(
         &self,
-        accessor: &SystemAccessorProfile,
+        accessor: &AccessorServerPermissions,
         grantee: &Grantee,
     ) -> Result<HashSet<SystemPermission>, ArcServerStateError> {
         accessor.validate_self_or_has_permission(grantee, &SystemPermission::ManagePermissions)?;
@@ -456,7 +458,7 @@ impl UserOperator for LocalUserOperator {
 
     async fn grant_system_permission(
         &self,
-        accessor: &SystemAccessorProfile,
+        accessor: &AccessorServerPermissions,
         grantee: Grantee,
         permission: SystemPermission,
     ) -> Result<(), ArcServerStateError> {
@@ -473,7 +475,7 @@ impl UserOperator for LocalUserOperator {
 
     async fn revoke_system_permission(
         &self,
-        accessor: &SystemAccessorProfile,
+        accessor: &AccessorServerPermissions,
         grantee: Grantee,
         permission: SystemPermission,
     ) -> Result<(), ArcServerStateError> {
@@ -490,7 +492,7 @@ impl UserOperator for LocalUserOperator {
 
     async fn list_database_permissions(
         &self,
-        accessor: &SystemAccessorProfile,
+        accessor: &AccessorServerPermissions,
         grantee: &Grantee,
         database: &str,
     ) -> Result<HashSet<DatabasePermission>, ArcServerStateError> {
@@ -500,20 +502,13 @@ impl UserOperator for LocalUserOperator {
 
     async fn grant_database_permission(
         &self,
-        accessor: &SystemAccessorProfile,
+        accessor: &AccessorServerPermissions,
         grantee: Grantee,
         database: &str,
         permission: DatabasePermission,
     ) -> Result<(), ArcServerStateError> {
         accessor.validate_has_permission(&SystemPermission::ManagePermissions)?;
-        let database_id = self.resolve_database_for_permissions(database).map_err(|typedb_source| {
-            LocalServerStateError::DatabasePermissionCannotBeGranted {
-                typedb_source,
-                grantee: grantee.clone(),
-                database: database.to_owned(),
-                permission: permission.clone(),
-            }
-        })?;
+        let database_id = self.resolve_database_for_permissions(database)?;
         let permission_manager = self.get_permission_manager().map_err(arc_server_state_err)?;
         permission_manager.grant_database_permission(&grantee, &database_id, &permission).map_err(|typedb_source| {
             arc_server_state_err(LocalServerStateError::DatabasePermissionCannotBeGranted {
@@ -527,20 +522,13 @@ impl UserOperator for LocalUserOperator {
 
     async fn revoke_database_permission(
         &self,
-        accessor: &SystemAccessorProfile,
+        accessor: &AccessorServerPermissions,
         grantee: Grantee,
         database: &str,
         permission: DatabasePermission,
     ) -> Result<(), ArcServerStateError> {
         accessor.validate_has_permission(&SystemPermission::ManagePermissions)?;
-        let database_id = self.resolve_database_for_permissions(database).map_err(|typedb_source| {
-            LocalServerStateError::DatabasePermissionCannotBeRevoked {
-                typedb_source,
-                grantee: grantee.clone(),
-                database: database.to_owned(),
-                permission: permission.clone(),
-            }
-        })?;
+        let database_id = self.resolve_database_for_permissions(database)?;
         let permission_manager = self.get_permission_manager().map_err(arc_server_state_err)?;
         permission_manager.revoke_database_permission(&grantee, &database_id, &permission).map_err(|typedb_source| {
             arc_server_state_err(LocalServerStateError::DatabasePermissionCannotBeRevoked {
@@ -554,16 +542,16 @@ impl UserOperator for LocalUserOperator {
 
     async fn list_database_roles_for(
         &self,
-        _accessor: &DatabaseAccessorProfile,
+        _accessor: &AccessorDatabasePermissions,
         _grantee: &Grantee,
         _database: &str,
-    ) -> Result<HashSet<SchemaDefinedRole>, ArcServerStateError> {
+    ) -> Result<HashSet<DatabaseRBACRole>, ArcServerStateError> {
         Err(err_rbac_unsupported_in_ce())
     }
 
     async fn grant_role(
         &self,
-        _accessor: &DatabaseAccessorProfile,
+        _accessor: &AccessorDatabasePermissions,
         _grantee: Grantee,
         _database: &str,
         _role: &str,
@@ -573,7 +561,7 @@ impl UserOperator for LocalUserOperator {
 
     async fn revoke_role(
         &self,
-        _accessor: &DatabaseAccessorProfile,
+        _accessor: &AccessorDatabasePermissions,
         _grantee: Grantee,
         _database: &str,
         _role: &str,
@@ -583,7 +571,7 @@ impl UserOperator for LocalUserOperator {
 
     async fn list_database_role_names_for(
         &self,
-        _accessor: &DatabaseAccessorProfile,
+        _accessor: &AccessorDatabasePermissions,
         _grantee: &Grantee,
         _database: &str,
     ) -> Result<HashSet<String>, ArcServerStateError> {
@@ -595,15 +583,12 @@ impl UserOperator for LocalUserOperator {
         grantee: &Grantee,
     ) -> Result<HashSet<SystemPermission>, ArcServerStateError> {
         let permission_manager = self.get_permission_manager().map_err(arc_server_state_err)?;
-        permission_manager
-            .list_system_permissions(&grantee)
-            .map_err(|typedb_source| {
-                arc_server_state_err(LocalServerStateError::SystemPermissionsCannotBeListed {
-                    typedb_source,
-                    grantee: grantee.clone(),
-                })
+        permission_manager.list_system_permissions(&grantee).map_err(|typedb_source| {
+            arc_server_state_err(LocalServerStateError::SystemPermissionsCannotBeListed {
+                typedb_source,
+                grantee: grantee.clone(),
             })
-            .map(|perms| perms.into_iter().map(SystemPermission::from).collect())
+        })
     }
 
     fn list_database_permissions_unrestricted(
@@ -611,46 +596,39 @@ impl UserOperator for LocalUserOperator {
         grantee: &Grantee,
         database: &str,
     ) -> Result<HashSet<DatabasePermission>, ArcServerStateError> {
-        let database_id = self.resolve_database_for_permissions(database).map_err(|typedb_source| {
-            LocalServerStateError::DatabasePermissionsCannotBeListed {
+        let database_id = self.resolve_database_for_permissions(database)?;
+        let permission_manager = self.get_permission_manager().map_err(arc_server_state_err)?;
+        permission_manager.list_database_permissions(&grantee, &database_id).map_err(|typedb_source| {
+            arc_server_state_err(LocalServerStateError::DatabasePermissionsCannotBeListed {
                 typedb_source,
                 grantee: grantee.clone(),
                 database: database.to_owned(),
-            }
-        })?;
-        let permission_manager = self.get_permission_manager().map_err(arc_server_state_err)?;
-        permission_manager
-            .list_database_permissions(&grantee, &database_id)
-            .map_err(|typedb_source| {
-                arc_server_state_err(LocalServerStateError::DatabasePermissionsCannotBeListed {
-                    typedb_source,
-                    grantee: grantee.clone(),
-                    database: database.to_owned(),
-                })
             })
-            .map(|perms| perms.into_iter().map(DatabasePermission::from).collect())
+        })
     }
 
     fn list_database_roles_unrestricted(
         &self,
         _grantee: &Grantee,
         _database: &str,
-    ) -> Result<HashSet<SchemaDefinedRole>, ArcServerStateError> {
+    ) -> Result<HashSet<DatabaseRBACRole>, ArcServerStateError> {
         // Since this is an internal call, we return an empty hashset for internal machinery to keep working.
         Ok(HashSet::new())
     }
 
-    async fn all_groups(&self, accessor: &SystemAccessorProfile) -> Result<Vec<UserGroup>, ArcServerStateError> {
-        accessor.validate_has_permission(&SystemPermission::ManageUsers)?;
+    async fn all_groups(&self, accessor: &AccessorServerPermissions) -> Result<Vec<UserGroup>, ArcServerStateError> {
+        // UserGroups is under ManagePermissions to avoid privilege escalation.
+        accessor.validate_has_permission(&SystemPermission::ManagePermissions)?;
         Ok(self.get_user_group_manager().map_err(arc_server_state_err)?.all())
     }
 
     async fn create_group(
         &self,
-        accessor: &SystemAccessorProfile,
+        accessor: &AccessorServerPermissions,
         group_name: &str,
     ) -> Result<(), ArcServerStateError> {
-        accessor.validate_has_permission(&SystemPermission::ManageUsers)?;
+        // UserGroups is under ManagePermissions to avoid privilege escalation.
+        accessor.validate_has_permission(&SystemPermission::ManagePermissions)?;
         self.get_user_group_manager().map_err(arc_server_state_err)?.create(group_name).map_err(|typedb_source| {
             arc_server_state_err(LocalServerStateError::UserGroupCannotBeCreated {
                 typedb_source,
@@ -661,10 +639,10 @@ impl UserOperator for LocalUserOperator {
 
     async fn delete_group(
         &self,
-        accessor: &SystemAccessorProfile,
+        accessor: &AccessorServerPermissions,
         group_name: &str,
     ) -> Result<(), ArcServerStateError> {
-        accessor.validate_has_permission(&SystemPermission::ManageUsers)?;
+        accessor.validate_has_permission(&SystemPermission::ManagePermissions)?;
         self.get_user_group_manager().map_err(arc_server_state_err)?.delete(group_name).map_err(|typedb_source| {
             arc_server_state_err(LocalServerStateError::UserGroupCannotBeDeleted {
                 typedb_source,
@@ -675,11 +653,11 @@ impl UserOperator for LocalUserOperator {
 
     async fn add_group_member(
         &self,
-        accessor: &SystemAccessorProfile,
+        accessor: &AccessorServerPermissions,
         group_name: &str,
         username: &str,
     ) -> Result<(), ArcServerStateError> {
-        accessor.validate_has_permission(&SystemPermission::ManageUsers)?;
+        accessor.validate_has_permission(&SystemPermission::ManagePermissions)?;
         self.get_user_group_manager().map_err(arc_server_state_err)?.add_member(group_name, username).map_err(
             |typedb_source| {
                 arc_server_state_err(LocalServerStateError::UserGroupMemberCannotBeAdded {
@@ -693,11 +671,11 @@ impl UserOperator for LocalUserOperator {
 
     async fn remove_group_member(
         &self,
-        accessor: &SystemAccessorProfile,
+        accessor: &AccessorServerPermissions,
         group_name: &str,
         username: &str,
     ) -> Result<(), ArcServerStateError> {
-        accessor.validate_has_permission(&SystemPermission::ManageUsers)?;
+        accessor.validate_has_permission(&SystemPermission::ManagePermissions)?;
         self.get_user_group_manager().map_err(arc_server_state_err)?.remove_member(group_name, username).map_err(
             |typedb_source| {
                 arc_server_state_err(LocalServerStateError::UserGroupMemberCannotBeRemoved {
@@ -711,10 +689,10 @@ impl UserOperator for LocalUserOperator {
 
     async fn list_group_members(
         &self,
-        accessor: &SystemAccessorProfile,
+        accessor: &AccessorServerPermissions,
         group_name: &str,
     ) -> Result<Vec<User>, ArcServerStateError> {
-        accessor.validate_has_permission(&SystemPermission::ManageUsers)?;
+        accessor.validate_has_permission(&SystemPermission::ManagePermissions)?;
         self.get_user_group_manager().map_err(arc_server_state_err)?.list_members(group_name).map_err(|typedb_source| {
             arc_server_state_err(LocalServerStateError::UserGroupMembersCannotBeListed {
                 typedb_source,
@@ -725,12 +703,12 @@ impl UserOperator for LocalUserOperator {
 
     async fn list_group_membership(
         &self,
-        accessor: &SystemAccessorProfile,
+        accessor: &AccessorServerPermissions,
         username: &str,
     ) -> Result<Vec<UserGroup>, ArcServerStateError> {
         accessor.validate_self_or_has_permission(
             &Grantee::User(User::new(username.to_owned())),
-            &SystemPermission::ManageUsers,
+            &SystemPermission::ManagePermissions,
         )?;
         self.get_user_group_manager().map_err(arc_server_state_err)?.list_membership(username).map_err(
             |typedb_source| {

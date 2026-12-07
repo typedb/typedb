@@ -21,7 +21,6 @@ from_request_parts_impl!(UserGroupPath { group_name: String });
 /// Examples:
 ///   `{ "type": "manageUsers" }`
 ///   `{ "type": "txRead", "database": "social" }`
-///   `{ "type": "hasRole", "database": "social", "role": "analyst" }`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum PermissionPayload {
@@ -30,8 +29,7 @@ pub enum PermissionPayload {
     ManagePermissions,
     TxRead { database: String },
     TxWrite { database: String },
-    ModifyTypes { database: String },
-    ModifyRoles { database: String },
+    TxSchema { database: String },
     ManageRoles { database: String },
 }
 
@@ -53,8 +51,7 @@ pub(crate) fn encode_database_permission(permission: DatabasePermission, databas
     match permission {
         DatabasePermission::TransactionRead => PermissionPayload::TxRead { database },
         DatabasePermission::TransactionWrite => PermissionPayload::TxWrite { database },
-        DatabasePermission::SchemaTypes => PermissionPayload::ModifyTypes { database },
-        DatabasePermission::SchemaRoles => PermissionPayload::ModifyRoles { database },
+        DatabasePermission::TransactionSchema => PermissionPayload::TxSchema { database },
         DatabasePermission::ManageRoles => PermissionPayload::ManageRoles { database },
     }
 }

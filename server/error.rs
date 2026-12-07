@@ -170,8 +170,9 @@ typedb_error! {
         UserGroupMembersCannotBeListed(42, "Unable to list members of user group '{group_name}'.", typedb_source: UserGroupMemberError, group_name: String),
         UserGroupMembershipCannotBeListed(43, "Unable to list group membership of '{username}'.", typedb_source: UserGroupMemberError, username: String),
 
-        PermissionReadError(100, "An error occurred while reading checking permissions.", typedb_source: PermissionManagementError),
+        PermissionReadError(100, "An error occurred while reading permissions.", typedb_source: PermissionManagementError),
         PermissionDenied(101, "The user '{accessor}' does not have the required permission '{permission}' to perform this operation. You may need to re-authenticate for changes to take effect.", accessor: String, permission: PermissionRequirement),
+        ErrorCheckingSchemaVersion(102, "An error occurred while checking the system schema version.", typedb_source: Box<ConceptReadError>),
     }
 }
 
@@ -195,9 +196,10 @@ impl ServerStateError for LocalServerStateError {
             Self::UserCannotBeUpdated { typedb_source: UserUpdateError::UserNotFound { .. } }
             | Self::UserCannotBeDeleted { typedb_source: UserDeleteError::UserNotFound { .. } } => NotFound,
 
-            Self::ConceptReadError { .. } | Self::FunctionReadError { .. } | Self::PermissionReadError { .. } => {
-                Internal
-            }
+            Self::ErrorCheckingSchemaVersion { .. }
+            | Self::ConceptReadError { .. }
+            | Self::FunctionReadError { .. }
+            | Self::PermissionReadError { .. } => Internal,
 
             Self::DatabaseSchemaCommitFailed { .. }
             | Self::DatabaseDataCommitFailed { .. }
@@ -341,6 +343,7 @@ impl ServerStateError for LocalServerStateError {
                 DatabaseImportServiceError::ImportClosed { .. }
                 | DatabaseImportServiceError::ShutdownInterrupt { .. } => System,
             },
+            Self::ErrorCheckingSchemaVersion { typedb_source } => concept_read_origin(typedb_source),
             Self::ConceptReadError { typedb_source } => concept_read_origin(typedb_source),
             Self::FunctionReadError { typedb_source } => function_read_origin(typedb_source),
             Self::PermissionReadError { .. } => System,
@@ -521,8 +524,7 @@ fn permission_management_origin(error: &PermissionManagementError) -> ErrorOrigi
         PermissionManagementError::UnexpectedSystemDB { .. }
         | PermissionManagementError::UnexpectedDataCommit { .. }
         | PermissionManagementError::UnexpectedNoRowsUpdated { .. } => ErrorOrigin::System,
-        PermissionManagementError::DatabaseNotFound { .. }
-        | PermissionManagementError::RoleNotFound { .. }
+        PermissionManagementError::RoleNotFound { .. }
         | PermissionManagementError::GranteeNotFound { .. }
         | PermissionManagementError::GranteeDidNotHaveRevokedSystemPermission { .. }
         | PermissionManagementError::GranteeDidNotHaveRevokedDatabasePermission { .. }
@@ -556,6 +558,7 @@ pub fn arc_server_state_err<E: ServerStateError + Send + Sync + 'static>(e: E) -
 
 #[derive(Debug, Clone)]
 pub enum PermissionRequirement {
+    SuperAdmin,
     System(SystemPermission),
     Database(DatabasePermission),
 }
@@ -563,6 +566,7 @@ pub enum PermissionRequirement {
 impl fmt::Display for PermissionRequirement {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
+            PermissionRequirement::SuperAdmin => f.write_str("super-admin"),
             PermissionRequirement::System(inner) => fmt::Display::fmt(inner, f),
             PermissionRequirement::Database(inner) => fmt::Display::fmt(inner, f),
         }

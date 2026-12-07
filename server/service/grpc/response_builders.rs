@@ -447,11 +447,8 @@ pub(crate) mod permissions {
             DatabasePermission::TransactionWrite => {
                 permission::Permission::TxWrite(permission::TransactionWrite { database: db })
             }
-            DatabasePermission::SchemaTypes => {
-                permission::Permission::SchemaTypes(permission::SchemaTypes { database: db })
-            }
-            DatabasePermission::SchemaRoles => {
-                permission::Permission::SchemaRoles(permission::SchemaRoles { database: db })
+            DatabasePermission::TransactionSchema => {
+                permission::Permission::TxSchema(permission::TransactionSchema { database: db })
             }
             DatabasePermission::ManageRoles => {
                 permission::Permission::ManageRoles(permission::ManageRoles { database: db })

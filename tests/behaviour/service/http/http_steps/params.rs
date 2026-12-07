@@ -352,8 +352,7 @@ impl FromStr for BDDPermission {
                 match kind {
                     "transaction-read" => PermissionPayload::TxRead { database },
                     "transaction-write" => PermissionPayload::TxWrite { database },
-                    "schema-types" => PermissionPayload::ModifyTypes { database },
-                    "schema-roles" => PermissionPayload::ModifyRoles { database },
+                    "transaction-schema" => PermissionPayload::TxSchema { database },
                     "manage-roles" => PermissionPayload::ManageRoles { database },
                     other => return Err(format!("Unknown database permission: {other}")),
                 }

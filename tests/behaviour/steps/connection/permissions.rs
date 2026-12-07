@@ -6,8 +6,8 @@
 
 use cucumber::gherkin::Step;
 use macro_rules_attribute::apply;
-use params::{BDDPermission, HasOrDoesnt, MayError, SchemaDefinedRoleParam};
-use server::authentication::SystemAccessorProfile;
+use params::{BDDPermission, DatabaseRBACRoleParam, HasOrDoesnt, MayError};
+use server::authentication::AccessorServerPermissions;
 use system::concepts::{Grantee, User, UserGroup};
 
 use crate::{Context, generic_step};
@@ -26,7 +26,7 @@ async fn user_has_permission(
             let permissions = context
                 .server_state()
                 .users()
-                .list_system_permissions(&SystemAccessorProfile::Default, &grantee)
+                .list_system_permissions(&AccessorServerPermissions::Default, &grantee)
                 .await
                 .expect("Failed to list system permissions");
             has_or_doesnt.check_contains(&permissions, expected);
@@ -35,7 +35,7 @@ async fn user_has_permission(
             let permissions = context
                 .server_state()
                 .users()
-                .list_database_permissions(&SystemAccessorProfile::Default, &grantee, database)
+                .list_database_permissions(&AccessorServerPermissions::Default, &grantee, database)
                 .await
                 .expect("Failed to list database permissions");
             has_or_doesnt.check_contains(&permissions, expected);
@@ -55,7 +55,7 @@ async fn grant_user_permission(
     let grantee = Grantee::User(User::new(username));
     let server_state = context.server_state();
     let system_accessor =
-        server_state.users().as_system_accessor(&accessor).await.expect("Failed to get system accessor");
+        server_state.users().accessor_server_permissions(&accessor).await.expect("Failed to get system accessor");
     let result = match permission {
         BDDPermission::System(perm) => {
             server_state.users().grant_system_permission(&system_accessor, grantee, perm).await
@@ -79,7 +79,7 @@ async fn ungrant_user_permission(
     let grantee = Grantee::User(User::new(username));
     let server_state = context.server_state();
     let system_accessor =
-        server_state.users().as_system_accessor(&accessor).await.expect("Failed to get system accessor");
+        server_state.users().accessor_server_permissions(&accessor).await.expect("Failed to get system accessor");
     let result = match permission {
         BDDPermission::System(perm) => {
             server_state.users().revoke_system_permission(&system_accessor, grantee, perm).await
@@ -110,12 +110,12 @@ async fn rbac_role_has_access_on_type(
 }
 
 #[apply(generic_step)]
-#[step(expr = "user {string} {has_or_doesnt} database role: {schema_defined_role}")]
+#[step(expr = "user {string} {has_or_doesnt} database role: {database_rbac_role}")]
 async fn user_has_database_role(
     _context: &mut Context,
     _username: String,
     _has_or_doesnt: HasOrDoesnt,
-    _role: SchemaDefinedRoleParam,
+    _role: DatabaseRBACRoleParam,
 ) {
     unreachable!("No RBAC roles in core")
 }
@@ -127,22 +127,22 @@ async fn rbac_role_exists(_context: &mut Context, _role_name: String, _expected_
 }
 
 #[apply(generic_step)]
-#[step(expr = "grant user {string} database role: {schema_defined_role}{may_error}")]
+#[step(expr = "grant user {string} database role: {database_rbac_role}{may_error}")]
 async fn grant_user_database_role(
     _context: &mut Context,
     _username: String,
-    _role: SchemaDefinedRoleParam,
+    _role: DatabaseRBACRoleParam,
     _may_error: MayError,
 ) {
     unreachable!("No RBAC roles in core")
 }
 
 #[apply(generic_step)]
-#[step(expr = "ungrant user {string} database role: {schema_defined_role}{may_error}")]
+#[step(expr = "ungrant user {string} database role: {database_rbac_role}{may_error}")]
 async fn ungrant_user_database_role(
     _context: &mut Context,
     _username: String,
-    _role: SchemaDefinedRoleParam,
+    _role: DatabaseRBACRoleParam,
     _may_error: MayError,
 ) {
     unreachable!("No RBAC roles in core")
@@ -156,7 +156,7 @@ async fn create_user_group(context: &mut Context, group_name: String, may_error:
     let accessor = context.active_connection().cloned().expect("Expected active connection");
     let server_state = context.server_state();
     let system_accessor =
-        server_state.users().as_system_accessor(&accessor).await.expect("Failed to get system accessor");
+        server_state.users().accessor_server_permissions(&accessor).await.expect("Failed to get system accessor");
     may_error.check(server_state.users().create_group(&system_accessor, &group_name).await);
 }
 
@@ -166,7 +166,7 @@ async fn delete_user_group(context: &mut Context, group_name: String, may_error:
     let accessor = context.active_connection().cloned().expect("Expected active connection");
     let server_state = context.server_state();
     let system_accessor =
-        server_state.users().as_system_accessor(&accessor).await.expect("Failed to get system accessor");
+        server_state.users().accessor_server_permissions(&accessor).await.expect("Failed to get system accessor");
     may_error.check(server_state.users().delete_group(&system_accessor, &group_name).await);
 }
 
@@ -176,7 +176,7 @@ async fn all_user_groups_contains(context: &mut Context, group_name: String) {
     let groups = context
         .server_state()
         .users()
-        .all_groups(&SystemAccessorProfile::Default)
+        .all_groups(&AccessorServerPermissions::Default)
         .await
         .expect("Failed to list groups");
     assert!(
@@ -191,7 +191,7 @@ async fn all_user_groups_does_not_contain(context: &mut Context, group_name: Str
     let groups = context
         .server_state()
         .users()
-        .all_groups(&SystemAccessorProfile::Default)
+        .all_groups(&AccessorServerPermissions::Default)
         .await
         .expect("Failed to list groups");
     assert!(
@@ -206,7 +206,7 @@ async fn add_user_to_group(context: &mut Context, username: String, group_name: 
     let accessor = context.active_connection().cloned().expect("Expected active connection");
     let server_state = context.server_state();
     let system_accessor =
-        server_state.users().as_system_accessor(&accessor).await.expect("Failed to get system accessor");
+        server_state.users().accessor_server_permissions(&accessor).await.expect("Failed to get system accessor");
     may_error.check(server_state.users().add_group_member(&system_accessor, &group_name, &username).await);
 }
 
@@ -216,7 +216,7 @@ async fn remove_user_from_group(context: &mut Context, username: String, group_n
     let accessor = context.active_connection().cloned().expect("Expected active connection");
     let server_state = context.server_state();
     let system_accessor =
-        server_state.users().as_system_accessor(&accessor).await.expect("Failed to get system accessor");
+        server_state.users().accessor_server_permissions(&accessor).await.expect("Failed to get system accessor");
     may_error.check(server_state.users().remove_group_member(&system_accessor, &group_name, &username).await);
 }
 
@@ -226,7 +226,7 @@ async fn group_members_contains(context: &mut Context, group_name: String, usern
     let members = context
         .server_state()
         .users()
-        .list_group_members(&SystemAccessorProfile::Default, &group_name)
+        .list_group_members(&AccessorServerPermissions::Default, &group_name)
         .await
         .expect("Failed to list group members");
     assert!(
@@ -241,7 +241,7 @@ async fn group_members_does_not_contain(context: &mut Context, group_name: Strin
     let members = context
         .server_state()
         .users()
-        .list_group_members(&SystemAccessorProfile::Default, &group_name)
+        .list_group_members(&AccessorServerPermissions::Default, &group_name)
         .await
         .expect("Failed to list group members");
     assert!(
@@ -256,7 +256,7 @@ async fn user_groups_contains(context: &mut Context, username: String, group_nam
     let groups = context
         .server_state()
         .users()
-        .list_group_membership(&SystemAccessorProfile::Default, &username)
+        .list_group_membership(&AccessorServerPermissions::Default, &username)
         .await
         .expect("Failed to list group membership");
     assert!(
@@ -271,7 +271,7 @@ async fn user_groups_does_not_contain(context: &mut Context, username: String, g
     let groups = context
         .server_state()
         .users()
-        .list_group_membership(&SystemAccessorProfile::Default, &username)
+        .list_group_membership(&AccessorServerPermissions::Default, &username)
         .await
         .expect("Failed to list group membership");
     assert!(
@@ -292,7 +292,7 @@ async fn grant_user_group_permission(
     let grantee = Grantee::UserGroup(UserGroup { name: group_name });
     let server_state = context.server_state();
     let system_accessor =
-        server_state.users().as_system_accessor(&accessor).await.expect("Failed to get system accessor");
+        server_state.users().accessor_server_permissions(&accessor).await.expect("Failed to get system accessor");
     let result = match permission {
         BDDPermission::System(perm) => {
             server_state.users().grant_system_permission(&system_accessor, grantee, perm).await
