@@ -4,7 +4,6 @@
 
 name: Release
 
-# Releases the version in ./VERSION from master; bump VERSION and RELEASE_NOTES_LATEST.md first
 on:
   workflow_dispatch:
 
@@ -46,9 +45,9 @@ jobs:
       - name: Validate release notes
         env:
           NOTES_VALIDATE_TOKEN: ${{ secrets.REPO_GITHUB_TOKEN }}
-        run: >-
-          bazel run --config=ci @typedb_dependencies//tool/release/notes:validate --
-          ${{ github.repository_owner }} ${{ github.event.repository.name }} RELEASE_NOTES_LATEST.md
+        run: |
+          bazel run --config=ci @typedb_dependencies//tool/release/notes:validate -- \
+            ${{ github.repository_owner }} ${{ github.event.repository.name }} RELEASE_NOTES_LATEST.md
 
   linux:
     name: Linux ${{ matrix.arch }}
@@ -75,9 +74,9 @@ jobs:
         env:
           DEPLOY_ARTIFACT_USERNAME: ${{ vars.REPO_TYPEDB_USERNAME }}
           DEPLOY_ARTIFACT_PASSWORD: ${{ secrets.REPO_TYPEDB_PASSWORD }}
-        run: >-
-          bazel run --config=ci --jobs=8 --define version=$(cat VERSION)
-          //:deploy-typedb-all --compilation_mode=opt --//server:mode=published -- release
+        run: |
+          bazel run --config=ci --jobs=8 --define version=$(cat VERSION) --compilation_mode=opt \
+            --//server:mode=published //:deploy-typedb-all -- release
 
   mac:
     name: Mac ${{ matrix.arch }}
@@ -101,9 +100,9 @@ jobs:
         env:
           DEPLOY_ARTIFACT_USERNAME: ${{ vars.REPO_TYPEDB_USERNAME }}
           DEPLOY_ARTIFACT_PASSWORD: ${{ secrets.REPO_TYPEDB_PASSWORD }}
-        run: >-
-          bazel run --config=ci --jobs=8 --define version=$(cat VERSION)
-          //:deploy-typedb-all --compilation_mode=opt --//server:mode=published -- release
+        run: |
+          bazel run --config=ci --jobs=8 --define version=$(cat VERSION) --compilation_mode=opt \
+            --//server:mode=published //:deploy-typedb-all -- release
       - name: Checksum for brew
         run: shasum -a 256 bazel-bin/typedb-all-mac-${{ matrix.arch }}.zip | cut -d' ' -f1 > checksum-${{ matrix.arch }}
       - uses: actions/upload-artifact@v4
@@ -212,9 +211,9 @@ jobs:
         env:
           DEPLOY_APT_USERNAME: ${{ vars.REPO_TYPEDB_USERNAME }}
           DEPLOY_APT_PASSWORD: ${{ secrets.REPO_TYPEDB_PASSWORD }}
-        run: >-
-          bazel run --config=ci --jobs=8 --define version=$(cat VERSION)
-          //:deploy-apt --compilation_mode=opt --//server:mode=published -- release
+        run: |
+          bazel run --config=ci --jobs=8 --define version=$(cat VERSION) --compilation_mode=opt \
+            --//server:mode=published //:deploy-apt -- release
 
   brew:
     name: Brew
@@ -235,8 +234,9 @@ jobs:
           DEPLOY_BREW_USERNAME: ${{ vars.REPO_GITHUB_USERNAME }}
           DEPLOY_BREW_EMAIL: ${{ vars.REPO_GITHUB_EMAIL }}
         run: |
-          bazel run --config=ci --define version=$(cat VERSION) //:deploy-brew-release --compilation_mode=opt \
-            --//:checksum-mac-arm64=:checksum-arm64 --//:checksum-mac-x86_64=:checksum-x86_64 -- release
+          bazel run --config=ci --define version=$(cat VERSION) --compilation_mode=opt \
+            --//:checksum-mac-arm64=:checksum-arm64 --//:checksum-mac-x86_64=:checksum-x86_64 \
+            //:deploy-brew-release -- release
 
   mac-installer:
     name: Mac installer ${{ matrix.arch }}
@@ -256,6 +256,11 @@ jobs:
       - uses: typedb/typedb-dependencies/.github/actions/setup-bazel@master
         with:
           cache-credential: ${{ secrets.BAZEL_CACHE_CREDENTIAL_JSON }}
+      # The signing keychain can lock while idle, so build before setting it up
+      - name: Build
+        run: |
+          bazel build --config=ci --jobs=8 --define version=$(cat VERSION) --compilation_mode=opt \
+            --//server:mode=published //:assemble-typedb-all
       - name: Set up signing keychain
         env:
           ARTIFACT_USERNAME: ${{ vars.REPO_TYPEDB_USERNAME }}
@@ -269,9 +274,9 @@ jobs:
         env:
           DEPLOY_ARTIFACT_USERNAME: ${{ vars.REPO_TYPEDB_USERNAME }}
           DEPLOY_ARTIFACT_PASSWORD: ${{ secrets.REPO_TYPEDB_PASSWORD }}
-        run: >-
-          bazel run --config=ci --compilation_mode=opt --define version=$(cat VERSION) --//server:mode=published
-          //:deploy-mac-installer-pkg -- release
+        run: |
+          bazel run --config=ci --jobs=8 --define version=$(cat VERSION) --compilation_mode=opt \
+            --//server:mode=published //:deploy-mac-installer-pkg -- release
 
   deploy-github:
     name: Deploy GitHub release
