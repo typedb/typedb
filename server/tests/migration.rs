@@ -37,9 +37,7 @@ use diagnostics::diagnostics_manager::DiagnosticsManager;
 use options::{MvccCleanupStrategy, TransactionOptions, byte_size::ByteSize};
 use prost::Message;
 use resource::{constants::server::DISTRIBUTION_INFO, profile::CommitProfile};
-use server::service::migration::item::{
-    BinaryProtoItem, EncodedItem, decodable_item, decode_migration_item, encode_item,
-};
+use server::service::migration::item::{BinaryProtoItem, EncodedItem, decode_migration_item, encode_item};
 use storage::{durability_client::WALClient, keyspace::CompactionHandle};
 use test_utils::{TempDir, create_tmp_dir, init_logging};
 use tokio::sync::watch;
@@ -172,10 +170,8 @@ async fn import(
 ) -> Result<(), DatabaseImportError> {
     let mut importer = importer(database_manager, name);
     importer.send_schema(schema.to_owned()).await?;
-    let items = items
-        .into_iter()
-        .map(|item| decodable_item(BinaryProtoItem(item.encode_to_vec())).expect("routable item"))
-        .collect();
+    let items =
+        items.into_iter().map(|item| BinaryProtoItem::new(item.encode_to_vec()).expect("routable item")).collect();
     importer.send_batch(items).await?;
     importer.finalize().await.map(|_| ())
 }

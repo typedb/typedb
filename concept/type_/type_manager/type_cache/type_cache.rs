@@ -19,28 +19,31 @@ use storage::{
     snapshot::iterator::SnapshotIteratorError,
 };
 
-use crate::type_::{
-    Independent, KindAPI, Ordering, OwnerAPI, PlayerAPI,
-    attribute_type::AttributeType,
-    constraint::{CapabilityConstraint, Constraint, ConstraintCategory, TypeConstraint},
-    entity_type::EntityType,
-    object_type::ObjectType,
-    owns::{Owns, OwnsAnnotation},
-    plays::{Plays, PlaysAnnotation},
-    relates::{Relates, RelatesAnnotation},
-    relation_type::RelationType,
-    role_type::RoleType,
-    sub::{Sub, SubAnnotation},
-    type_manager::{
-        preload_schema_from,
-        schema_cardinalities::SchemaCardinalities,
-        type_cache::{
-            kind_cache::{
-                AttributeTypeCache, CommonTypeCache, EntityTypeCache, ObjectCache, OwnsCache, PlaysCache, RelatesCache,
-                RelationTypeCache, RoleTypeCache,
+use crate::{
+    error::ConceptReadError,
+    type_::{
+        Independent, KindAPI, Ordering, OwnerAPI, PlayerAPI,
+        attribute_type::AttributeType,
+        constraint::{CapabilityConstraint, Constraint, ConstraintCategory, TypeConstraint},
+        entity_type::EntityType,
+        object_type::ObjectType,
+        owns::{Owns, OwnsAnnotation},
+        plays::{Plays, PlaysAnnotation},
+        relates::{Relates, RelatesAnnotation},
+        relation_type::RelationType,
+        role_type::RoleType,
+        sub::{Sub, SubAnnotation},
+        type_manager::{
+            preload_schema_from,
+            schema_cardinalities::SchemaCardinalities,
+            type_cache::{
+                kind_cache::{
+                    AttributeTypeCache, CommonTypeCache, EntityTypeCache, ObjectCache, OwnsCache, PlaysCache,
+                    RelatesCache, RelationTypeCache, RoleTypeCache,
+                },
+                selection::{self, CacheGetter, HasCommonTypeCache, HasObjectCache},
+                struct_definition_cache::StructDefinitionCache,
             },
-            selection::{self, CacheGetter, HasCommonTypeCache, HasObjectCache},
-            struct_definition_cache::StructDefinitionCache,
         },
     },
 };
@@ -156,7 +159,10 @@ impl TypeCache {
             role_types_by_name,
 
             independent_attribute_types: Arc::new(independent_attribute_types),
-            schema_cardinalities: Arc::new(SchemaCardinalities::new(&snapshot).unwrap()),
+            schema_cardinalities: Arc::new(
+                SchemaCardinalities::new(&snapshot)
+                    .map_err(|typedb_source| TypeCacheCreateError::SchemaCardinalities { typedb_source })?,
+            ),
         })
     }
 
@@ -549,5 +555,6 @@ typedb_error! {
     pub TypeCacheCreateError(component = "TypeCache create", prefix = "TCC") {
         Empty(1, ""),
         SnapshotIterate(2, "Failed to load schema keyspace into the type cache.", source: Arc<SnapshotIteratorError>),
+        SchemaCardinalities(3, "Failed to read the schema's cardinality constraints into the type cache.", typedb_source: Box<ConceptReadError>),
     }
 }

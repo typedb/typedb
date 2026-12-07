@@ -456,30 +456,30 @@ impl<T: Serialize + DeserializeOwned + Clone> SpilloverLog<T> {
     }
 }
 
-enum ImportMessage<Source: 'static> {
+enum ImportMessage<Source: DecodableItem> {
     Schema(String),
-    Items(Vec<DecodableItem<Source>>),
+    Items(Vec<Source>),
     Finalize,
 }
 
 type ImportResult = Result<u64, DatabaseImportError>;
 
-pub struct DatabaseImporterHandle<Source: 'static> {
+pub struct DatabaseImporterHandle<Source: DecodableItem> {
     message_sender: Option<mpsc::Sender<ImportMessage<Source>>>,
     error_state: ErrorState,
     join_handle: Option<JoinHandle<ImportResult>>,
 }
 
-impl<Source> DatabaseImporterHandle<Source> {
+impl<Source: DecodableItem> DatabaseImporterHandle<Source> {
     pub async fn send_schema(&mut self, schema: String) -> Result<(), DatabaseImportError> {
         self.send_message(ImportMessage::Schema(schema)).await
     }
 
-    pub async fn send(&mut self, item: DecodableItem<Source>) -> Result<(), DatabaseImportError> {
+    pub async fn send(&mut self, item: Source) -> Result<(), DatabaseImportError> {
         self.send_message(ImportMessage::Items(vec![item])).await
     }
 
-    pub async fn send_batch(&mut self, items: Vec<DecodableItem<Source>>) -> Result<(), DatabaseImportError> {
+    pub async fn send_batch(&mut self, items: Vec<Source>) -> Result<(), DatabaseImportError> {
         self.send_message(ImportMessage::Items(items)).await
     }
 
@@ -533,7 +533,7 @@ impl<Source> DatabaseImporterHandle<Source> {
     }
 }
 
-impl<Source> Drop for DatabaseImporterHandle<Source> {
+impl<Source: DecodableItem> Drop for DatabaseImporterHandle<Source> {
     fn drop(&mut self) {
         if self.join_handle.is_some() {
             event!(Level::WARN, "An import was dropped before it was finalised or aborted. Aborting the import.");
@@ -542,13 +542,13 @@ impl<Source> Drop for DatabaseImporterHandle<Source> {
     }
 }
 
-impl<Source> std::fmt::Debug for DatabaseImporterHandle<Source> {
+impl<Source: DecodableItem> std::fmt::Debug for DatabaseImporterHandle<Source> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DatabaseImporterHandle").finish_non_exhaustive()
     }
 }
 
-pub struct DatabaseImporter<Source: 'static> {
+pub struct DatabaseImporter<Source: DecodableItem> {
     importing_database: Option<Arc<dyn ImportingDatabaseHandle>>,
     database_name: String,
     configuration: ImporterConfiguration,
@@ -564,7 +564,7 @@ pub struct DatabaseImporter<Source: 'static> {
     _progress_logger: IntervalRunner,
 }
 
-impl<Source> Debug for DatabaseImporter<Source> {
+impl<Source: DecodableItem> Debug for DatabaseImporter<Source> {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DatabaseImporter").field("database_name", &self.database_name).finish_non_exhaustive()
     }
@@ -680,7 +680,7 @@ impl ImporterConfiguration {
     }
 }
 
-impl<Source: Send + 'static> DatabaseImporter<Source> {
+impl<Source: DecodableItem> DatabaseImporter<Source> {
     const DRAIN_CHUNK_SIZE: usize = 10_000;
     const PROGRESS_LOG_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
@@ -750,22 +750,21 @@ impl<Source: Send + 'static> DatabaseImporter<Source> {
         }
     }
 
-    fn route(&mut self, item: DecodableItem<Source>) -> Result<(), DatabaseImportError> {
-        let thing_kind = match item.kind() {
+    fn route(&mut self, item: Source) -> Result<(), DatabaseImportError> {
+        match item.kind() {
             ItemKind::Header | ItemKind::Checksums => {
                 let decoded = item
                     .decode(&mut LabelCache::default())
                     .map_err(|typedb_source| DatabaseImportError::ItemDecode { typedb_source })?;
-                return self.apply(decoded);
+                self.apply(decoded)
             }
-            ItemKind::Entity => ThingKind::Entity,
-            ItemKind::Relation => ThingKind::Relation,
-            ItemKind::Attribute => ThingKind::Attribute,
-        };
-        if self.data_info.has_expected_checksums() {
-            return Err(DatabaseImportError::ItemAfterChecksums {});
+            ItemKind::Entity | ItemKind::Relation | ItemKind::Attribute => {
+                if self.data_info.has_expected_checksums() {
+                    return Err(DatabaseImportError::ItemAfterChecksums {});
+                }
+                self.import_concept(PhaseItem::Encoded(item))
+            }
         }
-        self.import_concept(PhaseItem::Encoded(thing_kind, item))
     }
 
     fn apply(&mut self, item: MigrationItem) -> Result<(), DatabaseImportError> {
@@ -1510,22 +1509,28 @@ fn decode_object_vertex(iid: &[u8]) -> Result<ObjectVertex, DatabaseImportError>
     })
 }
 
-enum PhaseItem<Source: 'static> {
-    Encoded(ThingKind, DecodableItem<Source>),
+enum PhaseItem<Source: DecodableItem> {
+    Encoded(Source),
     Decoded(ImportConcept),
 }
 
-impl<Source> PhaseItem<Source> {
+impl<Source: DecodableItem> PhaseItem<Source> {
     fn phase(&self, item_order: ItemOrder) -> ImportPhase {
-        match self {
-            Self::Encoded(thing_kind, _) => ImportPhase::phase_for(*thing_kind, item_order),
-            Self::Decoded(concept) => concept.phase(item_order),
-        }
+        let thing_kind = match self {
+            Self::Encoded(item) => match item.kind() {
+                ItemKind::Entity => ThingKind::Entity,
+                ItemKind::Relation => ThingKind::Relation,
+                ItemKind::Attribute => ThingKind::Attribute,
+                ItemKind::Header | ItemKind::Checksums => unreachable!("headers and checksums are applied on routing"),
+            },
+            Self::Decoded(concept) => return concept.phase(item_order),
+        };
+        ImportPhase::phase_for(thing_kind, item_order)
     }
 
     fn estimated_write_bytes(&self) -> usize {
         match self {
-            Self::Encoded(_, item) => item.estimated_write_bytes(),
+            Self::Encoded(item) => item.estimated_write_bytes(),
             Self::Decoded(concept) => concept.estimated_write_bytes(),
         }
     }
@@ -1646,7 +1651,7 @@ impl Display for ImportActivity {
     }
 }
 
-struct DatabaseImporterPhase<Source: 'static> {
+struct DatabaseImporterPhase<Source: DecodableItem> {
     phase: ImportPhase,
     started: Instant,
     sender: Option<SyncSender<Vec<PhaseItem<Source>>>>,
@@ -1675,15 +1680,12 @@ impl ErrorState {
     }
 }
 
-impl<Source> DatabaseImporterPhase<Source> {
+impl<Source: DecodableItem> DatabaseImporterPhase<Source> {
     const QUEUE_SIZE_MULTIPLIER: usize = 4;
     const BATCH_SIZE: usize = 1_000;
     const MAX_BATCH_WRITE_BYTES: usize = ImporterConfiguration::MAX_WRITE_BYTES_PER_COMMIT;
 
-    fn start(importer: &DatabaseImporter<Source>, import_phase: ImportPhase) -> Result<Self, DatabaseImportError>
-    where
-        Source: Send,
-    {
+    fn start(importer: &DatabaseImporter<Source>, import_phase: ImportPhase) -> Result<Self, DatabaseImportError> {
         let (sender, receiver) = sync_channel(importer.configuration.worker_count() * Self::QUEUE_SIZE_MULTIPLIER);
         let receiver = Arc::new(Mutex::new(receiver));
         let mut phase = Self {
@@ -1755,7 +1757,7 @@ impl<Source> DatabaseImporterPhase<Source> {
     }
 }
 
-impl<Source> Drop for DatabaseImporterPhase<Source> {
+impl<Source: DecodableItem> Drop for DatabaseImporterPhase<Source> {
     fn drop(&mut self) {
         if !self.workers.is_empty() {
             self.interrupt();
@@ -1777,7 +1779,7 @@ struct ImportWorker {
 }
 
 impl ImportWorker {
-    fn start<Source: Send + 'static>(
+    fn start<Source: DecodableItem>(
         importer: &DatabaseImporter<Source>,
         phase: ImportPhase,
         receiver: Arc<Mutex<Receiver<Vec<PhaseItem<Source>>>>>,
@@ -1810,13 +1812,17 @@ impl ImportWorker {
         }
     }
 
-    fn run<Source>(mut self, receiver: Arc<Mutex<Receiver<Vec<PhaseItem<Source>>>>>, error_state: ErrorState) {
+    fn run<Source: DecodableItem>(
+        mut self,
+        receiver: Arc<Mutex<Receiver<Vec<PhaseItem<Source>>>>>,
+        error_state: ErrorState,
+    ) {
         if let Err(error) = self.import_batches(&receiver, &error_state) {
             error_state.stop_with_error(error);
         }
     }
 
-    fn import_batches<Source>(
+    fn import_batches<Source: DecodableItem>(
         &mut self,
         receiver: &Mutex<Receiver<Vec<PhaseItem<Source>>>>,
         error_state: &ErrorState,
@@ -1838,18 +1844,19 @@ impl ImportWorker {
         self.commit_with_retry()
     }
 
-    fn decode<Source>(&mut self, item: PhaseItem<Source>) -> Result<ImportConcept, DatabaseImportError> {
-        let decoded = match item {
-            PhaseItem::Encoded(_, item) => item
-                .decode(&mut self.labels)
-                .map_err(|typedb_source| DatabaseImportError::ItemDecode { typedb_source })?,
+    fn decode<Source: DecodableItem>(&mut self, item: PhaseItem<Source>) -> Result<ImportConcept, DatabaseImportError> {
+        let item = match item {
+            PhaseItem::Encoded(item) => item,
             PhaseItem::Decoded(concept) => return Ok(concept),
         };
-        match decoded {
-            MigrationItem::Entity(entity) => Ok(ImportConcept::Entity(entity)),
-            MigrationItem::Relation(relation) => Ok(ImportConcept::Relation(relation)),
-            MigrationItem::Attribute(attribute) => Ok(ImportConcept::Attribute(attribute)),
-            MigrationItem::Header { .. } | MigrationItem::Checksums(_) => Err(DatabaseImportError::ItemKindMismatch {}),
+        let kind = item.kind();
+        let decoded =
+            item.decode(&mut self.labels).map_err(|typedb_source| DatabaseImportError::ItemDecode { typedb_source })?;
+        match (kind, decoded) {
+            (ItemKind::Entity, MigrationItem::Entity(entity)) => Ok(ImportConcept::Entity(entity)),
+            (ItemKind::Relation, MigrationItem::Relation(relation)) => Ok(ImportConcept::Relation(relation)),
+            (ItemKind::Attribute, MigrationItem::Attribute(attribute)) => Ok(ImportConcept::Attribute(attribute)),
+            _ => Err(DatabaseImportError::ItemKindMismatch {}),
         }
     }
 
@@ -2384,6 +2391,6 @@ typedb_error! {
         HeaderAfterItems(44, "A header was received after instance items. It is a sign of a corrupted file or a client bug."),
         UnknownOwnedAttribute(45, "Cannot process an ownership of unknown attribute '{id}': the import guarantees that attributes precede their owners and that inline attributes are referenced by value. It is a sign of a corrupted file or a client bug.", id: String),
         BulkLoadFailed(46, "Configuring the storage of the imported database to load data in bulk failed.", typedb_source: MigrationOperationError),
-        ItemKindMismatch(47, "A received item decoded to a different kind of item than it was routed as. It is a sign of a bug."),
+        ItemKindMismatch(47, "A received item decoded to a different kind of item than it declared. It is a sign of a corrupted file or a client bug."),
     }
 }

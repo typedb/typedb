@@ -294,31 +294,12 @@ impl LabelCache {
     }
 }
 
-pub type ItemDecoder<T> = fn(T, &mut LabelCache) -> Result<MigrationItem, MigrationOperationError>;
+pub trait DecodableItem: Send + 'static {
+    fn kind(&self) -> ItemKind;
 
-pub struct DecodableItem<T: 'static> {
-    source: T,
-    kind: ItemKind,
-    estimated_write_bytes: usize,
-    decoder: ItemDecoder<T>,
-}
+    fn estimated_write_bytes(&self) -> usize;
 
-impl<T: 'static> DecodableItem<T> {
-    pub fn new(source: T, kind: ItemKind, estimated_write_bytes: usize, decoder: ItemDecoder<T>) -> Self {
-        Self { source, kind, estimated_write_bytes, decoder }
-    }
-
-    pub(crate) fn kind(&self) -> ItemKind {
-        self.kind
-    }
-
-    pub(crate) fn estimated_write_bytes(&self) -> usize {
-        self.estimated_write_bytes
-    }
-
-    pub(crate) fn decode(self, labels: &mut LabelCache) -> Result<MigrationItem, MigrationOperationError> {
-        (self.decoder)(self.source, labels)
-    }
+    fn decode(self, labels: &mut LabelCache) -> Result<MigrationItem, MigrationOperationError>;
 }
 
 pub fn estimated_object_write_bytes(owned_attributes: usize, players: usize) -> usize {

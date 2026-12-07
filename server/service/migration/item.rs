@@ -90,12 +90,46 @@ pub fn encode_item(item: ExportMessage) -> EncodedItem {
     EncodedItem::ProtoItem(Item { item: Some(encoded) })
 }
 
-pub struct BinaryProtoItem(pub Vec<u8>);
+pub struct BinaryProtoItem {
+    kind: ItemKind,
+    encoded: Vec<u8>,
+}
 
-pub fn decodable_item(item: BinaryProtoItem) -> Result<DecodableItem<BinaryProtoItem>, ItemDecodeError> {
-    let kind = read_proto_item_kind(&item.0)?;
-    let estimated_write_bytes = item.0.len();
-    Ok(DecodableItem::new(item, kind, estimated_write_bytes, decode_binary_proto_item))
+impl BinaryProtoItem {
+    pub fn new(encoded: Vec<u8>) -> Result<Self, ItemDecodeError> {
+        Ok(Self { kind: Self::read_proto_item_kind(&encoded)?, encoded })
+    }
+
+    fn read_proto_item_kind(binary_proto_item: &[u8]) -> Result<ItemKind, ItemDecodeError> {
+        if binary_proto_item.is_empty() {
+            return Err(ItemDecodeError::EmptyItem {});
+        }
+        let field = Self::read_proto_item_field(binary_proto_item).map_err(|source| ItemDecodeError::MalformedItem { source })?;
+        ITEM_KINDS_BY_PROTO_FIELD.get(field as usize).copied().flatten().ok_or(ItemDecodeError::UnknownItemKind { field })
+    }
+
+    fn read_proto_item_field(mut binary_proto_item: &[u8]) -> Result<u32, prost::DecodeError> {
+        prost::encoding::decode_key(&mut binary_proto_item).map(|(field, _)| field)
+    }
+
+}
+
+impl DecodableItem for BinaryProtoItem {
+    fn kind(&self) -> ItemKind {
+        self.kind
+    }
+
+    fn estimated_write_bytes(&self) -> usize {
+        self.encoded.len()
+    }
+
+    fn decode(self, labels: &mut LabelCache) -> Result<MigrationItem, MigrationOperationError> {
+        let proto_item =
+            Item::decode(self.encoded.as_slice()).map_err(|source| ItemDecodeError::MalformedItem { source });
+        proto_item
+            .and_then(|item_proto| decode_migration_item(item_proto, labels))
+            .map_err(|error| Arc::new(error) as _)
+    }
 }
 
 const MAX_PROTO_ITEM_FIELD: u8 = u8::MAX;
@@ -124,26 +158,6 @@ fn migration_item_kind(item: &item::Item) -> ItemKind {
         item::Item::Header(_) => ItemKind::Header,
         item::Item::Checksums(_) => ItemKind::Checksums,
     }
-}
-
-fn read_proto_item_kind(binary_proto_item: &[u8]) -> Result<ItemKind, ItemDecodeError> {
-    if binary_proto_item.is_empty() {
-        return Err(ItemDecodeError::EmptyItem {});
-    }
-    let field = read_proto_item_field(binary_proto_item).map_err(|source| ItemDecodeError::MalformedItem { source })?;
-    ITEM_KINDS_BY_PROTO_FIELD.get(field as usize).copied().flatten().ok_or(ItemDecodeError::UnknownItemKind { field })
-}
-
-fn read_proto_item_field(mut binary_proto_item: &[u8]) -> Result<u32, prost::DecodeError> {
-    prost::encoding::decode_key(&mut binary_proto_item).map(|(field, _)| field)
-}
-
-fn decode_binary_proto_item(
-    BinaryProtoItem(encoded): BinaryProtoItem,
-    labels: &mut LabelCache,
-) -> Result<MigrationItem, MigrationOperationError> {
-    let proto_item = Item::decode(encoded.as_slice()).map_err(|source| ItemDecodeError::MalformedItem { source });
-    proto_item.and_then(|item_proto| decode_migration_item(item_proto, labels)).map_err(|error| Arc::new(error) as _)
 }
 
 pub fn decode_migration_item(item_proto: Item, labels: &mut LabelCache) -> Result<MigrationItem, ItemDecodeError> {

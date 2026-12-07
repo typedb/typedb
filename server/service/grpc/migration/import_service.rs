@@ -33,7 +33,7 @@ use crate::{
             response_builders::database_manager::database_import_res_done,
         },
         import_service::DatabaseImportServiceError,
-        migration::item::{BinaryProtoItem, decodable_item},
+        migration::item::BinaryProtoItem,
     },
     state::ServerState,
 };
@@ -224,7 +224,7 @@ impl DatabaseImportService {
                 .await
                 .map_err(|typedb_source| LocalServerStateError::DatabaseImport { typedb_source }.into_status()),
             Client::ReqPart(ReqPart { items }) => self
-                .handle_items(items.into_iter().map(BinaryProtoItem).collect())
+                .handle_items(items)
                 .await
                 .map_err(|typedb_source| LocalServerStateError::DatabaseImport { typedb_source }.into_status()),
             Client::Done(Done {}) => self
@@ -261,14 +261,11 @@ impl DatabaseImportService {
         Ok(Continue(()))
     }
 
-    async fn handle_items(
-        &mut self,
-        items: Vec<BinaryProtoItem>,
-    ) -> Result<ControlFlow<(), ()>, DatabaseImportServiceError> {
+    async fn handle_items(&mut self, items: Vec<Vec<u8>>) -> Result<ControlFlow<(), ()>, DatabaseImportServiceError> {
         let active_import = self.active_import.as_mut().ok_or(DatabaseImportServiceError::ImportNotInitialised {})?;
         let items = items
             .into_iter()
-            .map(decodable_item)
+            .map(BinaryProtoItem::new)
             .collect::<Result<Vec<_>, _>>()
             .map_err(|typedb_source| DatabaseImportServiceError::ItemDecode { typedb_source })?;
         self.stop_signals

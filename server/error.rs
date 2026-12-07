@@ -251,6 +251,7 @@ impl ServerStateError for LocalServerStateError {
                 SchemaCommitError::TypeCacheUpdateError { typedb_source } => match typedb_source {
                     TypeCacheCreateError::Empty { .. } => Internal,
                     TypeCacheCreateError::SnapshotIterate { .. } => System,
+                    TypeCacheCreateError::SchemaCardinalities { typedb_source } => concept_read_origin(typedb_source),
                 },
                 SchemaCommitError::StatisticsError { .. } => System,
                 SchemaCommitError::DurabilityError { .. } => System,
@@ -358,6 +359,7 @@ fn database_import_origin(error: &DatabaseImportError) -> ErrorOrigin {
         | DatabaseImportError::SchemaAlreadyImported { .. }
         | DatabaseImportError::ItemAfterChecksums { .. }
         | DatabaseImportError::HeaderAfterItems { .. }
+        | DatabaseImportError::ItemKindMismatch { .. }
         | DatabaseImportError::RelationWithoutRolePlayers { .. }
         | DatabaseImportError::FinalizationSchemaCommitFailed { .. }
         | DatabaseImportError::ItemOrderViolation { .. }
@@ -375,7 +377,6 @@ fn database_import_origin(error: &DatabaseImportError) -> ErrorOrigin {
         | DatabaseImportError::ImporterStopped { .. }
         | DatabaseImportError::WorkerPanicked { .. }
         | DatabaseImportError::UnexpectedPhase { .. }
-        | DatabaseImportError::ItemKindMismatch { .. }
         | DatabaseImportError::ImportingDatabaseStillShared { .. } => ErrorOrigin::Internal,
 
         DatabaseImportError::ConceptRead { typedb_source } => concept_read_origin(typedb_source),

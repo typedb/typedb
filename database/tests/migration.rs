@@ -23,7 +23,8 @@ use database::{
         },
         item::{
             AttributeItem, AttributeReferencedByValue, DecodableItem, EntityItem, Guarantees, ItemKind, ItemOrder,
-            LabelScopedId, MigrationItem, OwnedAttribute, Player, RelationItem, Role, estimated_object_write_bytes,
+            LabelCache, LabelScopedId, MigrationItem, OwnedAttribute, Player, RelationItem, Role,
+            estimated_object_write_bytes,
         },
     },
     transaction::{
@@ -215,7 +216,7 @@ fn importer_with_rejected_commits(
     database_manager: &Arc<DatabaseManager>,
     name: &str,
     rejections: usize,
-) -> (DatabaseImporterHandle<MigrationItem>, Arc<AtomicUsize>) {
+) -> (DatabaseImporterHandle<DecodedItem>, Arc<AtomicUsize>) {
     let rejections_left = Arc::new(AtomicUsize::new(rejections));
     let handle = RejectingCommitsHandle {
         inner: test_importing_database(database_manager, name),
@@ -236,15 +237,18 @@ fn task_spawner() -> TokioTaskSpawner {
     TokioTaskTracker::new(shutdown_receiver).get_spawner()
 }
 
-fn importer(database_manager: &Arc<DatabaseManager>, name: &str) -> DatabaseImporterHandle<MigrationItem> {
+fn importer<Source: DecodableItem>(
+    database_manager: &Arc<DatabaseManager>,
+    name: &str,
+) -> DatabaseImporterHandle<Source> {
     importer_with_spawner(database_manager, name, &task_spawner())
 }
 
-fn importer_with_spawner(
+fn importer_with_spawner<Source: DecodableItem>(
     database_manager: &Arc<DatabaseManager>,
     name: &str,
     task_spawner: &TokioTaskSpawner,
-) -> DatabaseImporterHandle<MigrationItem> {
+) -> DatabaseImporterHandle<Source> {
     let scratch_directory = database_manager.import_directory().to_owned();
     DatabaseImporter::start(
         importing_database(database_manager, name),
@@ -253,11 +257,11 @@ fn importer_with_spawner(
     )
 }
 
-async fn importer_with_schema(
+async fn importer_with_schema<Source: DecodableItem>(
     database_manager: &Arc<DatabaseManager>,
     name: &str,
     schema: &str,
-) -> DatabaseImporterHandle<MigrationItem> {
+) -> DatabaseImporterHandle<Source> {
     let mut importer = importer(database_manager, name);
     importer.send_schema(schema.to_owned()).await.expect("schema");
     importer
@@ -340,29 +344,62 @@ fn friends<const N: usize>(ids: [&str; N]) -> Role {
     }
 }
 
-fn as_decodable(item: MigrationItem) -> DecodableItem<MigrationItem> {
-    let (kind, estimated_write_bytes) = match &item {
-        MigrationItem::Header { .. } => (ItemKind::Header, 0),
-        MigrationItem::Checksums(_) => (ItemKind::Checksums, 0),
-        MigrationItem::Entity(EntityItem { attributes, .. }) => {
-            (ItemKind::Entity, estimated_object_write_bytes(attributes.len(), 0))
+struct DecodedItem(MigrationItem);
+
+impl DecodableItem for DecodedItem {
+    fn kind(&self) -> ItemKind {
+        match &self.0 {
+            MigrationItem::Header { .. } => ItemKind::Header,
+            MigrationItem::Checksums(_) => ItemKind::Checksums,
+            MigrationItem::Entity(_) => ItemKind::Entity,
+            MigrationItem::Relation(_) => ItemKind::Relation,
+            MigrationItem::Attribute(_) => ItemKind::Attribute,
         }
-        MigrationItem::Relation(RelationItem { attributes, roles, .. }) => {
-            let players = roles.iter().map(|role| role.players.len()).sum();
-            (ItemKind::Relation, estimated_object_write_bytes(attributes.len(), players))
+    }
+
+    fn estimated_write_bytes(&self) -> usize {
+        match &self.0 {
+            MigrationItem::Header { .. } | MigrationItem::Checksums(_) => 0,
+            MigrationItem::Entity(EntityItem { attributes, .. }) => estimated_object_write_bytes(attributes.len(), 0),
+            MigrationItem::Relation(RelationItem { attributes, roles, .. }) => {
+                let players = roles.iter().map(|role| role.players.len()).sum();
+                estimated_object_write_bytes(attributes.len(), players)
+            }
+            MigrationItem::Attribute(AttributeItem { value, .. }) => Attribute::estimated_write_bytes(value),
         }
-        MigrationItem::Attribute(AttributeItem { value, .. }) => {
-            (ItemKind::Attribute, Attribute::estimated_write_bytes(value))
-        }
-    };
-    DecodableItem::new(item, kind, estimated_write_bytes, |item, _| Ok(item))
+    }
+
+    fn decode(self, _: &mut LabelCache) -> Result<MigrationItem, MigrationOperationError> {
+        Ok(self.0)
+    }
+}
+
+fn as_decodable(item: MigrationItem) -> DecodedItem {
+    DecodedItem(item)
+}
+
+// an item that declares itself an entity, but decodes to the given result
+struct DeclaredEntity(Result<MigrationItem, MigrationOperationError>);
+
+impl DecodableItem for DeclaredEntity {
+    fn kind(&self) -> ItemKind {
+        ItemKind::Entity
+    }
+
+    fn estimated_write_bytes(&self) -> usize {
+        0
+    }
+
+    fn decode(self, _: &mut LabelCache) -> Result<MigrationItem, MigrationOperationError> {
+        self.0
+    }
 }
 
 fn empty_checksums() -> MigrationItem {
     MigrationItem::Checksums(Checksums::new())
 }
 
-async fn import_all(mut importer: DatabaseImporterHandle<MigrationItem>, items: Vec<MigrationItem>) {
+async fn import_all(mut importer: DatabaseImporterHandle<DecodedItem>, items: Vec<MigrationItem>) {
     importer.send_batch(items.into_iter().map(as_decodable).collect()).await.expect("send");
     importer.finalize().await.expect("import");
 }
@@ -644,7 +681,7 @@ async fn an_out_of_order_stream_is_rejected() {
     let result = early.finalize().await;
     assert!(matches!(result, Err(DatabaseImportError::ItemBeforeSchema { .. })), "{result:?}");
 
-    let mut twice = importer(&database_manager, "twice");
+    let mut twice = importer::<DecodedItem>(&database_manager, "twice");
     twice.send_schema(SCHEMA.to_owned()).await.expect("first schema");
     twice.send_schema(SCHEMA.to_owned()).await.expect("second schema");
     let result = twice.finalize().await;
@@ -954,12 +991,22 @@ async fn an_item_that_fails_to_decode_fails_the_import() {
 
     let mut importer = importer_with_schema(&database_manager, "undecodable", SCHEMA).await;
     // Any TypeDB error stands in for the server's item decoding error, raised by the worker decoding the entity.
-    let undecodable = DecodableItem::new(empty_checksums(), ItemKind::Entity, 0, |_, _| {
-        Err(Arc::new(DatabaseImportError::ImporterStopped {}) as _)
-    });
+    let undecodable = DeclaredEntity(Err(Arc::new(DatabaseImportError::ImporterStopped {}) as _));
     importer.send_batch(vec![undecodable]).await.expect("send");
     let result = importer.finalize().await;
     assert!(matches!(result, Err(DatabaseImportError::ItemDecode { .. })), "{result:?}");
+}
+
+#[tokio::test]
+async fn an_item_that_decodes_to_another_kind_fails_the_import() {
+    init_logging();
+    let data_dir = create_tmp_dir("migration_kind_mismatch");
+    let database_manager = manager(&data_dir);
+
+    let mut importer = importer_with_schema(&database_manager, "mismatched", SCHEMA).await;
+    importer.send_batch(vec![DeclaredEntity(Ok(empty_checksums()))]).await.expect("send");
+    let result = importer.finalize().await;
+    assert!(matches!(result, Err(DatabaseImportError::ItemKindMismatch { .. })), "{result:?}");
 }
 
 #[tokio::test]
@@ -968,7 +1015,7 @@ async fn an_aborted_import_stops_the_importer() {
     let data_dir = create_tmp_dir("migration_abort");
     let database_manager = manager(&data_dir);
 
-    let aborted = importer_with_schema(&database_manager, "aborted", SCHEMA).await;
+    let aborted = importer_with_schema::<DecodedItem>(&database_manager, "aborted", SCHEMA).await;
     let result = aborted.abort().await;
     assert!(matches!(result, Err(DatabaseImportError::Interrupted { .. })), "{result:?}");
 }
@@ -981,7 +1028,7 @@ async fn shutdown_waits_for_an_importer_whose_handle_was_dropped() {
     let (shutdown_sender, shutdown_receiver) = watch::channel(());
     let task_tracker = TokioTaskTracker::new(shutdown_receiver);
 
-    let mut dropped = importer_with_spawner(&database_manager, "dropped", &task_tracker.get_spawner());
+    let mut dropped = importer_with_spawner::<DecodedItem>(&database_manager, "dropped", &task_tracker.get_spawner());
     dropped.send_schema(SCHEMA.to_owned()).await.expect("schema");
     drop(dropped);
     shutdown_sender.send(()).expect("shutdown");
