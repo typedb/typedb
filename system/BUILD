@@ -20,6 +20,7 @@ rust_library(
         "//concept",
         "//database",
         "//common/error",
+        "//encoding",
         "//executor",
         "//function",
         "//query",
@@ -27,6 +28,7 @@ rust_library(
         "//storage",
         "@typeql//rust:typeql",
         "@crates//:pwhash",
+        "@crates//:tracing",
         "@crates//:uuid",
     ],
     compile_data = ["schema.tql"]

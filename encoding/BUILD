@@ -26,6 +26,7 @@ package(default_visibility = [
     "//server:__subpackages__",
     "//traversal:__subpackages__",
     "//query:__subpackages__",
+    "//system:__subpackages__",
     "//tests/behaviour:__subpackages__",
     "//tests/benchmarks:__subpackages__",
 ])
