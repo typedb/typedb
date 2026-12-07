@@ -120,6 +120,7 @@ impl DecodableItem for BinaryProtoItem {
     }
 
     fn estimated_write_bytes(&self) -> usize {
+        // bad estimate of keys written, probably dominated by size of strings and labels
         self.encoded.len()
     }
 

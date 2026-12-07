@@ -751,48 +751,45 @@ impl<Source: DecodableItem> DatabaseImporter<Source> {
     }
 
     fn route(&mut self, item: Source) -> Result<(), DatabaseImportError> {
-        match item.kind() {
-            ItemKind::Header | ItemKind::Checksums => {
-                let decoded = item
-                    .decode(&mut LabelCache::default())
-                    .map_err(|typedb_source| DatabaseImportError::ItemDecode { typedb_source })?;
-                self.apply(decoded)
+        let kind = item.kind();
+        if kind != ItemKind::Checksums && self.data_info.has_expected_checksums() {
+            return Err(DatabaseImportError::ItemAfterChecksums {});
+        }
+        if let ItemKind::Entity | ItemKind::Relation | ItemKind::Attribute = kind {
+            return self.import_concept(PhaseItem::Encoded(item));
+        }
+        let decoded = item
+            .decode(&mut LabelCache::default())
+            .map_err(|typedb_source| DatabaseImportError::ItemDecode { typedb_source })?;
+        match (kind, decoded) {
+            (ItemKind::Checksums, MigrationItem::Checksums(checksums)) => {
+                self.data_info.record_expected_checksums(checksums)
             }
-            ItemKind::Entity | ItemKind::Relation | ItemKind::Attribute => {
-                if self.data_info.has_expected_checksums() {
-                    return Err(DatabaseImportError::ItemAfterChecksums {});
-                }
-                self.import_concept(PhaseItem::Encoded(item))
+            (ItemKind::Header, MigrationItem::Header { typedb_version, original_database, guarantees }) => {
+                self.apply_header(typedb_version, original_database, guarantees)
             }
+            _ => Err(DatabaseImportError::ItemKindMismatch {}),
         }
     }
 
-    fn apply(&mut self, item: MigrationItem) -> Result<(), DatabaseImportError> {
-        match item {
-            MigrationItem::Checksums(checksums) => self.data_info.record_expected_checksums(checksums),
-            _ if self.data_info.has_expected_checksums() => Err(DatabaseImportError::ItemAfterChecksums {}),
-            MigrationItem::Header { typedb_version, original_database, guarantees } => {
-                if self.phase.is_some() {
-                    return Err(DatabaseImportError::HeaderAfterItems {});
-                }
-                self.configuration = self.configuration.clone().with_guarantees(guarantees);
-                event!(
-                    Level::INFO,
-                    "Importing '{original_database}' from TypeDB {typedb_version} to '{}' with {:?}, using {} workers.",
-                    self.database_name,
-                    self.configuration.as_guarantees(),
-                    self.configuration.worker_count()
-                );
-                Ok(())
-            }
-            MigrationItem::Entity(entity) => self.import_concept(PhaseItem::Decoded(ImportConcept::Entity(entity))),
-            MigrationItem::Relation(relation) => {
-                self.import_concept(PhaseItem::Decoded(ImportConcept::Relation(relation)))
-            }
-            MigrationItem::Attribute(attribute) => {
-                self.import_concept(PhaseItem::Decoded(ImportConcept::Attribute(attribute)))
-            }
+    fn apply_header(
+        &mut self,
+        typedb_version: String,
+        original_database: String,
+        guarantees: Guarantees,
+    ) -> Result<(), DatabaseImportError> {
+        if self.phase.is_some() {
+            return Err(DatabaseImportError::HeaderAfterItems {});
         }
+        self.configuration = self.configuration.clone().with_guarantees(guarantees);
+        event!(
+            Level::INFO,
+            "Importing '{original_database}' from TypeDB {typedb_version} to '{}' with {:?}, using {} workers.",
+            self.database_name,
+            self.configuration.as_guarantees(),
+            self.configuration.worker_count()
+        );
+        Ok(())
     }
 
     fn import_concept(&mut self, item: PhaseItem<Source>) -> Result<(), DatabaseImportError> {
