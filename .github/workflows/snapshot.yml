@@ -1,0 +1,353 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+name: Snapshot
+
+on:
+  push:
+    branches: [master, github-actions]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_BAZEL_GENERATOR_URL: https://repo.typedb.com/public/public-tools/raw/versions/0.0.0/cargo-bazel-linux-x86_64
+
+jobs:
+  linux:
+    name: Linux ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    if: github.repository_owner == 'typedb'
+    container:
+      image: almalinux:8.10-20261002@sha256:8b469a3a78515e8a18ea8fc727e6a3679e1d0c5ba6f58d5b30be3d0d9b86cffe
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-22.04 }
+          - { arch: arm64, runner: ubuntu-22.04-arm }
+    env:
+      CARGO_BAZEL_GENERATOR_URL: >-
+        https://repo.typedb.com/public/public-tools/raw/versions/0.0.0/cargo-bazel-linux-${{ matrix.arch }}
+    steps:
+      - run: dnf install -y --setopt=install_weak_deps=False git-core
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-almalinux
+        with:
+          cache-credential: ${{ secrets.BAZEL_CACHE_CREDENTIAL_JSON }}
+      - name: Test assembly
+        run: bazel test --config=ci --jobs=8 --compilation_mode=opt //tests/assembly:test_assembly --test_output=errors
+      - name: Test admin
+        run: |
+          bazel test --config=ci --jobs=8 --compilation_mode=opt --test_output=errors \
+            //admin/client:test_crate_client \
+            //server:test_admin_service \
+            //admin:test_admin_assembly
+      - name: Deploy snapshot
+        env:
+          DEPLOY_ARTIFACT_USERNAME: ${{ vars.REPO_TYPEDB_USERNAME }}
+          DEPLOY_ARTIFACT_PASSWORD: ${{ secrets.REPO_TYPEDB_PASSWORD }}
+        run: |
+          bazel run --config=ci --jobs=8 --define version=$GITHUB_SHA --compilation_mode=opt \
+            //:deploy-typedb-all -- snapshot
+
+  mac:
+    name: Mac ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    if: github.repository_owner == 'typedb'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: macos-26-intel }
+          - { arch: arm64, runner: macos-26 }
+    env:
+      CARGO_BAZEL_GENERATOR_URL: >-
+        https://repo.typedb.com/public/public-tools/raw/versions/0.0.0/cargo-bazel-mac-${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: typedb/typedb-dependencies/.github/actions/setup-bazel@master
+        with:
+          cache-credential: ${{ secrets.BAZEL_CACHE_CREDENTIAL_JSON }}
+      - name: Test assembly
+        run: bazel test --config=ci --jobs=8 --compilation_mode=opt //tests/assembly:test_assembly --test_output=errors
+      - name: Test admin
+        run: |
+          bazel test --config=ci --jobs=8 --compilation_mode=opt --test_output=errors \
+            //admin/client:test_crate_client \
+            //server:test_admin_service \
+            //admin:test_admin_assembly
+      - name: Deploy snapshot
+        env:
+          DEPLOY_ARTIFACT_USERNAME: ${{ vars.REPO_TYPEDB_USERNAME }}
+          DEPLOY_ARTIFACT_PASSWORD: ${{ secrets.REPO_TYPEDB_PASSWORD }}
+        run: |
+          bazel run --config=ci --jobs=8 --define version=$GITHUB_SHA --compilation_mode=opt \
+            //:deploy-typedb-all -- snapshot
+      - name: Checksum for brew
+        run: shasum -a 256 bazel-bin/typedb-all-mac-${{ matrix.arch }}.zip | cut -d' ' -f1 > checksum-${{ matrix.arch }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: checksum-${{ matrix.arch }}
+          path: checksum-${{ matrix.arch }}
+          overwrite: true
+
+  windows:
+    name: Windows x86_64
+    runs-on: windows-2022
+    if: github.repository_owner == 'typedb'
+    env:
+      CARGO_BAZEL_GENERATOR_URL: https://repo.typedb.com/public/public-tools/raw/versions/0.0.0/cargo-bazel-win-x86_64
+    defaults:
+      run:
+        shell: cmd
+    steps:
+      - uses: actions/checkout@v4
+      - uses: typedb/typedb-dependencies/.github/actions/setup-bazel@master
+        with:
+          cache-credential: ${{ secrets.BAZEL_CACHE_CREDENTIAL_JSON }}
+      - run: .github\windows\prepare.bat
+      - run: .github\windows\test_assembly.bat
+      - run: .github\windows\test_admin.bat
+      - name: Deploy snapshot
+        env:
+          REPO_TYPEDB_USERNAME: ${{ vars.REPO_TYPEDB_USERNAME }}
+          REPO_TYPEDB_PASSWORD: ${{ secrets.REPO_TYPEDB_PASSWORD }}
+        run: .github\windows\deploy_snapshot.bat
+
+  docker:
+    name: Docker ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    if: github.repository_owner == 'typedb'
+    container:
+      image: almalinux:8.10-20261002@sha256:8b469a3a78515e8a18ea8fc727e6a3679e1d0c5ba6f58d5b30be3d0d9b86cffe
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-22.04 }
+          - { arch: arm64, runner: ubuntu-22.04-arm }
+    env:
+      CARGO_BAZEL_GENERATOR_URL: >-
+        https://repo.typedb.com/public/public-tools/raw/versions/0.0.0/cargo-bazel-linux-${{ matrix.arch }}
+    steps:
+      - run: dnf install -y --setopt=install_weak_deps=False git-core
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-almalinux
+        with:
+          cache-credential: ${{ secrets.BAZEL_CACHE_CREDENTIAL_JSON }}
+      - name: Install Docker CLI
+        run: |
+          dnf install -y dnf-plugins-core
+          dnf config-manager --add-repo https://download.docker.com/linux/rhel/docker-ce.repo
+          dnf install -y docker-ce-cli
+      - name: Deploy Docker snapshot
+        env:
+          REPO_DOCKER_USERNAME: ${{ secrets.REPO_DOCKER_USERNAME }}
+          REPO_DOCKER_PASSWORD: ${{ secrets.REPO_DOCKER_PASSWORD }}
+        run: |
+          echo "$REPO_DOCKER_PASSWORD" | docker login -u "$REPO_DOCKER_USERNAME" --password-stdin
+          bazel run --config=ci --jobs=8 --platforms=//docker:linux-${{ matrix.arch }} --compilation_mode=opt \
+            //:deploy-docker-snapshot-${{ matrix.arch }} -- --tag "$GITHUB_SHA-${{ matrix.arch }}"
+
+  docker-multiarch:
+    name: Docker multi-arch
+    runs-on: ubuntu-22.04
+    needs: docker
+    steps:
+      - name: Deploy Docker multi-arch snapshot
+        env:
+          REPO_DOCKER_USERNAME: ${{ secrets.REPO_DOCKER_USERNAME }}
+          REPO_DOCKER_PASSWORD: ${{ secrets.REPO_DOCKER_PASSWORD }}
+          IMAGE: typedb/typedb-snapshot
+        run: |
+          echo "$REPO_DOCKER_PASSWORD" | docker login -u "$REPO_DOCKER_USERNAME" --password-stdin
+          for tag in "$GITHUB_SHA" latest; do
+            docker manifest create "$IMAGE:$tag" --amend "$IMAGE:$GITHUB_SHA-x86_64" --amend "$IMAGE:$GITHUB_SHA-arm64"
+            docker manifest push "$IMAGE:$tag"
+          done
+
+  apt:
+    name: Apt ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    if: github.repository_owner == 'typedb'
+    container:
+      image: almalinux:8.10-20261002@sha256:8b469a3a78515e8a18ea8fc727e6a3679e1d0c5ba6f58d5b30be3d0d9b86cffe
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-22.04 }
+          - { arch: arm64, runner: ubuntu-22.04-arm }
+    env:
+      CARGO_BAZEL_GENERATOR_URL: >-
+        https://repo.typedb.com/public/public-tools/raw/versions/0.0.0/cargo-bazel-linux-${{ matrix.arch }}
+    steps:
+      - run: dnf install -y --setopt=install_weak_deps=False git-core
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-almalinux
+        with:
+          cache-credential: ${{ secrets.BAZEL_CACHE_CREDENTIAL_JSON }}
+      - name: Deploy apt snapshot
+        env:
+          DEPLOY_APT_USERNAME: ${{ vars.REPO_TYPEDB_USERNAME }}
+          DEPLOY_APT_PASSWORD: ${{ secrets.REPO_TYPEDB_PASSWORD }}
+        run: |
+          bazel run --config=ci --jobs=8 --define version=$GITHUB_SHA --compilation_mode=opt \
+            //:deploy-apt -- snapshot
+
+  brew:
+    name: Brew
+    runs-on: ubuntu-22.04
+    needs: mac
+    steps:
+      - uses: actions/checkout@v4
+      - uses: typedb/typedb-dependencies/.github/actions/setup-bazel@master
+        with:
+          cache-credential: ${{ secrets.BAZEL_CACHE_CREDENTIAL_JSON }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: checksum-*
+          merge-multiple: true
+      - name: Deploy brew snapshot
+        env:
+          DEPLOY_BREW_TOKEN: ${{ secrets.REPO_GITHUB_TOKEN }}
+          DEPLOY_BREW_USERNAME: ${{ vars.REPO_GITHUB_USERNAME }}
+          DEPLOY_BREW_EMAIL: ${{ vars.REPO_GITHUB_EMAIL }}
+        run: |
+          echo "$GITHUB_SHA" > VERSION
+          bazel run --config=ci --define version=$GITHUB_SHA --compilation_mode=opt \
+            --//:checksum-mac-arm64=:checksum-arm64 --//:checksum-mac-x86_64=:checksum-x86_64 \
+            //:deploy-brew-snapshot -- snapshot
+
+  mac-installer:
+    name: Mac installer ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    needs: mac
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: macos-26-intel }
+          - { arch: arm64, runner: macos-26 }
+    env:
+      CARGO_BAZEL_GENERATOR_URL: >-
+        https://repo.typedb.com/public/public-tools/raw/versions/0.0.0/cargo-bazel-mac-${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: typedb/typedb-dependencies/.github/actions/setup-bazel@master
+        with:
+          cache-credential: ${{ secrets.BAZEL_CACHE_CREDENTIAL_JSON }}
+      # The signing keychain can lock while idle, so build before setting it up
+      - name: Build
+        run: bazel build --config=ci --jobs=8 --define version=$GITHUB_SHA --compilation_mode=opt //:assemble-typedb-all
+      - name: Set up signing keychain
+        env:
+          ARTIFACT_USERNAME: ${{ vars.REPO_TYPEDB_USERNAME }}
+          ARTIFACT_PASSWORD: ${{ secrets.REPO_TYPEDB_PASSWORD }}
+          APPLE_SIGNING_IDENTITIES_PASSWORD: ${{ secrets.APPLE_SIGNING_IDENTITIES_PASSWORD }}
+          APPLE_NOTARIZATION_PASSWORD: ${{ secrets.APPLE_NOTARIZATION_PASSWORD }}
+        run: |
+          bazel run --config=ci @typedb_dependencies//distribution/artifact:create-netrc
+          bazel run --config=ci --compilation_mode=opt --define version=$GITHUB_SHA //:setup-mac-signing-keychain
+      - name: Deploy installer snapshot
+        env:
+          DEPLOY_ARTIFACT_USERNAME: ${{ vars.REPO_TYPEDB_USERNAME }}
+          DEPLOY_ARTIFACT_PASSWORD: ${{ secrets.REPO_TYPEDB_PASSWORD }}
+        run: |
+          bazel run --config=ci --jobs=8 --define version=$GITHUB_SHA --compilation_mode=opt \
+            //:deploy-mac-installer-pkg -- snapshot
+
+  test-apt:
+    name: Test apt ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    needs: apt
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-22.04 }
+          - { arch: arm64, runner: ubuntu-22.04-arm }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install apt snapshot
+        run: |
+          gpg --keyserver hkp://keyserver.ubuntu.com:80 --recv-key 17507562824cfdcc
+          gpg --export 17507562824cfdcc | sudo tee /etc/apt/trusted.gpg.d/typedb.gpg > /dev/null
+          echo "deb https://repo.typedb.com/public/public-snapshot/deb/ubuntu trusty main" |
+            sudo tee /etc/apt/sources.list.d/typedb.list > /dev/null
+          sudo apt-get update
+          sudo apt-get install -y typedb=0.0.0-$GITHUB_SHA
+          sudo chmod +x /opt/typedb/core/typedb /opt/typedb/core/console/typedb_console_bin \
+            /opt/typedb/core/server/typedb_server_bin
+      - uses: ./.github/actions/run-console-script
+        with:
+          script: tests/distribution/load.tql
+      - name: Reinstall apt snapshot
+        run: |
+          sudo apt-get install --reinstall -y typedb=0.0.0-$GITHUB_SHA
+          sudo chmod +x /opt/typedb/core/typedb /opt/typedb/core/console/typedb_console_bin \
+            /opt/typedb/core/server/typedb_server_bin
+      - uses: ./.github/actions/run-console-script
+        with:
+          script: tests/distribution/verify.tql
+
+  test-brew:
+    name: Test brew ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    needs: brew
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: macos-26-intel }
+          - { arch: arm64, runner: macos-26 }
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install typedb/tap-test/typedb-snapshot
+      - uses: ./.github/actions/run-console-script
+        with:
+          script: tests/distribution/load.tql
+      - run: brew reinstall typedb/tap-test/typedb-snapshot
+      - uses: ./.github/actions/run-console-script
+        with:
+          script: tests/distribution/verify.tql
+
+  test-docker:
+    name: Test Docker ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    needs: docker-multiarch
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-22.04 }
+          - { arch: arm64, runner: ubuntu-22.04-arm }
+    env:
+      CONSOLE: "@typedb_console_artifact_linux-${{ matrix.arch }}-extracted//:typedb"
+      IMAGE: typedb/typedb-snapshot:${{ github.sha }}-${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: typedb/typedb-dependencies/.github/actions/setup-bazel@master
+        with:
+          cache-credential: ${{ secrets.BAZEL_CACHE_CREDENTIAL_JSON }}
+      - name: Load data
+        run: |
+          docker run -d --name typedb-first -p 1729:1729 -v typedb-data:/var/lib/typedb/data "$IMAGE"
+          sleep 15
+          bazel run $CONSOLE console -- --username=admin --password=password --address=localhost:1729 \
+            --tls-disabled --script=tests/distribution/load.tql
+          docker stop typedb-first && docker rm typedb-first
+      - name: Verify data in a new container
+        run: |
+          docker run -d --name typedb-second -p 1729:1729 -v typedb-data:/var/lib/typedb/data "$IMAGE"
+          sleep 15
+          bazel run $CONSOLE console -- --username=admin --password=password --address=localhost:1729 \
+            --tls-disabled --script=tests/distribution/verify.tql
+          docker stop typedb-second
