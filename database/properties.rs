@@ -27,8 +27,7 @@ pub struct DatabaseUid(u64);
 impl DatabaseUid {
     fn from_name(name: &str) -> Self {
         // Deterministic DatabaseID based on name, until we have the machinery to use a random u64 in cluster.
-        const PRE_PROPERTIES_HASH_SEED: u64 = 202612071230647; // DO NOT CHANGE!
-        let mut hasher = Xxh3::with_seed(PRE_PROPERTIES_HASH_SEED);
+        let mut hasher = Xxh3::with_seed(0); // DO NOT CHANGE SEED!
         hasher.update(name.as_bytes());
         DatabaseUid(hasher.digest())
     }
