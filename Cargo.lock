@@ -1323,6 +1323,7 @@ dependencies = [
  "tracing",
  "typeql",
  "versioning",
+ "xxhash-rust",
 ]
 
 [[package]]

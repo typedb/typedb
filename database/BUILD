@@ -49,6 +49,7 @@ rust_library(
         "@crates//:serde_yaml2",
         "@crates//:tracing",
         "@crates//:tokio",
+        "@crates//:xxhash-rust",
     ],
     visibility = ["//visibility:public"],
 )

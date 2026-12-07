@@ -16,6 +16,7 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use storage::properties::StorageProperties;
 use versioning::{ExtendableVersion, IncompatibleVersion, ServerSupportedVersion};
+use xxhash_rust::xxh3::Xxh3;
 
 use crate::database::DatabaseOpenError;
 
@@ -24,9 +25,11 @@ use crate::database::DatabaseOpenError;
 pub struct DatabaseUid(u64);
 
 impl DatabaseUid {
-    fn next_random() -> Self {
-        // Keep within i64 range so we can store in a TypeDB integer.
-        Self(rand::thread_rng().next_u64() >> 1)
+    fn from_name(name: &str) -> Self {
+        // Deterministic DatabaseID based on name, until we have the machinery to use a random u64 in cluster.
+        let mut hasher = Xxh3::with_seed(0); // DO NOT CHANGE SEED!
+        hasher.update(name.as_bytes());
+        DatabaseUid(hasher.digest())
     }
 }
 
@@ -43,17 +46,17 @@ impl DatabaseProperties {
     const SERVER_PROPERTIES_FILE_VERSION: ServerSupportedVersion =
         ServerSupportedVersion(ExtendableVersion { version: 1, extension: 0 });
 
-    pub(crate) fn values_for_pre_properties_database() -> Self {
-        let database_id = DatabaseUid::next_random();
-        // Use the current one, because that's what we're creating.
+    pub(crate) fn values_for_pre_properties_database(name: &str) -> Self {
+        // Use the current server properties file version, because that's what we're creating.
+        let database_id = DatabaseUid::from_name(name);
         let properties_file_version = Self::SERVER_PROPERTIES_FILE_VERSION.0.clone();
         let wal = WALProperties::values_for_pre_properties_database();
         let storage = StorageProperties::values_for_pre_properties_database();
         Self { database_id, version: properties_file_version, wal, storage }
     }
 
-    pub(crate) fn create_for_new_database() -> Self {
-        let database_id = DatabaseUid::next_random();
+    pub(crate) fn create_for_new_database(name: &str) -> Self {
+        let database_id = DatabaseUid::from_name(name);
         let properties_file_version = Self::SERVER_PROPERTIES_FILE_VERSION.0.clone();
         let wal = WALProperties::create_for_new_database();
         let storage = StorageProperties::create_for_new_database();
@@ -145,9 +148,8 @@ mod tests {
             assert_eq!(readback, props);
             fs::remove_dir_all(&dir).unwrap();
         }
+        write_and_readback(DatabaseProperties::create_for_new_database("my_test_db"));
 
-        write_and_readback(DatabaseProperties::create_for_new_database());
-
-        write_and_readback(DatabaseProperties::values_for_pre_properties_database());
+        write_and_readback(DatabaseProperties::values_for_pre_properties_database("my_test_db"));
     }
 }
