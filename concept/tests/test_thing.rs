@@ -28,6 +28,7 @@ use concept::{
         owns::OwnsAnnotation,
         plays::PlaysAnnotation,
         relates::RelatesAnnotation,
+        relation_type::RelationType,
         type_manager::TypeManager,
     },
 };
@@ -2541,6 +2542,135 @@ fn schema_transactions_generate_role_player_indices() {
             })
             .sum();
         assert_eq!(resource_1_indexed_count, 0, "Expected index to have been deleted as well");
+    }
+}
+
+#[test]
+fn schema_transactions_update_role_player_indices_on_relation_cleanup() {
+    let (_tmp_dir, mut storage) = create_core_storage();
+    setup_concept_storage(&mut storage);
+
+    let person_label = Label::build("person", None);
+    let membership_label = Label::build("membership", None);
+    let registration_label = Label::build("registration", None);
+
+    let (person_type, membership_type, registration_type, member_type, subject_type, witness_type) = {
+        let mut snapshot: SchemaSnapshot<WALClient> = storage.clone().open_snapshot_schema();
+        let (type_manager, thing_manager) = load_managers(storage.clone(), None);
+        let person_type = type_manager.create_entity_type(&mut snapshot, &person_label).unwrap();
+        let membership_type = type_manager.create_relation_type(&mut snapshot, &membership_label).unwrap();
+        let registration_type = type_manager.create_relation_type(&mut snapshot, &registration_label).unwrap();
+        let mut create_role = |relation_type: RelationType, name: &str| {
+            relation_type
+                .create_relates(
+                    &mut snapshot,
+                    &type_manager,
+                    &thing_manager,
+                    name,
+                    Ordering::Unordered,
+                    StorageCounters::DISABLED,
+                )
+                .unwrap()
+                .role()
+        };
+        let member_type = create_role(membership_type, "member");
+        let subject_type = create_role(registration_type, "subject");
+        let witness_type = create_role(registration_type, "witness");
+        person_type
+            .set_plays(&mut snapshot, &type_manager, &thing_manager, member_type, StorageCounters::DISABLED)
+            .unwrap();
+        person_type
+            .set_plays(&mut snapshot, &type_manager, &thing_manager, witness_type, StorageCounters::DISABLED)
+            .unwrap();
+        membership_type
+            .set_plays(&mut snapshot, &type_manager, &thing_manager, subject_type, StorageCounters::DISABLED)
+            .unwrap();
+        membership_type
+            .set_plays(&mut snapshot, &type_manager, &thing_manager, witness_type, StorageCounters::DISABLED)
+            .unwrap();
+        thing_manager.finalise(&mut snapshot, StorageCounters::DISABLED).unwrap();
+        snapshot.commit(&mut CommitProfile::disabled()).unwrap();
+        (person_type, membership_type, registration_type, member_type, subject_type, witness_type)
+    };
+
+    let indexed_registrations_count = |snapshot: &ReadSnapshot<WALClient>| {
+        let (_, thing_manager) = load_managers(storage.clone(), None);
+        thing_manager
+            .get_indexed_relations_in(snapshot, registration_type, .., StorageCounters::DISABLED)
+            .unwrap()
+            .map(|result| result.unwrap())
+            .count()
+    };
+
+    let (members, memberships, surviving_registration) = {
+        let mut snapshot: WriteSnapshot<WALClient> = storage.clone().open_snapshot_write();
+        let (_, thing_manager) = load_managers(storage.clone(), None);
+        let witness = thing_manager.create_entity(&mut snapshot, person_type).unwrap();
+        let mut members = Vec::new();
+        let mut memberships = Vec::new();
+        for _ in 0..3 {
+            let member = thing_manager.create_entity(&mut snapshot, person_type).unwrap();
+            let membership = thing_manager.create_relation(&mut snapshot, membership_type).unwrap();
+            membership
+                .add_player(
+                    &mut snapshot,
+                    &thing_manager,
+                    member_type,
+                    Object::Entity(member),
+                    StorageCounters::DISABLED,
+                )
+                .unwrap();
+            members.push(member);
+            memberships.push(membership);
+        }
+        let mut create_registration = |subject: Object, witness: Object| {
+            let registration = thing_manager.create_relation(&mut snapshot, registration_type).unwrap();
+            registration
+                .add_player(&mut snapshot, &thing_manager, subject_type, subject, StorageCounters::DISABLED)
+                .unwrap();
+            registration
+                .add_player(&mut snapshot, &thing_manager, witness_type, witness, StorageCounters::DISABLED)
+                .unwrap();
+            registration
+        };
+        let surviving_registration = create_registration(Object::Relation(memberships[0]), Object::Entity(witness));
+        create_registration(Object::Relation(memberships[1]), Object::Relation(memberships[2]));
+        thing_manager.finalise(&mut snapshot, StorageCounters::DISABLED).unwrap();
+        snapshot.commit(&mut CommitProfile::disabled()).unwrap();
+        (members, memberships, surviving_registration)
+    };
+
+    {
+        let snapshot: ReadSnapshot<WALClient> = storage.clone().open_snapshot_read();
+        assert_eq!(indexed_registrations_count(&snapshot), 4);
+    }
+
+    {
+        let mut snapshot: SchemaSnapshot<WALClient> = storage.clone().open_snapshot_schema();
+        let (_, thing_manager) = load_managers(storage.clone(), None);
+        for (membership, member) in memberships.into_iter().zip(members) {
+            membership
+                .remove_player_single(
+                    &mut snapshot,
+                    &thing_manager,
+                    member_type,
+                    Object::Entity(member),
+                    StorageCounters::DISABLED,
+                )
+                .unwrap();
+        }
+        thing_manager.finalise(&mut snapshot, StorageCounters::DISABLED).unwrap();
+        snapshot.commit(&mut CommitProfile::disabled()).unwrap();
+    }
+
+    {
+        let snapshot: ReadSnapshot<WALClient> = storage.clone().open_snapshot_read();
+        let (_, thing_manager) = load_managers(storage.clone(), None);
+        let relations: Vec<Relation> =
+            thing_manager.get_relations(&snapshot, StorageCounters::DISABLED).map(|result| result.unwrap()).collect();
+        assert_eq!(relations, vec![surviving_registration]);
+        assert_eq!(relations[0].get_players(&snapshot, &thing_manager, StorageCounters::DISABLED).count(), 1);
+        assert_eq!(indexed_registrations_count(&snapshot), 0);
     }
 }
 
