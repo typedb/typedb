@@ -141,7 +141,7 @@ bazel_dep(name = "typedb_behaviour", version = "0.0.0")
 git_override(
     module_name = "typedb_behaviour",
     remote = "https://github.com/typedb/typedb-behaviour",
-    commit = "54d5a7c97e664bab9ec60cdf89cf1541fc68fcd0",
+    commit = "108a87e538c76785f8489ff6fcfd99f6c1c55dec",
 )
 
 workspace_refs = use_repo_rule("@typedb_bazel_distribution//common/workspace_refs:rules.bzl", "_workspace_refs")
