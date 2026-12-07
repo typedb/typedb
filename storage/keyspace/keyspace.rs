@@ -208,7 +208,7 @@ pub(crate) struct Keyspace {
     path: PathBuf,
     name: &'static str,
     id: KeyspaceId,
-    pub(crate) kv_storage: DB,
+    pub(super) kv_storage: DB,
     read_options: ReadOptions,
     write_options: WriteOptions,
     prefix_length: Option<usize>,
@@ -344,6 +344,10 @@ impl Keyspace {
     #[cfg(not(debug_assertions))]
     pub(crate) fn benchmark_only_flush(&self) {
         self.kv_storage.flush().expect("This is test only code. We unwrap")
+    }
+
+    pub(crate) fn compact_range<S: AsRef<[u8]>, E: AsRef<[u8]>>(&self, start: Option<S>, end: Option<E>) {
+        self.kv_storage.compact_range(start, end);
     }
 }
 

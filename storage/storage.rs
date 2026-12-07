@@ -650,6 +650,8 @@ impl<Durability> MVCCStorage<Durability> {
         let mut batches =
             BTreeMap::from_iter(self.keyspaces.iter().map(|keyspace| (keyspace.id(), WriteBatch::default())));
 
+        let mut compaction_ranges = BTreeMap::new();
+
         for (prefix, range) in ranges {
             let keyspace_id = prefix.keyspace_id();
             let batch = batches.get_mut(&keyspace_id).unwrap_or_else(|| {
@@ -674,6 +676,13 @@ impl<Durability> MVCCStorage<Durability> {
 
                 if overwritten || deleted {
                     batch.delete(k);
+                    match compaction_ranges.get_mut(&keyspace_id) {
+                        None => {
+                            let key = MvccKeyByteArray::copy(k);
+                            compaction_ranges.insert(keyspace_id, (key.clone(), key));
+                        }
+                        Some((_, end)) => end.set(k),
+                    }
                 }
 
                 match &mut last_seen {
@@ -687,7 +696,10 @@ impl<Durability> MVCCStorage<Durability> {
             self.get_keyspace(keyspace_id)
                 .write(batch)
                 .map_err(|err| StorageCleanupError::Keyspace { name: self.name.clone(), source: err })?;
-            self.get_keyspace(keyspace_id).kv_storage.compact_range::<&[u8], &[u8]>(None, None);
+        }
+
+        for (keyspace_id, (start, end)) in compaction_ranges {
+            self.get_keyspace(keyspace_id).compact_range(Some(start), Some(end));
         }
 
         self.earliest_uncleaned.store(cleanup_until.number(), Ordering::Relaxed);
