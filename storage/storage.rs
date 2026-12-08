@@ -43,7 +43,7 @@ use resource::{
     profile::{CommitProfile, StorageCounters},
 };
 use rocksdb::WriteBatch;
-use tracing::{debug, error, trace};
+use tracing::{error, trace};
 use versioning::ExtendableVersion;
 
 use crate::{
@@ -650,8 +650,7 @@ impl<Durability> MVCCStorage<Durability> {
         let mut batches =
             BTreeMap::from_iter(self.keyspaces.iter().map(|keyspace| (keyspace.id(), WriteBatch::default())));
 
-        let mut deleted_range_count = 0;
-        let mut deleted_key_count = 0;
+        let mut compaction_ranges = BTreeMap::new();
 
         for (prefix, range) in ranges {
             let keyspace_id = prefix.keyspace_id();
@@ -665,7 +664,6 @@ impl<Durability> MVCCStorage<Durability> {
                 StorageCounters::DISABLED,
             );
 
-            let mut delete_range_start: Option<MvccKeyByteArray> = None;
             let mut last_seen = None;
             while let Some(raw) = it.next() {
                 let (k, _) =
@@ -677,14 +675,13 @@ impl<Durability> MVCCStorage<Durability> {
                 let deleted = mvcc_key.sequence_number() <= cleanup_until && mvcc_key.operation().is_delete();
 
                 if overwritten || deleted {
-                    deleted_key_count += 1;
-                    if delete_range_start.is_none() {
-                        delete_range_start = Some(MvccKeyByteArray::copy(k));
-                    }
-                } else {
-                    if let Some(start) = delete_range_start.take() {
-                        deleted_range_count += 1;
-                        batch.delete_range(&*start, k);
+                    batch.delete(k);
+                    match compaction_ranges.get_mut(&keyspace_id) {
+                        None => {
+                            let key = MvccKeyByteArray::copy(k);
+                            compaction_ranges.insert(keyspace_id, (key.clone(), key));
+                        }
+                        Some((_, end)) => end.set(k),
                     }
                 }
 
@@ -693,27 +690,16 @@ impl<Durability> MVCCStorage<Durability> {
                     Some(last_seen) => last_seen.set(mvcc_key.key()),
                 }
             }
-
-            if let Some(start) = delete_range_start.take() {
-                deleted_range_count += 1;
-                let mut end = match last_seen {
-                    Some(last) => last,
-                    None => {
-                        debug_assert!(false, "in a delete range without having seen any keys!");
-                        start.clone()
-                    }
-                };
-                end.increment().ok();
-                batch.delete_range(start, end);
-            }
         }
-
-        debug!("Deleted {deleted_key_count} keys across {deleted_range_count} ranges.");
 
         for (keyspace_id, batch) in batches {
             self.get_keyspace(keyspace_id)
                 .write(batch)
                 .map_err(|err| StorageCleanupError::Keyspace { name: self.name.clone(), source: err })?;
+        }
+
+        for (keyspace_id, (start, end)) in compaction_ranges {
+            self.get_keyspace(keyspace_id).compact_range(Some(start), Some(end));
         }
 
         self.earliest_uncleaned.store(cleanup_until.number(), Ordering::Relaxed);

@@ -345,6 +345,10 @@ impl Keyspace {
     pub(crate) fn benchmark_only_flush(&self) {
         self.kv_storage.flush().expect("This is test only code. We unwrap")
     }
+
+    pub(crate) fn compact_range<S: AsRef<[u8]>, E: AsRef<[u8]>>(&self, start: Option<S>, end: Option<E>) {
+        self.kv_storage.compact_range(start, end);
+    }
 }
 
 impl fmt::Debug for Keyspace {
