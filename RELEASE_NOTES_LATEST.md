@@ -1,176 +1,122 @@
 **Download from TypeDB Package Repository:**
 
-[Distributions for 3.16.0-rc0](https://cloudsmith.io/~typedb/repos/public-release/packages/?q=name%3A%5Etypedb-all+version%3A3.16.0-rc0)
+[Distributions for 3.16.0-rc1](https://cloudsmith.io/~typedb/repos/public-release/packages/?q=name%3A%5Etypedb-all+version%3A3.16.0-rc1)
 
 **Pull the Docker image:**
 
-```docker pull typedb/typedb:3.16.0-rc0```
+```docker pull typedb/typedb:3.16.0-rc1```
 
 
 ## New Features
-- **Importer validation optimization**
+- **Introduce logged events tracking**
   
-  Large imports spend much less time on validation. Constraints that were checked again on every import commit by reading data committed earlier are now checked once when the import finishes and the original schema is restored.
+  Introduce logged events that can be used for detailed logging of actions (e.g., audit logs) in the extensions of TypeDB.
   
-  - `@unique` ownerships and the maximum of `plays` cardinalities are relaxed once at the start of import and validated once on restore. This is much faster, but defers cardinality and uniqueness violations to the end of the import, rather than earlier in the process.
-  - For attribute-first ordered imports, `@key` is enforced as `@card(1..1)` and other `owns` cardinalities are not relaxed, so violations are reported during the import.
-  - Schema transactions revalidate cardinalities _only_ for constraints that existing data could now violate, and the affected types are validated in parallel.
+  The events are created for network calls and their results (e.g., a transaction close action can be user-called
+  or forced by an error).
   
+  These events could be fetched through implementing the new `EventLogger` trait:
+  ```rust
+  pub trait EventLogger: Debug + Send + Sync {
+      fn is_enabled(&self) -> bool;
   
-- **Introduce vector value type and HNSW-indexed cosine similarity search**
+      fn description(&self) -> Option<String>;
   
-  TypeDB can now store vector embeddings as first-class attribute values and query them by cosine similarity, backed by a per-attribute-type HNSW index (usearch):
-  
-  **Define**:
-  
-  ```typeql
-  define
-    attribute embedding, value vector(1024, "float32") @index(hnsw:cosine);
-    entity document owns embedding @card(0..);
+      fn record(&self, event: LoggedEvent<'_>) -> EventAdmission;
+  }
   ```
   
-  **Write**:
+  TypeDB itself ships only a no-op event logger and writes no such log. Three things change for every server along the way to make the events clear:
   
-  ```typeql
-  insert
-    $d isa document, has embedding vector([0.12, -0.08, /* ... */ 0.91], "float32");
-  ```
-  
-  **Read**:
-  
-  ```typeql
-  match
-    let $emb, $sim in cosine_similarity_search(embedding, vector([0.1, -0.1, /* ... */ 0.9], "float32"), 0.75);
-    $doc isa document, has embedding $emb;
-  sort $sim desc;
-  limit 10;
-  ```
-  
-  ### Storage layout
-  
-  #### What is stored in RocksDB
-  
-  RocksDB holds a reference to the actual vector instance stored in Usearch. The layout is as follows:
-  
-  ```
-  RocksDB key:  [ prefix:1 | type id:2 | category:1 | hash:7 | tail:1 ]  ->  (empty value)
-  usearch:        index for <type id>  ──  key = hash + tail as u64  ->  [f32; N]
-  ```
-  
-  - **Reference in RocksDB:** an ordinary attribute vertex key, ending in a 7-byte hash and a 1-byte tail.
-  - **Capacity**: Per attribute type, we can store 2^56 * 128 instances = 2^63
-  - **Hash:** the first 7 bytes of the 64-bit seahash of the vector's encoded bytes.
-  - **Tail:** a flag bit marking the ID as hashed, plus a 7-bit disambiguator (0-127) that separates different vectors with the same hash. An equal vector reuses the existing key, so equal vectors are one attribute.
-  - **Finding it in usearch:** the type ID picks the per-attribute-type index, and the hash and tail together, read as a big-endian `u64`, are the key within it. No mapping table.
-  
-  #### What is stored in Usearch
-  
-  One usearch file per attribute type, holding every committed vector of that type together with its HNSW graph.
-  
-  ```
-  <database>/vector-index/
-  └── 0x0001/               one directory per attribute type (type id in hex)
-      └── hot.usearch       key (u64) -> [f32; N], plus the HNSW graph
-  ```
-  
-  - **One file per attribute type:** all vectors in a file have the same dimensions and use cosine distance with `f32` precision.
-  - **Once checkpointed, this file is the only copy of a vector's values outside the WAL.**
-  - **Written only at checkpoint,** and only if the index changed since the last one. Between checkpoints the index lives in memory.
-  
-  #### What is stored in Checkpoint
-  
-  A checkpoint is an on-disk snapshot of both stores plus the sequence number to replay the WAL from. Only the latest one is kept.
-  
-  ```
-  <database>/checkpoint/<timestamp>/
-  ├── STORAGE_METADATA      the sequence number the checkpoint is taken at
-  ├── <keyspace>/           one RocksDB checkpoint per keyspace
-  └── VECTOR_INDEX/
-      ├── MANIFEST          "version 2" + one line per index file
-      └── 0x0001/
-          └── hot.usearch   hard link to the live file above
-  ```
-  
-  - **MANIFEST line:** `<type id hex> cosine <dimensions> hot <file length>`. It is written and fsynced last, so a readable manifest means every file it names is durable.
-  - **Index files are hard links** to the live files, so a checkpoint does not duplicate them on disk.
-  - **Always present:** every checkpoint includes `VECTOR_INDEX`, even when there are no vectors.
-  
-  #### What is stored in WAL
-  
-  The WAL is unchanged in format. A commit record carries the transaction's writes, and for a vector attribute that is the key plus the full vector value.
-  
-  ```
-  commit record:  [ vertex key (12 bytes) ]  ->  [ f32 | f32 | ... ]   N x 4 bytes, big-endian
-  status record:  commit <sequence number> applied / rejected
-  ```
-  
-  - **The only place the vector value is durable before the next checkpoint.** RocksDB receives the key with the value stripped; the index holds the value in memory.
-  - **Deletes** are recorded as a delete of the key, with no value.
-  - **Replayed on startup** from the checkpoint's sequence number onwards, into both RocksDB and the index.
-  
-  #### CRUD
-  
-  - **Create:** the value sits in the transaction's write buffer until commit; on commit the key goes to RocksDB (value stripped) and the vector is added to the index.
-  - **Read:** from the write buffer if uncommitted, otherwise from the index by key.
-  - **Update:** none in place; attributes are immutable, so it is a delete plus a create.
-  - **Delete:** the key is deleted in RocksDB and the vector is removed from the index.
-  
-  #### Write path
-  
-  ```
-  commit ─> index validate ─> WAL append ─> isolation validate ─> WAL fsync ─> RocksDB ─> usearch (memory) ─> visible
-  checkpoint (every 60s if there were commits, and after a recovery that replayed WAL):  RocksDB + usearch ─> disk
-  ```
-  
-  - **Index validate** (dimension checks, capacity) runs before anything is written, so an index problem aborts the commit cleanly.
-  - **The WAL is the source of truth:** it holds the full vector, so both stores can be rebuilt from it.
-  - **usearch is in memory between checkpoints;** its files are only written at a checkpoint.
-  
-  #### Recovery and reboot
-  
-  Both use the same load path: load the latest checkpoint (RocksDB plus index), replay the WAL after it into both stores, and write a fresh checkpoint if anything was replayed.
-  
-  - **Reboot or crash:** the checkpoint is up to 60s old; every commit since is replayed, rebuilding vectors that were only in memory. A clean shutdown does not write a final checkpoint, so both cases take the same path.
-  - **Crash between the two stores:** the commit is in the WAL, so the replay completes it. Re-adding a key the index already has is a no-op.
-  - **Checkpoint from before this feature:** it has no index and no vector attributes, so the index starts empty.
-  
-  #### Versioning (MVCC)
-  
-  - **The index is not versioned:** it holds only the latest committed state.
-  - **RocksDB is:** the existence key is an MVCC key, so it carries the visibility.
-  - **Search:** every candidate from the index is checked against the reader's snapshot before it is returned, so vectors committed later are filtered out.
-  - **Deletes and older readers:** removed values are kept in memory until the next checkpoint, so a reader whose snapshot predates the delete can still read them.
-  
-  #### Limits
-  - Vector length is capped at 65,535 (ie., `u16::MAX`)
-  - For now, a vector attribute type must declare @index(hnsw:cosine); defining one without it fails schema validation at commit.
+  - **Usernames are limited to 255 bytes.** There was no length limit. Longer names can no longer be created or signed
+    in with.
+  - **An HTTP commit is no longer cut off by the request timeout.** A commit cannot be interrupted, so the client could
+    be told "timeout" for a commit that then succeeded. While the request waits for its turn it is still bounded by the
+    transaction's own timeout (the transaction closes and the request fails); once the commit starts, it runs to its
+    result. Which is now the same as for gRPC transactions.
+  - **An HTTP request that has ended is not run.** If the client drops a request (or it times out) while it is still
+    queued behind another one in its transaction, the server skips it instead of running a query nobody waits for.
   
   
-## Bugs Fixed
-- **Don't count 'is' as a thing constraint when deciding if a query involves only types**
-  This allows `is` constraints to be used in type queries, so an unsatisfiable query returns 0 answers instead of throwing a compilation error.
+- **Introduce database properties file**
+  Introduces a yaml properties file for each database which stores a database_id (u64), and tracks the version of the WAL & Storage to determine compatibility with the server.
   
   
-- **Fix server crash when an attribute variable is compared with itself**
   
-  `match $n isa name; $n == $n;` crashed the server with an index-out-of-bounds panic in `executor/row.rs`. It now answers: `==`, `<=`, `>=` keep every row; `!=`, `<`, `>` keep none.
-  
-  Fixes https://github.com/typedb/typedb/issues/7725
-  
-  Reproduced on 3.12.3, 3.13.6 and 3.14.0 for all six comparators, on owned and independent attributes (matrix below).
-  
-  
-## Code Refactors
-- **Simplify workspace referencing**
-  
-  Each TypeDB dependency's commit or tag is now written once, in its `git_override` in `MODULE.bazel`. 
-  
-  Before, refs were duplicated in `workspace_refs`' commit and tag dicts, with commented-out alternatives for switching between the two. 
-  
-  
-## Other Improvements
-- **Sync cargo files**
-  
-- **Reduce bazel cache size limit to 40G from 100G**
 
-    
+## Bugs Fixed
+- **Revert "Use range deletes in MVCC cleanup", force compaction instead**
+  
+  Replace range-deletes with point deletes and forced compaction.
+  
+  
+- **Make DatabaseUid a UUID derived from name**
+  DatabaseUid is now deterministically derived from the name of the database.
+  
+  
+- **Update relation indices after relation cleanup on schema commit**
+  
+  Fix phantom answers after schema transactions that leave a relation without players. When such a relation was itself a role player of another relation, queries matching two roles of that other relation kept returning the deleted relation.
+  
+  
+- **Use range deletes in MVCC cleanup**
+  
+  Use rocksdb range deletes during cleanup rather than point deletes to reduce performance impact of bulk deletes.
+  
+  Additionally, fix full cleanup triggering when none is required.
+  
+  
+- **Unblock shutdown if the shutdown announcement cannot be printed**
+  
+  Fix a bug where the server could not be stopped by SIGTERM or SIGINT if nobody read its standard output and the output buffer was full.
+  
+  The server starts the shutdown only after printing `Received SIGTERM. Initiating shutdown...`. If that print blocked, neither the shutdown nor a forcing signal had any effect, and only SIGKILL could stop the server. Now the server waits for the message for at most one second and proceeds without it.
+  
+  
+- **Fix execution interrupt crash on shutdown**
+  
+  Fix a panic of a running query when its transaction's service is dropped without interrupting it.
+  
+  A query checks for interrupts through a channel owned by its transaction's service. If the service is dropped while the query is still running, the channel closes, and the check hits an `unreachable!`:
+  
+  ```
+  internal error: entered unreachable code: Unexpected interrupt signal state. They should never be closed before cleaning up the receivers.
+  ```
+  
+  This happens when the server's runtime is dropped while a query runs on a blocking thread, for example when TypeDB Cluster shuts down because of a semi-external to the server reason (e.g., audit logging failure). The process then ended with a panic in the middle of its shutdown instead of finishing it, and it's quite simple to fire it with future extensions.
+  
+  
+- **Fix double quoting in config errors**
+  
+  Fix the path in the error about a config file that cannot be read to quote it only once.
+  
+  ```
+  # before
+  Error reading from config file: [CFG1] Error reading config file '"/opt/typedb/missing.yml"'.
+  Cause:
+        Os { code: 2, kind: NotFound, message: "No such file or directory" }
+  
+  # now
+  Error reading from config file: [CFG1] Error reading config file '/opt/typedb/missing.yml'.
+  Cause:
+        Os { code: 2, kind: NotFound, message: "No such file or directory" }
+  ```
+  
+  
+
+## Code Refactors
+- **Change database properties versions to 1.0 in place of 1.1**
+  Change versions of WAL encoding, Storage encoding, and database properties file to 1.0 instead of 1.1.
+  
+  
+- **Record gRPC stream ends as requested closes**
+  
+  Record a gRPC transaction that its client closes as a requested close, not as a forced one.
+  
+  The drivers close a transaction by ending its request stream, so they do not send a close request. The server treated every end of the stream as a forced close with the reason `ConnectionEnd`, so every ordinary `transaction.close()` appeared in the logged events as a lost connection, and a real loss of connection could not be told apart.
+  
+  Now a request stream that the client ends is a requested close, and `ConnectionEnd` is left for a stream that breaks. 
+  
+  
+
+## Other Improvements
