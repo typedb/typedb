@@ -133,8 +133,8 @@ git_override(
 bazel_dep(name = "typedb_protocol", version = "0.0.0")
 git_override(
     module_name = "typedb_protocol",
-    remote = "https://github.com/typedb/typedb-protocol",
-    commit = "dd606e1063d7c83781b5e04c1d348b824d3a7428",
+    remote = "https://github.com/flyingsilverfin/typedb-protocol",
+    commit = "9e4a8d88158c8820e101e33acbfda4f2c1f3cdc1",
 )
 
 bazel_dep(name = "typedb_behaviour", version = "0.0.0")
@@ -157,13 +157,13 @@ native_artifact_files.artifact(
     group_name = "typedb-console-{platform}",
     artifact_name = "typedb-console-{platform}-{version}.{ext}",
     archive_strip_prefix = "typedb-console-{platform}-{version}",
-    tag = "3.15.0",
+    commit = "80f87bf225813c281ae49d1f3ccfb14315927259",
 )
 native_artifact_files.artifact(
     name = "typedb_loader_artifact",
     group_name = "typedb-loader-{platform}",
     artifact_name = "typedb-loader-{platform}-{version}.{ext}",
-    tag = "3.15.0",
+    commit = "80f87bf225813c281ae49d1f3ccfb14315927259",
 )
 use_repo(
     native_artifact_files,
