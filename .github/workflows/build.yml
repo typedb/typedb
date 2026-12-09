@@ -50,6 +50,11 @@ jobs:
           curl -fsSLO https://github.com/protocolbuffers/protobuf/releases/download/v21.12/protoc-21.12-linux-x86_64.zip
           unzip -q protoc-21.12-linux-x86_64.zip -d "$RUNNER_TEMP/protoc"
           echo "PROTOC=$RUNNER_TEMP/protoc/bin/protoc" >> "$GITHUB_ENV"
+      - name: Install Rust
+        run: |
+          rust_version=$(sed -nE 's/^RUST_VERSION *= *"([^"]+)".*/\1/p' MODULE.bazel)
+          rustup toolchain install "${rust_version:?RUST_VERSION not found in MODULE.bazel}" --profile minimal
+          rustup default "$rust_version"
       - run: cargo check --all --profile=ci-check
 
   cargo-toml-sync:
