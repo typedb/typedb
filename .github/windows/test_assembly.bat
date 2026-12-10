@@ -16,7 +16,7 @@ if %errorlevel% neq 0 exit /b %errorlevel%
 copy /Y target\release\typedb_server_bin.exe .\ >nul
 copy /Y target\release\typedb_admin_bin.exe .\ >nul
 
-bazel --output_base=C:\b --windows_enable_symlinks build --config=ci --remote_download_outputs=toplevel --enable_runfiles //:assemble-all-windows-x86_64-zip
+CALL bazel --output_base=C:\b --windows_enable_symlinks build --config=ci --remote_download_outputs=toplevel --enable_runfiles //:assemble-all-windows-x86_64-zip
 if %errorlevel% neq 0 exit /b %errorlevel%
 
 copy /Y bazel-bin\typedb-all-windows-x86_64.zip .\ >nul
