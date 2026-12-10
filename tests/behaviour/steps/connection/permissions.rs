@@ -91,63 +91,6 @@ async fn ungrant_user_permission(
     may_error.check(result);
 }
 
-#[apply(generic_step)]
-#[step(expr = "list rbac declared access for role: {word}")]
-async fn rbac_role_has_direct_grants(_context: &mut Context, _role_name: String, step: &Step) {
-    unreachable!("No RBAC roles in core")
-}
-
-#[apply(generic_step)]
-#[step(expr = "rbac role '{word}' has {word} access on type '{word}': {boolean}")]
-async fn rbac_role_has_access_on_type(
-    _context: &mut Context,
-    _role_name: String,
-    _access: String,
-    _type_name: String,
-    _expected_has_access: params::Boolean,
-) {
-    unreachable!("No RBAC roles in core")
-}
-
-#[apply(generic_step)]
-#[step(expr = "user {string} {has_or_doesnt} database role: {schema_defined_role}")]
-async fn user_has_database_role(
-    _context: &mut Context,
-    _username: String,
-    _has_or_doesnt: HasOrDoesnt,
-    _role: SchemaDefinedRoleParam,
-) {
-    unreachable!("No RBAC roles in core")
-}
-
-#[apply(generic_step)]
-#[step(expr = "rbac role '{word}' exists: {boolean}")]
-async fn rbac_role_exists(_context: &mut Context, _role_name: String, _expected_exists: params::Boolean) {
-    unreachable!("No RBAC roles in core")
-}
-
-#[apply(generic_step)]
-#[step(expr = "grant user {string} database role: {schema_defined_role}{may_error}")]
-async fn grant_user_database_role(
-    _context: &mut Context,
-    _username: String,
-    _role: SchemaDefinedRoleParam,
-    _may_error: MayError,
-) {
-    unreachable!("No RBAC roles in core")
-}
-
-#[apply(generic_step)]
-#[step(expr = "ungrant user {string} database role: {schema_defined_role}{may_error}")]
-async fn ungrant_user_database_role(
-    _context: &mut Context,
-    _username: String,
-    _role: SchemaDefinedRoleParam,
-    _may_error: MayError,
-) {
-    unreachable!("No RBAC roles in core")
-}
-
 // --- User group steps ---
 
 #[apply(generic_step)]

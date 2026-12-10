@@ -10,6 +10,7 @@ rust_library(
     name = "concept",
     srcs = glob([
         "*.rs",
+        "rbac/**/*.rs",
         "type_/**/*.rs",
         "thing/**/*.rs",
     ]),
@@ -67,6 +68,7 @@ checkstyle_test(
         "thing/thing_manager/**/*",
         "type_/*",
         "type_/type_manager/**/*",
+        "rbac/*",
     ]),
     exclude = glob([
         "Cargo.*",

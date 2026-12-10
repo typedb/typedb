@@ -18,6 +18,7 @@ use error::typedb_error;
 use storage::snapshot::{SnapshotError, SnapshotGetError, iterator::SnapshotIteratorError};
 
 use crate::{
+    rbac::RBACError,
     thing::thing_manager::validation::DataValidationError,
     type_::{
         annotation::AnnotationError, attribute_type::AttributeType, constraint::ConstraintError,
@@ -41,6 +42,8 @@ typedb_error!(
         UnsetHasOrderedOwnsUnordered(10, "Concept write failed, cannot unset an ordered owns when the ownership is unordered."),
         UnsetHasUnorderedOwnsOrdered(11, "Concept write failed, cannot unset an unordered owns when the ownership is ordered"),
         SetPlayersOrderedRoleUnordered(12, "Concept write failed, cannot set relation's ordered role players as unordered."),
+
+        RBACError(13, "Concept write failed due to an RBAC error.", typedb_source: Box<RBACError>),
 
         UnimplementedLanguageFeatureCascade(254,"The cascade feature is not yet implemented."),
     }
