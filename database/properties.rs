@@ -18,27 +18,14 @@ use storage::properties::StorageProperties;
 use versioning::{ExtendableVersion, IncompatibleVersion, ServerSupportedVersion};
 use xxhash_rust::xxh3::Xxh3;
 
-use crate::database::DatabaseOpenError;
-
-#[derive(Debug, Serialize, Deserialize, Eq, PartialEq)]
-#[serde(transparent)]
-pub struct DatabaseUid(u64);
-
-impl DatabaseUid {
-    fn from_name(name: &str) -> Self {
-        // Deterministic DatabaseID based on name, until we have the machinery to use a random u64 in cluster.
-        let mut hasher = Xxh3::with_seed(0); // DO NOT CHANGE SEED!
-        hasher.update(name.as_bytes());
-        DatabaseUid(hasher.digest())
-    }
-}
+use crate::database::{DatabaseOpenError, DatabaseUid};
 
 #[derive(Debug, Serialize, Deserialize, Eq, PartialEq)]
 pub struct DatabaseProperties {
-    version: ExtendableVersion,
-    database_id: DatabaseUid,
-    wal: WALProperties,
-    storage: StorageProperties,
+    pub(super) version: ExtendableVersion,
+    pub(super) database_id: DatabaseUid,
+    pub(super) wal: WALProperties,
+    pub(super) storage: StorageProperties,
 }
 
 impl DatabaseProperties {

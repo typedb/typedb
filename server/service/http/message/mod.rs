@@ -9,6 +9,7 @@ pub mod authentication;
 pub(crate) mod body;
 pub mod database;
 pub mod error;
+pub mod permission;
 pub mod query;
 pub mod server;
 pub mod transaction;

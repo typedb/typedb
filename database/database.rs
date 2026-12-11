@@ -49,7 +49,9 @@ use function::{FunctionError, function_cache::FunctionCache};
 use itertools::Itertools;
 use options::MvccCleanupStrategy;
 use query::query_cache::QueryCache;
+use rand::RngCore;
 use resource::constants::database::{CHECKPOINT_INTERVAL, CLEANUP_WAKEUP_INTERVAL, STATISTICS_UPDATE_INTERVAL};
+use serde::{Deserialize, Serialize};
 use storage::{
     MVCCStorage, StorageDeleteError, StorageOpenError, StorageResetError,
     durability_client::{DurabilityClient, DurabilityClientError, WALClient},
@@ -62,6 +64,7 @@ use storage::{
 };
 use tracing::{Level, debug, error, event, info, trace};
 use versioning::ExtendableVersion;
+use xxhash_rust::xxh3::Xxh3;
 
 use crate::{
     DatabaseOpenError::FunctionCacheInitialise,
@@ -79,6 +82,27 @@ pub(super) struct Schema {
     pub(super) thing_statistics: Arc<Statistics>,
     pub(super) type_cache: Arc<TypeCache>,
     pub(super) function_cache: Arc<FunctionCache>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Eq, PartialEq, Ord, PartialOrd, Hash)]
+#[serde(transparent)]
+pub struct DatabaseUid(u64);
+
+impl DatabaseUid {
+    pub fn new(id: u64) -> DatabaseUid {
+        Self(id)
+    }
+
+    pub(crate) fn from_name(name: &str) -> Self {
+        // Deterministic DatabaseID based on name, until we have the machinery to use a random u64 in cluster.
+        let mut hasher = Xxh3::with_seed(0); // DO NOT CHANGE SEED!
+        hasher.update(name.as_bytes());
+        DatabaseUid(hasher.digest())
+    }
+
+    pub fn as_u64(&self) -> u64 {
+        self.0
+    }
 }
 
 type ReservationRequestId = u64;
@@ -201,6 +225,10 @@ impl<D> Database<D> {
 
     pub fn name_arc(&self) -> Arc<str> {
         self.name.clone()
+    }
+
+    pub fn database_id(&self) -> DatabaseUid {
+        self.properties.database_id
     }
 
     // Must be called before serving write transactions in case the storage was modified with
