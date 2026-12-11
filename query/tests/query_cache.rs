@@ -4,13 +4,18 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 
-use std::sync::Arc;
+use std::{fmt::Write, sync::Arc};
 
 use concept::{
     thing::{statistics::Statistics, thing_manager::ThingManager},
     type_::type_manager::TypeManager,
 };
-use encoding::{graph::definition::definition_key_generator::DefinitionKeyGenerator, value::label::Label};
+use encoding::{
+    graph::{
+        definition::definition_key_generator::DefinitionKeyGenerator, thing::vertex_generator::ThingVertexGenerator,
+    },
+    value::label::Label,
+};
 use function::function_manager::FunctionManager;
 use ir::translation::pipeline::TranslatedPipeline;
 use query::{
@@ -39,19 +44,24 @@ struct Context {
     function_manager: Arc<FunctionManager>,
     query_manager: QueryManager,
     cache: Arc<QueryCache>,
+    query: String,
     _tmp_dir: TempDir,
 }
 
 fn setup() -> Context {
+    setup_with_schema_and_query(SCHEMA, QUERY.to_owned())
+}
+
+fn setup_with_schema_and_query(schema: &str, query: String) -> Context {
     let (_tmp_dir, mut storage) = create_core_storage();
     setup_concept_storage(&mut storage);
     let (type_manager, thing_manager) = load_managers(storage.clone(), None);
     let function_manager = Arc::new(FunctionManager::new(Arc::new(DefinitionKeyGenerator::new()), None));
 
     let mut snapshot = storage.clone().open_snapshot_schema();
-    let define = typeql::parse_query(SCHEMA).unwrap().into_structure().into_schema();
+    let define = typeql::parse_query(schema).unwrap().into_structure().into_schema();
     QueryManager::new(None)
-        .execute_schema(&mut snapshot, &type_manager, &thing_manager, &function_manager, &define, SCHEMA, None)
+        .execute_schema(&mut snapshot, &type_manager, &thing_manager, &function_manager, &define, schema, None)
         .unwrap();
     snapshot.commit(&mut CommitProfile::disabled()).unwrap();
 
@@ -59,12 +69,12 @@ fn setup() -> Context {
     let query_manager = QueryManager::new(Some(cache.clone()));
     // reload to obtain latest vertex generators and statistics entries
     let (type_manager, thing_manager) = load_managers(storage.clone(), None);
-    Context { _tmp_dir, storage, type_manager, thing_manager, function_manager, query_manager, cache }
+    Context { _tmp_dir, storage, type_manager, thing_manager, function_manager, query_manager, cache, query }
 }
 
 fn prepare(context: &Context) {
     let snapshot = Arc::new(context.storage.clone().open_snapshot_read());
-    let ParsedQuery::Pipeline(pipeline) = context.query_manager.parse(QUERY).unwrap() else {
+    let ParsedQuery::Pipeline(pipeline) = context.query_manager.parse(&context.query).unwrap() else {
         panic!("expected a data pipeline");
     };
     context
@@ -76,7 +86,7 @@ fn prepare(context: &Context) {
             context.function_manager.clone(),
             &pipeline,
             None::<GivenRowsSimple>,
-            QUERY,
+            &context.query,
             None,
         )
         .unwrap();
@@ -84,7 +94,7 @@ fn prepare(context: &Context) {
 
 fn is_executable_reusable(context: &Context) -> bool {
     let TranslatedPipeline { translated_preamble, translated_given, translated_stages, translated_fetch, .. } =
-        context.cache.get_translated(QUERY).unwrap();
+        context.cache.get_translated(&context.query).unwrap();
     context
         .cache
         .get_executable(
@@ -179,4 +189,36 @@ fn plan_outdated_by_statistics_is_not_reused() {
     // An outdated plan is not evicted, only skipped: it is reusable again once the statistics match it.
     context.cache.set_statistics(Arc::new(Statistics::new(SequenceNumber::MIN)));
     assert!(is_executable_reusable(&context), "a plan matching the latest statistics again should be reused");
+}
+
+#[test]
+fn small_population_changes_across_many_types_keep_plan_reusable() {
+    let mut schema = String::from("define\n");
+    let mut query = String::from("match $p isa person;\n");
+    let attribute_labels: Vec<_> = (0..150).map(|i| format!("field-{i}")).collect();
+    for (i, label) in attribute_labels.iter().enumerate() {
+        writeln!(schema, "attribute {label}, value string;").unwrap();
+        writeln!(query, "$p has {label} $v{i};").unwrap();
+    }
+    writeln!(schema, "entity person owns {};", attribute_labels.join(", owns ")).unwrap();
+    let mut context = setup_with_schema_and_query(&schema, query);
+    let snapshot = context.storage.clone().open_snapshot_read();
+    let mut planning_statistics = Statistics::new(SequenceNumber::MIN);
+    let mut latest_statistics = Statistics::new(SequenceNumber::MIN.next());
+    for label in &attribute_labels {
+        let attribute =
+            context.type_manager.get_attribute_type(&snapshot, &Label::build(label, None)).unwrap().unwrap();
+        planning_statistics.attribute_counts.insert(attribute, 1_000);
+        latest_statistics.attribute_counts.insert(attribute, 1_010);
+    }
+    context.thing_manager = Arc::new(ThingManager::new(
+        Arc::new(ThingVertexGenerator::load(context.storage.clone()).unwrap()),
+        context.type_manager.clone(),
+        Arc::new(planning_statistics),
+    ));
+
+    prepare(&context);
+    assert!(is_executable_reusable(&context), "the prepared plan should be cached");
+    context.cache.set_statistics(Arc::new(latest_statistics));
+    assert!(is_executable_reusable(&context), "a one percent change per type should not invalidate the plan");
 }
