@@ -97,14 +97,34 @@ fn attribute_comparison_rejects_incompatible_literal_type() {
     match run_read_query(&context, query) {
         Err(Either::Left(error)) => {
             let diagnostic = error.stack_trace().join("\n");
-            assert!(
-                diagnostic.contains("Cannot compare an attribute with value type(s) [string] to a 'integer' literal"),
-                "{diagnostic}"
-            );
+            assert!(diagnostic.contains("[INF11]"), "{diagnostic}");
+            assert!(diagnostic.contains("isbn-13 (string)") && diagnostic.contains("[integer]"), "{diagnostic}");
         }
         Err(Either::Right(error)) => panic!("expected a type-inference error, got {error:?}"),
         Ok(_) => panic!("expected a type-inference error, but the query succeeded"),
     }
+}
+
+#[test]
+fn comparisons_prune_attribute_types_before_compiling_expressions() {
+    let context = setup_common(
+        "define attribute price value integer; attribute name value string; entity book owns price, owns name;",
+    );
+    run_write_query(&context, r#"insert $book isa book, has price 1, has name "book";"#).unwrap();
+    let query = "match $book isa book, has $attribute; let $one = 1; $attribute == $one; let $sum = $attribute + 1;";
+    let (rows, _) = run_read_query(&context, query).unwrap();
+    assert_eq!(rows.len(), 1);
+}
+
+#[test]
+fn comparison_rejects_incompatible_computed_values() {
+    let context = setup_common("define entity book;");
+    let query = r#"match let $number = 1; let $text = "book"; $number == $text;"#;
+    let Err(Either::Left(error)) = run_read_query(&context, query) else {
+        panic!("expected a type-inference error");
+    };
+    let diagnostic = error.stack_trace().join("\n");
+    assert!(diagnostic.contains("[INF6]"), "{diagnostic}");
 }
 
 fn run_write_query(
