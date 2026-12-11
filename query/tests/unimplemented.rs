@@ -9,7 +9,7 @@ use std::{collections::HashMap, sync::Arc};
 use compiler::VariablePosition;
 use concept::{error::ConceptReadError, thing::thing_manager::ThingManager, type_::type_manager::TypeManager};
 use encoding::graph::definition::definition_key_generator::DefinitionKeyGenerator;
-use error::UnimplementedFeature;
+use error::{TypeDBError, UnimplementedFeature};
 use executor::{
     ExecutionInterrupt,
     pipeline::{PipelineExecutionError, stage::ExecutionContext},
@@ -85,6 +85,26 @@ fn run_read_query(
         iterator.map_static(|row| row.map(|row| row.into_owned()).map_err(|err| err.clone())).collect();
 
     result.map(move |rows| (rows, rows_positions)).map_err(|exec_err| Either::Right(exec_err))
+}
+
+#[test]
+fn attribute_comparison_rejects_incompatible_literal_type() {
+    let context = setup_common("define attribute isbn-13 value string; entity book owns isbn-13;");
+    run_write_query(&context, r#"insert $book isa book, has isbn-13 "9780679425601";"#).unwrap();
+    let (rows, _) = run_read_query(&context, r#"match $book isa book, has isbn-13 "9780679425601";"#).unwrap();
+    assert_eq!(rows.len(), 1);
+    let query = "match $book isa book, has isbn-13 9780679425601;";
+    match run_read_query(&context, query) {
+        Err(Either::Left(error)) => {
+            let diagnostic = error.stack_trace().join("\n");
+            assert!(
+                diagnostic.contains("Cannot compare an attribute with value type(s) [string] to a 'integer' literal"),
+                "{diagnostic}"
+            );
+        }
+        Err(Either::Right(error)) => panic!("expected a type-inference error, got {error:?}"),
+        Ok(_) => panic!("expected a type-inference error, but the query succeeded"),
+    }
 }
 
 fn run_write_query(

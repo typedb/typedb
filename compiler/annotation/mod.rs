@@ -279,6 +279,14 @@ typedb_error!(
             "Type-inference was unable to resolve types for the following assigned variables: [{assigned_variables}]",
             assigned_variables: String,
         ),
+        IncompatibleAttributeLiteralComparison(
+            16,
+            "Cannot compare an attribute with value type(s) [{attribute_types}] to a '{literal_type}' literal using '{comparator}'.",
+            comparator: String,
+            literal_type: ValueTypeCategory,
+            attribute_types: String,
+            source_span: Option<Span>,
+        ),
         InternalVertexTypesMismatch(
             254,
             "BUG! Expected vertex to have annotations of kind '{expected}' but it wasn't.",

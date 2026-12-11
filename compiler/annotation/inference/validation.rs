@@ -3,30 +3,40 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
-use answer::variable::Variable;
-use encoding::value::value_type::ValueType;
+use answer::{Type, variable::Variable};
+use encoding::value::value_type::{ValueType, ValueTypeCategory};
 use ir::{
-    pattern::{Vertex, constraint::Constraint, variable_category::VariableCategory},
+    pattern::{
+        ParameterID, ValueType as ParameterValueType, Vertex, constraint::Constraint,
+        variable_category::VariableCategory,
+    },
     pipeline::VariableRegistry,
 };
 use itertools::Itertools;
+use storage::snapshot::ReadableSnapshot;
 
 use crate::annotation::{
-    TypeInferenceError,
+    PipelineAnnotationContext, TypeInferenceError,
     inference::{
         ValueVertexTypes, VertexAnnotations, VertexTypeAnnotations,
         match_inference::{FullTypeInferenceGraph, TypeInferenceExpression},
     },
+    type_inference::TypeInferenceMode,
 };
 
 pub(super) fn validate_inferred_types_are_valid(
     graph: &FullTypeInferenceGraph<'_>,
-    variable_registry: &VariableRegistry,
+    ctx: &PipelineAnnotationContext<'_, impl ReadableSnapshot>,
+    mode: TypeInferenceMode,
 ) -> Result<(), TypeInferenceError> {
+    let variable_registry = &*ctx.variable_registry;
     run_local_validation(graph, variable_registry, validate_category_alignment)?; // Could be a debug_assert
     run_local_validation(graph, variable_registry, check_non_type_constraints_satisfiable)?;
+    if mode != TypeInferenceMode::ExactAndExplicit {
+        run_local_validation(graph, variable_registry, |graph, _| check_attribute_literal_comparisons(graph, ctx))?;
+    }
 
     // check_expressions_were_compiled comes before general uniqueness_of_value_types
     check_expressions_were_compiled(graph, variable_registry)?;
@@ -38,7 +48,7 @@ pub(super) fn validate_inferred_types_are_valid(
 fn run_local_validation(
     graph: &FullTypeInferenceGraph<'_>,
     variable_registry: &VariableRegistry,
-    validation: fn(&FullTypeInferenceGraph<'_>, &VariableRegistry) -> Result<(), TypeInferenceError>,
+    validation: impl Fn(&FullTypeInferenceGraph<'_>, &VariableRegistry) -> Result<(), TypeInferenceError> + Copy,
 ) -> Result<(), TypeInferenceError> {
     validation(graph, variable_registry)?;
     graph
@@ -48,6 +58,51 @@ fn run_local_validation(
         .chain(graph.negations.iter())
         .chain(graph.optionals.iter())
         .try_for_each(|nested| run_local_validation(nested, variable_registry, validation))?;
+    Ok(())
+}
+
+fn check_attribute_literal_comparisons(
+    graph: &FullTypeInferenceGraph<'_>,
+    ctx: &PipelineAnnotationContext<'_, impl ReadableSnapshot>,
+) -> Result<(), TypeInferenceError> {
+    for constraint in graph.conjunction.constraints() {
+        let Constraint::Comparison(comparison) = constraint else { continue };
+        let (attribute, literal_type) = match (comparison.lhs(), comparison.rhs()) {
+            (attribute @ Vertex::Variable(_), Vertex::Parameter(ParameterID::Value(_, value_type, _)))
+            | (Vertex::Parameter(ParameterID::Value(_, value_type, _)), attribute @ Vertex::Variable(_)) => {
+                let category = match value_type {
+                    ParameterValueType::Builtin(value_type) => value_type.category(),
+                    ParameterValueType::Struct(_) => ValueTypeCategory::Struct,
+                };
+                (attribute, category)
+            }
+            _ => continue,
+        };
+        let Some(VertexTypeAnnotations::Concept(types)) = graph.vertices.get(attribute) else { continue };
+        let comparable_types = comparison.comparator().comparable_categories(literal_type);
+        let mut attribute_types = BTreeSet::new();
+        for type_ in types {
+            if let Type::Attribute(attribute_type) = type_
+                && let Some(value_type) =
+                    attribute_type.get_value_type_without_source(ctx.snapshot, ctx.type_manager)?
+            {
+                let category = value_type.category();
+                if comparable_types.contains(&category) {
+                    attribute_types.clear();
+                    break;
+                }
+                attribute_types.insert(category.name());
+            }
+        }
+        if !attribute_types.is_empty() {
+            return Err(TypeInferenceError::IncompatibleAttributeLiteralComparison {
+                comparator: comparison.comparator().to_string(),
+                literal_type,
+                attribute_types: attribute_types.into_iter().join(", "),
+                source_span: comparison.source_span(),
+            });
+        }
+    }
     Ok(())
 }
 

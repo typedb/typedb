@@ -68,7 +68,7 @@ pub fn infer_types_for_block(
         input_annotations.insert(Vertex::Variable(*var), VertexTypeAnnotations::value_from([*value_type]));
     });
     let root_graph = infer_types_impl(ctx, block.conjunction(), &input_annotations, type_inference_mode)?;
-    validate_inferred_types_are_valid(&root_graph, ctx.variable_registry)?;
+    validate_inferred_types_are_valid(&root_graph, ctx, type_inference_mode)?;
 
     let mut type_annotations_by_scope = HashMap::new();
     root_graph.into_type_annotations_by_scope(&mut type_annotations_by_scope);
