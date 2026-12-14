@@ -522,8 +522,10 @@ fn cmp_values(comparator: &Comparator) -> fn(&Value<'_>, &Value<'_>) -> bool {
                 .is_match(a.unwrap_string_ref())
         },
         Comparator::Contains => |a, b| {
-            let a_unicase = UniCase::new(a.unwrap_string_ref()).to_folded_case();
-            let b_unicase = UniCase::new(b.unwrap_string_ref()).to_folded_case();
+            // `contains` is defined on strings: any other pair of values does not match.
+            let (Value::String(a), Value::String(b)) = (a, b) else { return false };
+            let a_unicase = UniCase::new(a.as_ref()).to_folded_case();
+            let b_unicase = UniCase::new(b.as_ref()).to_folded_case();
             a_unicase.contains(b_unicase.as_str())
         },
     }
