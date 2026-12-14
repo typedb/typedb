@@ -10,6 +10,7 @@ use answer::{Thing, Type, variable_value::VariableValue};
 use compiler::{ExecutorVariable, executable::match_::instructions::thing::VectorSearchInstruction};
 use concept::{
     error::ConceptReadError,
+    index::vector_index::cosine_distance,
     thing::{ThingAPI, attribute::Attribute},
 };
 use encoding::{
@@ -52,10 +53,7 @@ pub(crate) fn cosine_similarity(a: &[f32], b: &[f32]) -> f64 {
     if a.len() != b.len() {
         return f64::NEG_INFINITY;
     }
-    match <f32 as simsimd::SpatialSimilarity>::cosine(a, b) {
-        Some(distance) => 1.0 - distance,
-        None => f64::NEG_INFINITY,
-    }
+    1.0 - cosine_distance(a, b)
 }
 
 pub(super) type VectorSearchItem = (VariableValue<'static>, f64);

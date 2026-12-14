@@ -10,6 +10,7 @@ use std::{
     fs::File,
     io,
     path::Path,
+    slice,
     sync::{
         Arc, RwLock,
         atomic::{AtomicBool, Ordering},
@@ -20,12 +21,24 @@ use encoding::value::value_type::VectorPrecision;
 use storage::sequence_number::SequenceNumber;
 use usearch::{Index, IndexOptions, MetricKind, ScalarKind};
 
-use super::vector_index::VectorIndexError;
+use super::vector_index::{VectorIndexError, cosine_distance};
 
 #[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
 pub struct VectorShape {
     pub dimensions: usize,
     pub precision: VectorPrecision,
+}
+
+/// Replaces the built-in float32 cosine, which overflows on a large norm, with `cosine_distance`.
+/// The index file does not store a custom metric, so every index object needs this.
+fn with_float64_cosine(mut index: Index) -> Index {
+    let dimensions = index.dimensions();
+    index.change_metric::<f32>(Box::new(move |a, b| {
+        // SAFETY: usearch calls the metric with two vectors of the index's dimensions.
+        let (a, b) = unsafe { (slice::from_raw_parts(a, dimensions), slice::from_raw_parts(b, dimensions)) };
+        cosine_distance(a, b) as f32
+    }));
+    index
 }
 
 pub(super) struct PerTypeVectorIndex {
@@ -50,6 +63,7 @@ impl PerTypeVectorIndex {
             multi: false,
         };
         let index = usearch::new_index(&options)
+            .map(with_float64_cosine)
             .map_err(|err| VectorIndexError::IndexCreate { dimensions, reason: err.to_string() })?;
         Ok(Self {
             hot_shard: RwLock::new(Arc::new(index)),
@@ -63,6 +77,7 @@ impl PerTypeVectorIndex {
     pub(super) fn load(dir: &Path, type_id: u16) -> io::Result<Self> {
         let path = dir.join(type_dir_name(type_id)).join(HOT_SHARD_FILE_NAME);
         let index = Index::restore(path.to_str().unwrap())
+            .map(with_float64_cosine)
             .map_err(|err| invalid_data(format!("failed to load vector index {path:?}: {err}")))?;
         let shape = VectorShape { dimensions: index.dimensions(), precision: VectorPrecision::Float32 };
         Ok(Self {
