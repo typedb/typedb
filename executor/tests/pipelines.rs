@@ -13,6 +13,7 @@ use encoding::{
 };
 use executor::{
     ExecutionInterrupt,
+    batch::Batch,
     pipeline::stage::{ExecutionContext, StageIterator},
 };
 use function::function_manager::FunctionManager;
@@ -62,6 +63,30 @@ fn setup_common() -> Context {
     let (type_manager, thing_manager) = load_managers(storage.clone(), None);
     let query_manager = QueryManager::new(Some(Arc::new(QueryCache::new())));
     Context { _tmp_dir, storage, type_manager, function_manager, query_manager, thing_manager }
+}
+
+fn run_write_query(context: &Context, query_str: &str) -> Batch {
+    let snapshot = context.storage.clone().open_snapshot_write();
+    let query = typeql::parse_query(query_str).unwrap().into_structure().into_pipeline();
+    let pipeline = context
+        .query_manager
+        .prepare_write_pipeline(
+            snapshot,
+            &context.type_manager,
+            context.thing_manager.clone(),
+            context.function_manager.clone(),
+            &query,
+            None::<GivenRowsSimple>,
+            query_str,
+            // Profiling a write stage with a nested block fails a debug assertion in `build_profiles_recursive`.
+            Some(false),
+        )
+        .unwrap();
+    let (iterator, ExecutionContext { snapshot, .. }) =
+        pipeline.into_rows_iterator(ExecutionInterrupt::new_uninterruptible()).unwrap();
+    let rows = iterator.collect_owned().unwrap();
+    Arc::into_inner(snapshot).unwrap().commit(&mut CommitProfile::disabled()).unwrap();
+    rows
 }
 
 #[test]
@@ -436,6 +461,42 @@ fn test_insert_match_insert() {
         Iterator::count(context.thing_manager.get_relations_in(&snapshot, membership_type, StorageCounters::DISABLED)),
         1
     );
+}
+
+// https://github.com/typedb/typedb/issues/8102
+#[test]
+fn test_try_links_with_empty_optional_player() {
+    let context = setup_common();
+    run_write_query(&context, "insert $p isa person; $m isa membership, links (member: $p);");
+
+    let cases = [
+        "match try { $m isa membership; }; try { $o isa organisation; }; insert try { $m links (group: $o); };",
+        "match try { $m isa membership; }; try { $o isa organisation; }; delete try { links (group: $o) of $m; };",
+        "match try { $m isa membership; }; try { $o isa organisation; }; update try { $m links (group: $o); };",
+    ];
+    for query in cases {
+        assert_eq!(run_write_query(&context, query).len(), 1, "{query}");
+    }
+    let linked = "match $m isa membership, links (group: $o);";
+    assert_eq!(run_write_query(&context, linked).len(), 0);
+
+    run_write_query(&context, "insert $o isa organisation;");
+    assert_eq!(run_write_query(&context, cases[0]).len(), 1);
+    assert_eq!(run_write_query(&context, linked).len(), 1);
+}
+
+#[test]
+fn test_try_has_with_empty_optional_attribute() {
+    let context = setup_common();
+    run_write_query(&context, "insert $p isa person;");
+
+    let cases = [
+        "match try { $p isa person; }; try { $n isa name; }; insert try { $p has $n; };",
+        "match try { $p isa person; }; try { $n isa name; }; delete try { has $n of $p; };",
+    ];
+    for query in cases {
+        assert_eq!(run_write_query(&context, query).len(), 1, "{query}");
+    }
 }
 
 #[test]
