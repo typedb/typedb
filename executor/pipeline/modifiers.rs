@@ -379,6 +379,8 @@ where
                     }
                 }
             }
+            // A required variable is empty: drop the row, or it is peeked again forever.
+            self.input.next();
         }
         self.input.next()
     }
