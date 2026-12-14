@@ -279,15 +279,18 @@ fn validate_all_optional_dereferences_are_safe(
     Ok(())
 }
 
+// A constraint can dereference several optional variables, e.g. both sides of `$r links ($p)`: yield each of them.
 fn find_unsafe_dereference_in_constraints(
     conjunction: &Conjunction,
 ) -> impl Iterator<Item = (Variable, &Constraint<Variable>)> {
-    conjunction.constraints().iter().filter_map(|constraint| {
-        let (id, _) = constraint.variable_reference_optionalities().find(|(id, reference_optionality)| {
-            conjunction.optionality(id) == VariableOptionality::Optional
-                && *reference_optionality == ReferenceOptionality::Required
-        })?;
-        Some((id, constraint))
+    conjunction.constraints().iter().flat_map(move |constraint| {
+        constraint
+            .variable_reference_optionalities()
+            .filter(|(id, reference_optionality)| {
+                conjunction.optionality(id) == VariableOptionality::Optional
+                    && *reference_optionality == ReferenceOptionality::Required
+            })
+            .map(move |(id, _)| (id, constraint))
     })
 }
 
@@ -334,7 +337,7 @@ fn transition__fix_all_optional_dereferences_are_safe(
 ) {
     // Will inject a fixing `isset` in ALL patterns which unsafely unwrap a variable.
     let vars_to_unwrap =
-        find_unsafe_dereference_in_constraints(conjunction).map(|(id, _)| id).dedup().collect::<Vec<_>>();
+        find_unsafe_dereference_in_constraints(conjunction).map(|(id, _)| id).unique().collect::<Vec<_>>();
     if !vars_to_unwrap.is_empty() {
         conjunction.constraints_mut().constraints_mut().push(Constraint::IsSet(IsSet::new(vars_to_unwrap, None)));
     }
