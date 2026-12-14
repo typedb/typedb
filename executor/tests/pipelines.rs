@@ -627,3 +627,60 @@ fn test_require() {
         assert!(named_outputs.contains_key("p"));
     }
 }
+
+// https://github.com/typedb/typedb/issues/8103
+#[test]
+fn test_require_drops_rows_with_empty_optional() {
+    let context = setup_common();
+    let snapshot = context.storage.clone().open_snapshot_write();
+    let insert_query_str = r#"insert
+        $p1 isa person, has name "Alice", has age 1;
+        $p2 isa person, has name "Bob";"#;
+    let insert_query = typeql::parse_query(insert_query_str).unwrap().into_structure().into_pipeline();
+    let pipeline = context
+        .query_manager
+        .prepare_write_pipeline(
+            snapshot,
+            &context.type_manager,
+            context.thing_manager.clone(),
+            context.function_manager.clone(),
+            &insert_query,
+            None::<GivenRowsSimple>,
+            insert_query_str,
+            None,
+        )
+        .unwrap();
+    let (mut iterator, ExecutionContext { snapshot, .. }) =
+        pipeline.into_rows_iterator(ExecutionInterrupt::new_uninterruptible()).unwrap();
+    assert_matches!(iterator.next(), Some(Ok(_)));
+    assert_matches!(iterator.next(), None);
+    let snapshot = Arc::into_inner(snapshot).unwrap();
+    snapshot.commit(&mut CommitProfile::disabled()).unwrap();
+
+    let cases = [
+        ("match $p isa person; try { $p has age $age; }; require $age;", 1),
+        ("match $p isa person, has name \"Bob\"; try { $p has age $age; }; require $age;", 0),
+        ("match $p isa person; try { $p has age $age; }; require $age; select $p;", 1),
+        ("match $p isa person; try { $p has age $age; }; require $p;", 2),
+        ("match $p isa person; try { $p has age $age; };", 2),
+    ];
+    for (query, expected) in cases {
+        let snapshot = Arc::new(context.storage.clone().open_snapshot_read());
+        let match_ = typeql::parse_query(query).unwrap().into_structure().into_pipeline();
+        let pipeline = context
+            .query_manager
+            .prepare_read_pipeline(
+                snapshot,
+                &context.type_manager,
+                context.thing_manager.clone(),
+                context.function_manager.clone(),
+                &match_,
+                None::<GivenRowsSimple>,
+                query,
+                None,
+            )
+            .unwrap();
+        let (iterator, _) = pipeline.into_rows_iterator(ExecutionInterrupt::new_uninterruptible()).unwrap();
+        assert_eq!(iterator.collect_owned().unwrap().len(), expected, "{query}");
+    }
+}
