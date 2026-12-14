@@ -576,6 +576,62 @@ fn test_select() {
     }
 }
 
+// https://github.com/typedb/typedb/issues/8106
+#[test]
+fn test_contains_with_non_string_operands() {
+    let context = setup_common();
+    let snapshot = context.storage.clone().open_snapshot_write();
+    let insert_query_str = r#"insert $p isa person, has name "John", has age 30;"#;
+    let insert_query = typeql::parse_query(insert_query_str).unwrap().into_structure().into_pipeline();
+    let pipeline = context
+        .query_manager
+        .prepare_write_pipeline(
+            snapshot,
+            &context.type_manager,
+            context.thing_manager.clone(),
+            context.function_manager.clone(),
+            &insert_query,
+            None::<GivenRowsSimple>,
+            insert_query_str,
+            None,
+        )
+        .unwrap();
+    let (mut iterator, ExecutionContext { snapshot, .. }) =
+        pipeline.into_rows_iterator(ExecutionInterrupt::new_uninterruptible()).unwrap();
+    assert_matches!(iterator.next(), Some(Ok(_)));
+    assert_matches!(iterator.next(), None);
+    let snapshot = Arc::into_inner(snapshot).unwrap();
+    snapshot.commit(&mut CommitProfile::disabled()).unwrap();
+
+    let cases = [
+        ("match $p isa person, has age $a; $a contains 3;", 0),
+        ("match $a isa age; $a contains 3;", 0),
+        ("match let $v = 1; $v contains 1;", 0),
+        ("match $p isa person, has age $a; $a contains \"3\";", 0),
+        ("match $p isa person, has name $n; $n contains 3;", 0),
+        ("match $p isa person, has name $n; $n contains \"OH\";", 1),
+    ];
+    for (query, expected) in cases {
+        let snapshot = Arc::new(context.storage.clone().open_snapshot_read());
+        let match_ = typeql::parse_query(query).unwrap().into_structure().into_pipeline();
+        let pipeline = context
+            .query_manager
+            .prepare_read_pipeline(
+                snapshot,
+                &context.type_manager,
+                context.thing_manager.clone(),
+                context.function_manager.clone(),
+                &match_,
+                None::<GivenRowsSimple>,
+                query,
+                None,
+            )
+            .unwrap();
+        let (iterator, _) = pipeline.into_rows_iterator(ExecutionInterrupt::new_uninterruptible()).unwrap();
+        assert_eq!(iterator.collect_owned().unwrap().len(), expected, "{query}");
+    }
+}
+
 #[test]
 fn test_require() {
     let context = setup_common();
