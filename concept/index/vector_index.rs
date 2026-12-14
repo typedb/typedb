@@ -46,6 +46,25 @@ use crate::{
     type_::{attribute_type::AttributeType, type_manager::type_cache::TypeCache},
 };
 
+/// Cosine distance of two float32 vectors, accumulated in float64: the squared norm of a float32
+/// vector with finite elements can exceed `f32::MAX`.
+pub fn cosine_distance(a: &[f32], b: &[f32]) -> f64 {
+    let (mut ab, mut a2, mut b2) = (0.0, 0.0, 0.0);
+    for (&a, &b) in a.iter().zip(b) {
+        let (a, b) = (a as f64, b as f64);
+        ab += a * b;
+        a2 += a * a;
+        b2 += b * b;
+    }
+    if a2 == 0.0 && b2 == 0.0 {
+        0.0
+    } else if ab == 0.0 {
+        1.0
+    } else {
+        f64::max(1.0 - ab / (a2.sqrt() * b2.sqrt()), 0.0)
+    }
+}
+
 pub struct VectorIndex {
     latest_version: RwLock<Arc<VectorIndexVersion>>,
     open_views: Arc<Mutex<BTreeMap<SequenceNumber, usize>>>,

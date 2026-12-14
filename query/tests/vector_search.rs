@@ -326,6 +326,56 @@ fn similarity_scores_are_returned_alongside_elements() {
     }
 }
 
+// https://github.com/typedb/typedb/issues/8105
+#[test]
+fn similarity_of_vectors_whose_squared_norm_overflows_float32() {
+    let context = setup();
+    run_write_query(
+        &context,
+        r#"insert
+            $a isa item, has embedding vector([0.1, 2e19, 0.0], "float32");
+            $b isa item, has embedding vector([1.0, 0.0, 0.0], "float32");"#,
+    );
+
+    let cases = [
+        (
+            r#"match let $e, $sim in cosine_similarity_search(embedding, vector([1.0, 0.0, 0.0], "float32"), -1.0);
+               sort $sim desc;"#,
+            [1.0, 0.0],
+        ),
+        (
+            r#"match let $e, $sim in cosine_similarity_search(embedding, vector([0.0, 1.0, 0.0], "float32"), -1.0);
+               sort $sim desc;"#,
+            [1.0, 0.0],
+        ),
+        (
+            r#"match let $e, $sim in cosine_similarity_search(embedding, vector([1.0, 0.0, 0.0], "float32"), -1.0);
+               $i has embedding $e; sort $sim desc;"#,
+            [1.0, 0.0],
+        ),
+        (
+            r#"match let $e, $sim in cosine_similarity_search(embedding, vector([2e19, 2e19, 0.0], "float32"), -1.0);
+               sort $sim desc;"#,
+            [std::f64::consts::FRAC_1_SQRT_2, std::f64::consts::FRAC_1_SQRT_2],
+        ),
+    ];
+    for (query, expected) in cases {
+        let scores: Vec<f64> = run_read_query(&context, query)
+            .iter()
+            .flat_map(|row| {
+                row.iter().filter_map(|entry| match entry {
+                    VariableValue::Value(Value::Double(double)) => Some(*double),
+                    _ => None,
+                })
+            })
+            .collect();
+        assert_eq!(scores.len(), expected.len(), "{query}: {scores:?}");
+        for (score, expected) in scores.iter().zip(expected) {
+            assert!((score - expected).abs() < 1e-5, "{query}: expected {expected}, got {score}");
+        }
+    }
+}
+
 #[test]
 fn vector_search_requires_two_assigned_variables() {
     let context = setup();
