@@ -122,7 +122,7 @@ bazel_dep(name = "typedb_dependencies", version = "0.0.0")
 git_override(
     module_name = "typedb_dependencies",
     remote = "https://github.com/typedb/dependencies",
-    commit = "e6e49d178a9fc3766390ead7b1bb300b1e2445e2",
+    commit = "8e7827c7c0c10b557bb74485cba93eae635621e5",
 )
 
 bazel_dep(name = "typeql", version = "0.0.0")
