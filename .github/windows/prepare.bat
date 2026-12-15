@@ -20,6 +20,7 @@ if not defined RUST_VERSION (
     echo "Failed to find the Rust version in MODULE.bazel. Exiting..."
     exit /b 1
 )
+IF /I "%PROCESSOR_ARCHITECTURE%"=="ARM64" rustup set default-host aarch64-pc-windows-msvc
 rustup toolchain install %RUST_VERSION% --profile minimal
 if %errorlevel% neq 0 exit /b %errorlevel%
 rustup default %RUST_VERSION%

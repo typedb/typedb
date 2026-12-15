@@ -115,14 +115,14 @@ bazel_dep(name = "typedb_bazel_distribution", version = "0.0.0")
 git_override(
     module_name = "typedb_bazel_distribution",
     remote = "https://github.com/typedb/bazel-distribution",
-    commit = "2c4ca1ecc120833323e9323b130ae4c647f8468f",
+    commit = "fc408ecc207030e3b39f69d684f09ad105a77ad3",
 )
 
 bazel_dep(name = "typedb_dependencies", version = "0.0.0")
 git_override(
     module_name = "typedb_dependencies",
     remote = "https://github.com/typedb/dependencies",
-    commit = "8e7827c7c0c10b557bb74485cba93eae635621e5",
+    commit = "e6e49d178a9fc3766390ead7b1bb300b1e2445e2",
 )
 
 bazel_dep(name = "typeql", version = "0.0.0")

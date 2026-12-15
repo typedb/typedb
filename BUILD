@@ -10,7 +10,7 @@ load("@typedb_bazel_distribution//artifact:rules.bzl", "deploy_artifact")
 load("@typedb_bazel_distribution//common:rules.bzl", "keychain_setup", "mac_pkg_installer", "package_version_vars")
 load("@typedb_dependencies//distribution/artifact:rules.bzl", "artifact_repackage")
 load("@typedb_bazel_distribution//platform:constraints.bzl", "constraint_linux_arm64", "constraint_linux_x86_64",
-     "constraint_mac_arm64", "constraint_mac_x86_64", "constraint_win_x86_64")
+     "constraint_mac_arm64", "constraint_mac_x86_64", "constraint_win_arm64", "constraint_win_x86_64")
 
 load("@bazel_skylib//rules:select_file.bzl", "select_file")
 load("@rules_oci//oci:defs.bzl", "oci_image", "oci_push")
@@ -150,6 +150,15 @@ pkg_zip(
     target_compatible_with = constraint_win_x86_64,
 )
 
+pkg_zip(
+    name = "assemble-server-windows-arm64-zip",
+    srcs = [":package-typedb-server"],
+    package_dir = "typedb-server-windows-arm64-{version}",
+    out = "typedb-server-windows-arm64.zip",
+    package_variables = ":server-version-vars",
+    target_compatible_with = constraint_win_arm64,
+)
+
 # package with console included.
 select_file(
     name = "console-binary-only",
@@ -282,6 +291,15 @@ deploy_artifact(
     release = deployment["artifact"]["release"]["upload"],
     snapshot = deployment["artifact"]["snapshot"]["upload"],
     target = ":assemble-all-windows-x86_64-zip",
+)
+
+deploy_artifact(
+    name = "deploy-server-windows-arm64-zip",
+    artifact_group = "typedb-server-windows-arm64",
+    artifact_name = "typedb-server-windows-arm64-{version}.zip",
+    release = deployment["artifact"]["release"]["upload"],
+    snapshot = deployment["artifact"]["snapshot"]["upload"],
+    target = ":assemble-server-windows-arm64-zip",
 )
 
 # Convenience
