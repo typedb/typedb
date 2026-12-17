@@ -52,62 +52,8 @@ type IndexesByType = HashMap<TypeID, BTreeMap<SequenceNumber, Arc<PerTypeVectorI
 
 #[derive(Default)]
 pub struct VectorIndex {
-    indexes: RwLock<Arc<IndexesByType>>,
+    indexes: RwLock<IndexesByType>,
     live_directory: Option<PathBuf>,
-}
-
-/// What a transaction opened at `opened_at` reads: for each type, the last index started at or before that.
-#[derive(Clone)]
-pub struct VectorIndexView {
-    indexes: Arc<IndexesByType>,
-    opened_at: SequenceNumber,
-}
-
-impl Default for VectorIndexView {
-    fn default() -> Self {
-        VectorIndex::new().latest_view()
-    }
-}
-
-impl VectorIndexView {
-    fn get_index_for_type(&self, type_id: TypeID) -> Option<&Arc<PerTypeVectorIndex>> {
-        self.indexes.get(&type_id)?.range(..=self.opened_at).next_back().map(|(_, index)| index)
-    }
-
-    pub fn get_shape_for_type(&self, type_id: TypeID) -> Option<VectorTypeParameters> {
-        self.get_index_for_type(type_id).map(|index| index.get_shape())
-    }
-
-    /// Counts every vector in the type's index, including deleted ones.
-    pub fn get_count_for_type(&self, type_id: TypeID) -> usize {
-        self.get_index_for_type(type_id).map_or(0, |index| index.get_count())
-    }
-
-    /// The results may include vectors that are deleted or too recent: the caller checks them against its snapshot.
-    pub fn search_attributes_by_approximate_nearest_neighbour(
-        &self,
-        type_id: TypeID,
-        reference_point: &[f32],
-        count: usize,
-    ) -> Vec<(Attribute, f32)> {
-        let Some(index) = self.get_index_for_type(type_id) else { return Vec::new() };
-        index
-            .search_by_approximate_nearest_neighbour(reference_point, count)
-            .into_iter()
-            .map(|(key, distance)| {
-                let id = AttributeID::Vector(VectorAttributeID::from_type_vector_index_key(key));
-                (Attribute::new(AttributeVertex::new(type_id, id)), distance)
-            })
-            .collect()
-    }
-
-    pub fn get_value_by_attr_vertex(&self, vertex: AttributeVertex) -> Option<Vec<f32>> {
-        self.get_value_by_key(vertex.type_id_(), vertex.attribute_id().unwrap_vector().as_type_vector_index_key())
-    }
-
-    pub fn get_value_by_key(&self, type_id: TypeID, key: u64) -> Option<Vec<f32>> {
-        self.get_index_for_type(type_id)?.get_value(key)
-    }
 }
 
 impl VectorIndex {
@@ -140,12 +86,47 @@ impl VectorIndex {
         }
     }
 
-    pub fn latest_view(&self) -> VectorIndexView {
-        self.open_view(SequenceNumber::MAX)
+    /// The index that a transaction opened at `opened_at` reads: the last one started at or before that.
+    fn get_index_for_type(&self, type_id: TypeID, opened_at: SequenceNumber) -> Option<Arc<PerTypeVectorIndex>> {
+        let indexes = self.indexes.read().unwrap();
+        indexes.get(&type_id)?.range(..=opened_at).next_back().map(|(_, index)| index.clone())
     }
 
-    pub fn open_view(&self, opened_at: SequenceNumber) -> VectorIndexView {
-        VectorIndexView { indexes: self.indexes.read().unwrap().clone(), opened_at }
+    pub fn get_shape_for_type(&self, type_id: TypeID, opened_at: SequenceNumber) -> Option<VectorTypeParameters> {
+        self.get_index_for_type(type_id, opened_at).map(|index| index.get_shape())
+    }
+
+    /// Counts every vector in the type's index, including deleted ones.
+    pub fn get_count_for_type(&self, type_id: TypeID, opened_at: SequenceNumber) -> usize {
+        self.get_index_for_type(type_id, opened_at).map_or(0, |index| index.get_count())
+    }
+
+    /// The results may include vectors that are deleted or too recent: the caller checks them against its snapshot.
+    pub fn search_attributes_by_approximate_nearest_neighbour(
+        &self,
+        type_id: TypeID,
+        reference_point: &[f32],
+        count: usize,
+        opened_at: SequenceNumber,
+    ) -> Vec<(Attribute, f32)> {
+        let Some(index) = self.get_index_for_type(type_id, opened_at) else { return Vec::new() };
+        index
+            .search_by_approximate_nearest_neighbour(reference_point, count)
+            .into_iter()
+            .map(|(key, distance)| {
+                let id = AttributeID::Vector(VectorAttributeID::from_type_vector_index_key(key));
+                (Attribute::new(AttributeVertex::new(type_id, id)), distance)
+            })
+            .collect()
+    }
+
+    pub fn get_value_by_attr_vertex(&self, vertex: AttributeVertex, opened_at: SequenceNumber) -> Option<Vec<f32>> {
+        let key = vertex.attribute_id().unwrap_vector().as_type_vector_index_key();
+        self.get_value_by_key(vertex.type_id_(), key, opened_at)
+    }
+
+    pub fn get_value_by_key(&self, type_id: TypeID, key: u64, opened_at: SequenceNumber) -> Option<Vec<f32>> {
+        self.get_index_for_type(type_id, opened_at)?.get_value(key)
     }
 
     fn start_index_for_type(
@@ -160,7 +141,7 @@ impl VectorIndex {
             return Ok(existing.clone());
         }
         let index = Arc::new(PerTypeVectorIndex::create(shape)?);
-        Arc::make_mut(&mut indexes).entry(type_id).or_default().insert(start, index.clone());
+        indexes.entry(type_id).or_default().insert(start, index.clone());
         Ok(index)
     }
 
@@ -172,8 +153,8 @@ impl VectorIndex {
         sequence_number: SequenceNumber,
         dimensions: usize,
     ) -> Result<Arc<PerTypeVectorIndex>, VectorIndexError> {
-        match self.open_view(sequence_number).get_index_for_type(type_id) {
-            Some(index) => Ok(index.clone()),
+        match self.get_index_for_type(type_id, sequence_number) {
+            Some(index) => Ok(index),
             None => {
                 let shape = VectorTypeParameters::new(dimensions as u16, VectorPrecision::Float32);
                 self.start_index_for_type(type_id, SequenceNumber::MIN, shape)
@@ -182,7 +163,7 @@ impl VectorIndex {
     }
 
     pub fn clear(&self) {
-        *self.indexes.write().unwrap() = Arc::default();
+        self.indexes.write().unwrap().clear();
     }
 }
 
@@ -278,7 +259,9 @@ impl CheckpointAdditionalData for VectorIndex {
 
     fn save_to_path(&self, path: &Path) -> io::Result<()> {
         fs::create_dir_all(path)?;
-        for (type_id, by_start) in self.latest_view().indexes.iter() {
+        // Copied, so that writing the files doesn't hold the lock.
+        let indexes = self.indexes.read().unwrap().clone();
+        for (type_id, by_start) in &indexes {
             let type_dir = PathBuf::from(type_dir_name(u16::from_be_bytes(type_id.to_bytes())));
             for (start, index) in by_start {
                 let dir = type_dir.join(start.number().to_string());
@@ -299,7 +282,7 @@ impl CheckpointAdditionalData for VectorIndex {
             let by_start = load_indexes_of_type(&entry.path())?;
             indexes.insert(TypeID::decode(type_id.to_be_bytes()), by_start);
         }
-        Ok(Self { indexes: RwLock::new(Arc::new(indexes)), live_directory: None })
+        Ok(Self { indexes: RwLock::new(indexes), live_directory: None })
     }
 }
 
@@ -341,13 +324,10 @@ impl Error for VectorIndexError {}
 
 impl fmt::Debug for VectorIndex {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(&self.latest_view(), f)
-    }
-}
-
-impl fmt::Debug for VectorIndexView {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let counts = self.indexes.keys().map(|&type_id| (type_id, self.get_count_for_type(type_id)));
+        let indexes = self.indexes.read().unwrap();
+        let counts = indexes.iter().flat_map(|(type_id, by_start)| {
+            by_start.iter().map(move |(start, index)| ((type_id, start), index.get_count()))
+        });
         f.debug_map().entries(counts).finish()
     }
 }
@@ -397,12 +377,15 @@ mod test {
             .insert_all(&[(key, vector)])
     }
 
-    fn view_at(store: &VectorIndex, opened_at: u64) -> VectorIndexView {
-        store.open_view(SequenceNumber::new(opened_at))
+    const LATEST: SequenceNumber = SequenceNumber::MAX;
+
+    fn at(sequence_number: u64) -> SequenceNumber {
+        SequenceNumber::new(sequence_number)
     }
 
-    fn search(view: &VectorIndexView, type_id: TypeID, reference_point: &[f32]) -> Vec<u64> {
-        view.search_attributes_by_approximate_nearest_neighbour(type_id, reference_point, 10)
+    fn search(store: &VectorIndex, type_id: TypeID, reference_point: &[f32], opened_at: SequenceNumber) -> Vec<u64> {
+        store
+            .search_attributes_by_approximate_nearest_neighbour(type_id, reference_point, 10, opened_at)
             .into_iter()
             .map(|(attribute, _)| attribute.vertex().attribute_id().unwrap_vector().as_type_vector_index_key())
             .collect()
@@ -420,7 +403,7 @@ mod test {
     }
 
     #[test]
-    fn a_view_reads_the_last_index_started_by_the_time_it_opened() {
+    fn a_lookup_uses_the_last_index_started_by_the_time_the_transaction_opened() {
         let type_id = type_id(1);
         let store = VectorIndex::new();
         start(&store, type_id, 4, 2);
@@ -428,17 +411,16 @@ mod test {
         start(&store, type_id, 10, 3);
         insert(&store, type_id, 12, 200, vec![0.0, 1.0, 0.0]).unwrap();
 
-        assert_eq!(view_at(&store, 3).get_shape_for_type(type_id), None);
+        assert_eq!(store.get_shape_for_type(type_id, at(3)), None);
         for opened_at in [4, 5, 9] {
-            let view = view_at(&store, opened_at);
-            assert_eq!(view.get_shape_for_type(type_id), Some(shape(2)), "opened at {opened_at}");
-            assert_eq!(search(&view, type_id, &[1.0, 0.0]), vec![100]);
-            assert_eq!(view.get_value_by_key(type_id, 200), None);
+            assert_eq!(store.get_shape_for_type(type_id, at(opened_at)), Some(shape(2)), "opened at {opened_at}");
+            assert_eq!(search(&store, type_id, &[1.0, 0.0], at(opened_at)), vec![100]);
+            assert_eq!(store.get_value_by_key(type_id, 200, at(opened_at)), None);
         }
-        for view in [view_at(&store, 10), view_at(&store, 12), store.latest_view()] {
-            assert_eq!(view.get_shape_for_type(type_id), Some(shape(3)));
-            assert_eq!(search(&view, type_id, &[0.0, 1.0, 0.0]), vec![200]);
-            assert_eq!(view.get_value_by_key(type_id, 100), None);
+        for opened_at in [at(10), at(12), LATEST] {
+            assert_eq!(store.get_shape_for_type(type_id, opened_at), Some(shape(3)));
+            assert_eq!(search(&store, type_id, &[0.0, 1.0, 0.0], opened_at), vec![200]);
+            assert_eq!(store.get_value_by_key(type_id, 100, opened_at), None);
         }
     }
 
@@ -451,8 +433,8 @@ mod test {
         start(&store, type_id, 10, 2);
         insert(&store, type_id, 12, 200, vec![0.0, 1.0]).unwrap();
 
-        assert_eq!(view_at(&store, 9).get_count_for_type(type_id), 1);
-        assert_eq!(search(&view_at(&store, 12), type_id, &[1.0, 1.0]), vec![200]);
+        assert_eq!(store.get_count_for_type(type_id, at(9)), 1);
+        assert_eq!(search(&store, type_id, &[1.0, 1.0], at(12)), vec![200]);
     }
 
     #[test]
@@ -467,20 +449,20 @@ mod test {
         insert(&store, type_id, 5, 100, vec![1.0, 0.0]).unwrap();
         start(&store, type_id, 10, 3);
         insert(&store, type_id, 12, 200, vec![0.0, 1.0, 0.0]).unwrap();
-        assert_eq!(view_at(&store, 9).get_count_for_type(type_id), 1);
-        assert_eq!(store.latest_view().get_count_for_type(type_id), 1);
+        assert_eq!(store.get_count_for_type(type_id, at(9)), 1);
+        assert_eq!(store.get_count_for_type(type_id, LATEST), 1);
     }
 
     #[test]
     fn a_type_without_a_recorded_start_has_one_index_from_the_beginning() {
         let store = VectorIndex::new();
-        assert_eq!(store.latest_view().get_count_for_type(type_id(1)), 0);
-        assert!(search(&store.latest_view(), type_id(1), &[1.0, 0.0]).is_empty());
+        assert_eq!(store.get_count_for_type(type_id(1), LATEST), 0);
+        assert!(search(&store, type_id(1), &[1.0, 0.0], LATEST).is_empty());
 
         insert(&store, type_id(1), 13, 100, vec![1.0, 0.0]).unwrap();
         insert(&store, type_id(1), 12, 200, vec![0.0, 1.0]).unwrap();
-        assert_eq!(view_at(&store, 13).get_count_for_type(type_id(1)), 2);
-        assert_eq!(store.latest_view().get_value_by_key(type_id(2), 100), None, "other types are untouched");
+        assert_eq!(store.get_count_for_type(type_id(1), at(13)), 2);
+        assert_eq!(store.get_value_by_key(type_id(2), 100, LATEST), None, "other types are untouched");
     }
 
     #[test]
@@ -488,8 +470,8 @@ mod test {
         let store = VectorIndex::new();
         insert(&store, type_id(1), 5, 100, vec![1.0, 0.0, 0.0]).unwrap();
         assert!(insert(&store, type_id(1), 6, 200, vec![1.0, 0.0]).is_err());
-        assert_eq!(store.latest_view().get_count_for_type(type_id(1)), 1);
-        assert_eq!(store.latest_view().get_value_by_key(type_id(1), 200), None);
+        assert_eq!(store.get_count_for_type(type_id(1), LATEST), 1);
+        assert_eq!(store.get_value_by_key(type_id(1), 200, LATEST), None);
     }
 
     #[test]
@@ -510,10 +492,10 @@ mod test {
         assert_eq!(fs::read_to_string(dir.join(FORMAT_VERSION_FILE_NAME)).unwrap(), "2\n");
 
         let loaded = VectorIndex::load_from_path(&dir).unwrap();
-        assert_eq!(view_at(&loaded, 9).get_value_by_key(type_id(1), 100), Some(vec![1.0, 0.0]));
-        assert_eq!(view_at(&loaded, 10).get_shape_for_type(type_id(1)), Some(shape(3)), "empty indexes are kept too");
-        assert_eq!(view_at(&loaded, 10).get_count_for_type(type_id(1)), 0);
-        assert_eq!(search(&loaded.latest_view(), type_id(7), &[0.0, 1.0, 0.0, 0.0]), vec![200]);
+        assert_eq!(loaded.get_value_by_key(type_id(1), 100, at(9)), Some(vec![1.0, 0.0]));
+        assert_eq!(loaded.get_shape_for_type(type_id(1), at(10)), Some(shape(3)), "empty indexes are kept too");
+        assert_eq!(loaded.get_count_for_type(type_id(1), at(10)), 0);
+        assert_eq!(search(&loaded, type_id(7), &[0.0, 1.0, 0.0, 0.0], LATEST), vec![200]);
 
         fs::remove_dir_all(&root).unwrap();
     }
@@ -538,11 +520,11 @@ mod test {
         assert_eq!(written("0x0001"), clean);
         assert_ne!(written("0x0007"), dirty);
 
-        let loaded = VectorIndex::load_from_path(&second).unwrap().latest_view();
-        assert_eq!(loaded.get_value_by_key(type_id(1), 100), Some(vec![1.0, 0.0]));
-        assert_eq!(loaded.get_value_by_key(type_id(7), 200), Some(vec![0.0, 1.0]));
-        assert_eq!(loaded.get_value_by_key(type_id(7), 300), Some(vec![0.0, -1.0]));
-        assert_eq!(VectorIndex::load_from_path(&first).unwrap().latest_view().get_count_for_type(type_id(7)), 1);
+        let loaded = VectorIndex::load_from_path(&second).unwrap();
+        assert_eq!(loaded.get_value_by_key(type_id(1), 100, LATEST), Some(vec![1.0, 0.0]));
+        assert_eq!(loaded.get_value_by_key(type_id(7), 200, LATEST), Some(vec![0.0, 1.0]));
+        assert_eq!(loaded.get_value_by_key(type_id(7), 300, LATEST), Some(vec![0.0, -1.0]));
+        assert_eq!(VectorIndex::load_from_path(&first).unwrap().get_count_for_type(type_id(7), LATEST), 1);
 
         fs::remove_dir_all(&root).unwrap();
     }
@@ -552,7 +534,7 @@ mod test {
         let root = temp_root("empty");
         let dir = root.join("extension");
         VectorIndex::new().save_to_path(&dir).unwrap();
-        assert!(VectorIndex::load_from_path(&dir).unwrap().latest_view().indexes.is_empty());
+        assert!(VectorIndex::load_from_path(&dir).unwrap().indexes.read().unwrap().is_empty());
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -565,7 +547,7 @@ mod test {
         fs::write(root.join(FORMAT_VERSION_FILE_NAME), "1\n").unwrap();
 
         let loaded = VectorIndex::load_from_path(&root).unwrap();
-        assert_eq!(view_at(&loaded, 1).get_value_by_key(type_id(1), 100), Some(vec![1.0, 0.0]));
+        assert_eq!(loaded.get_value_by_key(type_id(1), 100, at(1)), Some(vec![1.0, 0.0]));
 
         let next = root.join("next");
         loaded.save_to_path(&next).unwrap();
@@ -609,8 +591,12 @@ mod test {
                         let key = 2000 + thread as u64 * 200 + i;
                         assert_eq!(
                             store
-                                .latest_view()
-                                .search_attributes_by_approximate_nearest_neighbour(type_id, &vector_for(key + 7), 10)
+                                .search_attributes_by_approximate_nearest_neighbour(
+                                    type_id,
+                                    &vector_for(key + 7),
+                                    10,
+                                    LATEST,
+                                )
                                 .len(),
                             10
                         );
@@ -619,6 +605,6 @@ mod test {
                 });
             }
         });
-        assert_eq!(store.latest_view().get_count_for_type(type_id), 2000 + threads * 200);
+        assert_eq!(store.get_count_for_type(type_id, LATEST), 2000 + threads * 200);
     }
 }

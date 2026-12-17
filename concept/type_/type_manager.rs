@@ -41,7 +41,7 @@ use validation::{commit_time_validation::CommitTimeValidation, operation_time_va
 
 use crate::{
     error::{ConceptReadError, ConceptWriteError},
-    index::vector_index::VectorIndexView,
+    index::vector_index::VectorIndex,
     thing::thing_manager::ThingManager,
     type_::{
         Capability, Independent, KindAPI, ObjectTypeAPI, Ordering, OwnerAPI, PlayerAPI, TypeAPI, TypeQLSyntax,
@@ -1515,15 +1515,17 @@ impl TypeManager {
     pub fn record_vector_index_starts(
         &self,
         snapshot: &mut impl WritableSnapshot,
-        vector_index: &VectorIndexView,
+        vector_index: &VectorIndex,
     ) -> Result<(), Box<ConceptReadError>> {
+        let opened_at = snapshot.open_sequence_number();
         for attribute_type in self.get_attribute_types(snapshot)? {
             let value_type = attribute_type.get_value_type_without_source(snapshot, self)?;
             let Some(ValueType::Vector(shape)) = value_type else { continue };
             let type_key = attribute_type.vertex().into_storage_key();
             let created =
                 matches!(snapshot.get_write(type_key.as_reference()), Some(Write::Insert { .. } | Write::Put { .. }));
-            if created || vector_index.get_shape_for_type(attribute_type.vertex().type_id_()) != Some(shape) {
+            if created || vector_index.get_shape_for_type(attribute_type.vertex().type_id_(), opened_at) != Some(shape)
+            {
                 TypeWriter::storage_put_type_vertex_property(snapshot, attribute_type, VectorIndexStart(shape));
             }
         }

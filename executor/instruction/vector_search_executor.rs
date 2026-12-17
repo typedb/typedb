@@ -186,15 +186,16 @@ impl VectorSearchExecutor {
             let attribute_type = type_.as_attribute_type();
             let type_id = attribute_type.vertex().type_id_();
             let vector_index = thing_manager.committed_vector_index(snapshot, attribute_type)?;
+            let opened_at = snapshot.open_sequence_number();
 
             let mut candidates: BTreeSet<Attribute> = BTreeSet::new();
 
             if let Some(vector_index) = vector_index {
-                if vector_index.get_count_for_type(type_id) > 0 {
+                if vector_index.get_count_for_type(type_id, opened_at) > 0 {
                     let mut k = INITIAL_ANN_COUNT;
                     loop {
-                        let results =
-                            vector_index.search_attributes_by_approximate_nearest_neighbour(type_id, &query, k);
+                        let results = vector_index
+                            .search_attributes_by_approximate_nearest_neighbour(type_id, &query, k, opened_at);
                         let last_above_threshold =
                             results.last().is_some_and(|&(_, distance)| 1.0 - distance as f64 >= threshold);
                         let exhausted = results.len() < k;

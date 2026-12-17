@@ -55,7 +55,7 @@ pub fn load_managers(
     statistics.may_synchronise_from_wal(storage.as_ref()).unwrap();
     let type_vertex_generator = Arc::new(TypeVertexGenerator::new());
     let thing_vertex_generator = Arc::new(ThingVertexGenerator::load(storage.clone()).unwrap());
-    let vector_index = Arc::new(self::vector_index(&storage).latest_view());
+    let vector_index = self::vector_index(&storage);
     let cache = type_cache_at.map(|sequence_number| Arc::new(TypeCache::new(storage, sequence_number).unwrap()));
     let type_manager = Arc::new(TypeManager::new(definition_key_generator, type_vertex_generator, cache));
     let thing_manager = Arc::new(ThingManager::new(

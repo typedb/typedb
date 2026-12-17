@@ -24,7 +24,7 @@ use executor::{ExecutionInterrupt, pipeline::stage::StageIterator};
 use options::{MvccCleanupStrategy, QueryOptions, TransactionOptions};
 use query::given_rows::GivenRowsSimple;
 use resource::profile::CommitProfile;
-use storage::durability_client::WALClient;
+use storage::{durability_client::WALClient, sequence_number::SequenceNumber};
 use test_utils::create_tmp_storage_dir;
 use test_utils_storage::create_rocks_resources;
 
@@ -106,14 +106,14 @@ fn vectors_survive_restart_via_wal_replay_and_checkpoint() {
             "#,
         );
         type_id = lookup_embedding_type_id(&db);
-        assert_eq!(db.vector_index().latest_view().get_count_for_type(type_id), 3);
+        assert_eq!(db.vector_index().get_count_for_type(type_id, SequenceNumber::MAX), 3);
         drop(db);
     }
 
     {
         let db = open_db(&db_path);
         assert_eq!(
-            db.vector_index().latest_view().get_count_for_type(type_id),
+            db.vector_index().get_count_for_type(type_id, SequenceNumber::MAX),
             3,
             "vectors must be rebuilt from the WAL tail on restart"
         );
@@ -122,12 +122,19 @@ fn vectors_survive_restart_via_wal_replay_and_checkpoint() {
 
     {
         let db = open_db(&db_path);
-        let store = db.vector_index().latest_view();
-        assert_eq!(store.get_count_for_type(type_id), 3, "vectors must be restored from the checkpoint extension");
+        let store = db.vector_index();
+        assert_eq!(
+            store.get_count_for_type(type_id, SequenceNumber::MAX),
+            3,
+            "vectors must be restored from the checkpoint extension"
+        );
 
-        let results = store.search_attributes_by_approximate_nearest_neighbour(type_id, &[1.0, 0.0, 0.0], 3);
-        let mut found: Vec<Vec<f32>> =
-            results.iter().filter_map(|(attribute, _)| store.get_value_by_attr_vertex(attribute.vertex())).collect();
+        let results =
+            store.search_attributes_by_approximate_nearest_neighbour(type_id, &[1.0, 0.0, 0.0], 3, SequenceNumber::MAX);
+        let mut found: Vec<Vec<f32>> = results
+            .iter()
+            .filter_map(|(attribute, _)| store.get_value_by_attr_vertex(attribute.vertex(), SequenceNumber::MAX))
+            .collect();
         found.sort_by(|a, b| a.partial_cmp(b).unwrap());
         assert_eq!(found, vec![vec![0.0, 0.0, 1.0], vec![0.0, 1.0, 0.0], vec![1.0, 0.0, 0.0]]);
     }
@@ -140,7 +147,7 @@ fn a_type_that_reuses_the_id_of_an_undefined_type_gets_its_own_index() {
     define_schema(db.clone());
     insert_vectors(db.clone(), r#"insert $a isa item, has embedding vector([1.0, 0.0, 0.0], "float32");"#);
     let old_type_id = lookup_embedding_type_id(&db);
-    assert_eq!(db.vector_index().latest_view().get_count_for_type(old_type_id), 1);
+    assert_eq!(db.vector_index().get_count_for_type(old_type_id, SequenceNumber::MAX), 1);
 
     insert_vectors(db.clone(), "match $x isa item; delete $x;");
     insert_vectors(db.clone(), "match $e isa embedding; delete $e;");
@@ -151,9 +158,12 @@ fn a_type_that_reuses_the_id_of_an_undefined_type_gets_its_own_index() {
         r#"define attribute embedding2, value vector(4, "float32") @index(hnsw:cosine); entity item owns embedding2 @card(0..);"#,
     );
     assert_eq!(lookup_attribute_type_id(&db, "embedding2"), old_type_id);
-    assert_eq!(db.vector_index().latest_view().get_count_for_type(old_type_id), 0);
+    assert_eq!(db.vector_index().get_count_for_type(old_type_id, SequenceNumber::MAX), 0);
     insert_vectors(db.clone(), r#"insert $a isa item, has embedding2 vector([0.0, 1.0, 0.0, 0.0], "float32");"#);
-    assert_eq!(db.vector_index().latest_view().get_count_for_type(lookup_attribute_type_id(&db, "embedding2")), 1);
+    assert_eq!(
+        db.vector_index().get_count_for_type(lookup_attribute_type_id(&db, "embedding2"), SequenceNumber::MAX),
+        1
+    );
 }
 
 #[test]
@@ -177,17 +187,21 @@ fn database_reopens_after_vector_type_is_redefined_within_the_checkpoint_interva
     {
         let db = open_db(&db_path);
         let type_id = lookup_attribute_type_id(&db, "embedding2");
-        assert_eq!(db.vector_index().latest_view().get_count_for_type(type_id), 1);
+        assert_eq!(db.vector_index().get_count_for_type(type_id, SequenceNumber::MAX), 1);
         assert_eq!(
             db.vector_index()
-                .latest_view()
-                .search_attributes_by_approximate_nearest_neighbour(type_id, &[0.0, 1.0, 0.0, 0.0], 1)
+                .search_attributes_by_approximate_nearest_neighbour(
+                    type_id,
+                    &[0.0, 1.0, 0.0, 0.0],
+                    1,
+                    SequenceNumber::MAX
+                )
                 .len(),
             1,
             "the redefined type must be searchable after the restart"
         );
         insert_vectors(db.clone(), r#"insert $a isa item, has embedding2 vector([1.0, 0.0, 0.0, 0.0], "float32");"#);
-        assert_eq!(db.vector_index().latest_view().get_count_for_type(type_id), 2);
+        assert_eq!(db.vector_index().get_count_for_type(type_id, SequenceNumber::MAX), 2);
     }
 }
 
@@ -234,10 +248,17 @@ fn database_reopens_after_vector_type_is_redefined_in_one_transaction() {
     {
         let db = open_db(&db_path);
         let type_id = lookup_embedding_type_id(&db);
-        let version = db.vector_index().latest_view();
-        assert_eq!(version.get_count_for_type(type_id), 1);
+        let store = db.vector_index();
+        assert_eq!(store.get_count_for_type(type_id, SequenceNumber::MAX), 1);
         assert_eq!(
-            version.search_attributes_by_approximate_nearest_neighbour(type_id, &[0.0, 1.0, 0.0, 0.0], 1).len(),
+            store
+                .search_attributes_by_approximate_nearest_neighbour(
+                    type_id,
+                    &[0.0, 1.0, 0.0, 0.0],
+                    1,
+                    SequenceNumber::MAX
+                )
+                .len(),
             1,
             "the redefined type must be searchable after the restart"
         );
@@ -262,13 +283,17 @@ fn deleted_vectors_stay_in_the_index_but_not_in_results_across_restart() {
         );
         type_id = lookup_embedding_type_id(&db);
         insert_vectors(db.clone(), r#"match $e isa embedding; $e == vector([1.0, 0.0, 0.0], "float32"); delete $e;"#);
-        assert_eq!(db.vector_index().latest_view().get_count_for_type(type_id), 3);
+        assert_eq!(db.vector_index().get_count_for_type(type_id, SequenceNumber::MAX), 3);
         assert_eq!(search(&db, "[1.0, 0.0, 0.0]"), 2);
         drop(db);
     }
     for recovered_from in ["the WAL", "the checkpoint"] {
         let db = open_db(&db_path);
-        assert_eq!(db.vector_index().latest_view().get_count_for_type(type_id), 3, "recovered from {recovered_from}");
+        assert_eq!(
+            db.vector_index().get_count_for_type(type_id, SequenceNumber::MAX),
+            3,
+            "recovered from {recovered_from}"
+        );
         assert_eq!(search(&db, "[1.0, 0.0, 0.0]"), 2, "recovered from {recovered_from}");
     }
 }
@@ -293,12 +318,16 @@ fn a_type_recreated_with_the_same_dimensions_gets_a_new_index_across_restart() {
         db.checkpoint().unwrap();
         assert_eq!(index_directories(&db_path, type_id).len(), 2);
         insert_vectors(db.clone(), r#"insert $a isa item, has embedding vector([0.0, 1.0, 0.0], "float32");"#);
-        assert_eq!(db.vector_index().latest_view().get_count_for_type(type_id), 1);
+        assert_eq!(db.vector_index().get_count_for_type(type_id, SequenceNumber::MAX), 1);
         drop(db);
     }
     for recovered_from in ["the checkpoint and the WAL", "the checkpoint"] {
         let db = open_db(&db_path);
-        assert_eq!(db.vector_index().latest_view().get_count_for_type(type_id), 1, "recovered from {recovered_from}");
+        assert_eq!(
+            db.vector_index().get_count_for_type(type_id, SequenceNumber::MAX),
+            1,
+            "recovered from {recovered_from}"
+        );
         assert_eq!(search(&db, "[1.0, 0.0, 0.0]"), 1, "recovered from {recovered_from}");
         db.checkpoint().unwrap();
         assert_eq!(index_directories(&db_path, type_id).len(), 2, "recovered from {recovered_from}");
@@ -328,13 +357,17 @@ fn changing_the_dimensions_of_a_supertype_starts_new_indexes_for_its_subtypes() 
             db.clone(),
             r#"insert $a isa item, has text-embedding vector([0.0, 1.0, 0.0, 0.0], "float32");"#,
         );
-        assert_eq!(db.vector_index().latest_view().get_count_for_type(type_id), 1);
+        assert_eq!(db.vector_index().get_count_for_type(type_id, SequenceNumber::MAX), 1);
         assert_eq!(search(&db, "[0.0, 1.0, 0.0, 0.0]"), 1);
         drop(db);
     }
     for recovered_from in ["the WAL", "the checkpoint"] {
         let db = open_db(&db_path);
-        assert_eq!(db.vector_index().latest_view().get_count_for_type(type_id), 1, "recovered from {recovered_from}");
+        assert_eq!(
+            db.vector_index().get_count_for_type(type_id, SequenceNumber::MAX),
+            1,
+            "recovered from {recovered_from}"
+        );
         assert_eq!(search(&db, "[0.0, 1.0, 0.0, 0.0]"), 1, "recovered from {recovered_from}");
     }
 }

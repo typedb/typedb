@@ -87,7 +87,7 @@ impl<D: DurabilityClient> TransactionRead<D> {
             database.thing_vertex_generator.clone(),
             type_manager.clone(),
             schema.thing_statistics.clone(),
-            Arc::new(database.vector_index.open_view(snapshot.open_sequence_number())),
+            database.vector_index.clone(),
         ));
         let function_manager = Arc::new(FunctionManager::new(
             database.definition_key_generator.clone(),
@@ -168,7 +168,7 @@ impl<D: DurabilityClient> TransactionWrite<D> {
             database.thing_vertex_generator.clone(),
             type_manager.clone(),
             schema.thing_statistics.clone(),
-            Arc::new(database.vector_index.open_view(snapshot.open_sequence_number())),
+            database.vector_index.clone(),
             concept_persistence_guarantees,
         ));
         let function_manager = Arc::new(FunctionManager::new(
@@ -290,7 +290,7 @@ impl<D: DurabilityClient> TransactionSchema<D> {
                 database.thing_vertex_generator.clone(),
                 type_manager.clone(),
                 schema.thing_statistics.clone(),
-                Arc::new(database.vector_index.open_view(snapshot.open_sequence_number())),
+                database.vector_index.clone(),
             )
         };
         let function_manager = Arc::new(FunctionManager::new(database.definition_key_generator.clone(), None));

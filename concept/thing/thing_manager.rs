@@ -80,7 +80,7 @@ use tracing::{trace, warn};
 use crate::{
     ConceptStatus,
     error::{ConceptReadError, ConceptWriteError},
-    index::vector_index::VectorIndexView,
+    index::vector_index::VectorIndex,
     iterator::{InstanceEdgeWalk, InstanceIterator},
     thing::{
         ThingAPI,
@@ -140,7 +140,7 @@ pub struct ThingManager {
     type_manager: Arc<TypeManager>,
     statistics: Arc<Statistics>,
     concept_persistence_guarantees: Option<Box<dyn ConceptPersistenceGuarantees>>,
-    vector_index: Arc<VectorIndexView>,
+    vector_index: Arc<VectorIndex>,
 }
 
 pub trait ConceptPersistenceGuarantees: fmt::Debug + Send + Sync {
@@ -158,7 +158,7 @@ impl ThingManager {
         vertex_generator: Arc<ThingVertexGenerator>,
         type_manager: Arc<TypeManager>,
         statistics: Arc<Statistics>,
-        vector_index: Arc<VectorIndexView>,
+        vector_index: Arc<VectorIndex>,
     ) -> Self {
         Self::new_with_concept_persistence_guarantees(vertex_generator, type_manager, statistics, vector_index, None)
     }
@@ -167,7 +167,7 @@ impl ThingManager {
         vertex_generator: Arc<ThingVertexGenerator>,
         type_manager: Arc<TypeManager>,
         statistics: Arc<Statistics>,
-        vector_index: Arc<VectorIndexView>,
+        vector_index: Arc<VectorIndex>,
         concept_persistence_guarantees: Option<Box<dyn ConceptPersistenceGuarantees>>,
     ) -> Self {
         ThingManager { vertex_generator, type_manager, statistics, concept_persistence_guarantees, vector_index }
@@ -181,7 +181,7 @@ impl ThingManager {
         &self.type_manager
     }
 
-    pub fn vector_index(&self) -> &Arc<VectorIndexView> {
+    pub fn vector_index(&self) -> &Arc<VectorIndex> {
         &self.vector_index
     }
 
@@ -190,9 +190,10 @@ impl ThingManager {
         &self,
         snapshot: &impl ReadableSnapshot,
         attribute_type: AttributeType,
-    ) -> Result<Option<&VectorIndexView>, Box<ConceptReadError>> {
+    ) -> Result<Option<&VectorIndex>, Box<ConceptReadError>> {
         let value_type = attribute_type.get_value_type_without_source(snapshot, self.type_manager())?;
-        let index_shape = self.vector_index.get_shape_for_type(attribute_type.vertex().type_id_());
+        let index_shape =
+            self.vector_index.get_shape_for_type(attribute_type.vertex().type_id_(), snapshot.open_sequence_number());
         Ok(index_shape.is_some_and(|shape| value_type == Some(ValueType::Vector(shape))).then_some(&*self.vector_index))
     }
 
@@ -503,7 +504,7 @@ impl ThingManager {
                     Some(vector) => vector,
                     None => self
                         .vector_index
-                        .get_value_by_attr_vertex(vertex)
+                        .get_value_by_attr_vertex(vertex, snapshot.open_sequence_number())
                         .ok_or(ConceptReadError::InternalMissingAttributeValue {})?,
                 };
                 Ok(Value::Vector(
@@ -583,7 +584,7 @@ impl ThingManager {
                     type_id,
                     value.encode_vector::<256>(),
                     snapshot,
-                    &|key| self.vector_index.get_value_by_key(type_id, key),
+                    &|key| self.vector_index.get_value_by_key(type_id, key, snapshot.open_sequence_number()),
                 ) {
                     Ok(Some(id)) => Attribute::new(AttributeVertex::new(
                         attribute_type.vertex().type_id_(),
@@ -3097,9 +3098,10 @@ impl ThingManager {
             Value::Vector(ref vector) => {
                 let encoded_vector: VectorBytes<'static, BUFFER_KEY_INLINE> = VectorBytes::build(vector.elements());
                 let type_id = attribute_type.vertex().type_id_();
+                let opened_at = snapshot.open_sequence_number();
                 self.vertex_generator
                     .create_attribute_vector(type_id, encoded_vector, snapshot, &|key| {
-                        self.vector_index.get_value_by_key(type_id, key)
+                        self.vector_index.get_value_by_key(type_id, key, opened_at)
                     })
                     .map_err(|err| ConceptWriteError::SnapshotIterate { source: err })?
             }

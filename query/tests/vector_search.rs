@@ -8,7 +8,7 @@ use std::{borrow::Cow, sync::Arc};
 
 use answer::variable_value::VariableValue;
 use concept::{
-    index::vector_index::VectorIndexView,
+    index::vector_index::VectorIndex,
     thing::{ThingAPI, thing_manager::ThingManager},
     type_::{TypeAPI, type_manager::TypeManager},
 };
@@ -21,7 +21,9 @@ use function::function_manager::FunctionManager;
 use lending_iterator::LendingIterator;
 use query::{given_rows::GivenRowsSimple, query_cache::QueryCache, query_manager::QueryManager};
 use resource::profile::{CommitProfile, StorageCounters};
-use storage::{MVCCStorage, durability_client::WALClient, snapshot::CommittableSnapshot};
+use storage::{
+    MVCCStorage, durability_client::WALClient, sequence_number::SequenceNumber, snapshot::CommittableSnapshot,
+};
 use test_utils::TempDir;
 use test_utils_concept::{load_managers, setup_concept_storage};
 use test_utils_encoding::create_core_storage;
@@ -159,7 +161,7 @@ fn run_read_query_on(
         .unwrap()
 }
 
-fn vector_index(context: &Context) -> Arc<VectorIndexView> {
+fn vector_index(context: &Context) -> Arc<VectorIndex> {
     context.thing_manager().vector_index().clone()
 }
 
@@ -203,7 +205,7 @@ fn committed_vectors_live_in_the_store_and_are_searchable() {
     run_write_query(&context, INSERT);
 
     let store = vector_index(&context);
-    assert_eq!(store.get_count_for_type(embedding_type_id(&context)), 3);
+    assert_eq!(store.get_count_for_type(embedding_type_id(&context), SequenceNumber::MAX), 3);
 
     let rows = run_read_query(
         &context,
@@ -292,7 +294,7 @@ fn duplicate_vector_insert_is_deduplicated() {
     run_write_query(&context, INSERT);
     run_write_query(&context, r#"insert $d isa item, has embedding vector([1.0, 0.0, 0.0], "float32");"#);
     let store = vector_index(&context);
-    assert_eq!(store.get_count_for_type(embedding_type_id(&context)), 3, "no new vector expected");
+    assert_eq!(store.get_count_for_type(embedding_type_id(&context), SequenceNumber::MAX), 3, "no new vector expected");
 
     let rows = run_read_query(&context, r#"match $e isa embedding;"#);
     assert_eq!(rows.len(), 3);
@@ -482,7 +484,7 @@ fn non_finite_vectors_are_rejected_and_dedup_is_by_encoded_bytes() {
     let third = create(&positive_zero);
     assert_eq!(first, second, "identical encoded bytes must resolve to the same attribute ID");
     assert_ne!(first, third, "-0.0 and 0.0 differ in encoded bytes, so they are distinct attributes");
-    assert_eq!(vector_index(&context).get_count_for_type(embedding_type_id(&context)), 2);
+    assert_eq!(vector_index(&context).get_count_for_type(embedding_type_id(&context), SequenceNumber::MAX), 2);
 }
 
 #[test]
