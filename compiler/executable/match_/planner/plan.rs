@@ -1484,8 +1484,6 @@ impl ConjunctionPlan<'_> {
                     conjunction_builder.push_step(&HashMap::new(), step_builder.into())
                 }
             }
-            // A lowered pattern produces all of its outputs, including those that are neither selected nor consumed and
-            // so never become row outputs. Marking them prevents the pattern from being lowered again for each of them.
             for output in self.outputs_of_pattern(producer) {
                 conjunction_builder.produced_so_far.insert(self.graph.index_to_variable[&output]);
             }
