@@ -10,7 +10,7 @@ use std::{
     io,
     path::Path,
     sync::{
-        Arc, RwLock,
+        RwLock,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -23,7 +23,7 @@ use super::vector_index::VectorIndexError;
 /// The vectors inserted into a type while it had one shape. Vectors are only ever added: a deleted one stays, and the
 /// transaction's snapshot decides whether it is visible.
 pub(super) struct PerTypeVectorIndex {
-    hot_shard: RwLock<Arc<Index>>,
+    hot_shard: RwLock<Index>,
     dirty: AtomicBool,
     shape: VectorTypeParameters,
 }
@@ -44,7 +44,7 @@ impl PerTypeVectorIndex {
         };
         let index = usearch::new_index(&options)
             .map_err(|err| VectorIndexError::IndexCreate { dimensions, reason: err.to_string() })?;
-        Ok(Self { hot_shard: RwLock::new(Arc::new(index)), dirty: AtomicBool::new(true), shape })
+        Ok(Self { hot_shard: RwLock::new(index), dirty: AtomicBool::new(true), shape })
     }
 
     /// Loads the index file in `dir`; its dimensions and metric come from the file's header.
@@ -53,7 +53,7 @@ impl PerTypeVectorIndex {
         let index = Index::restore(path.to_str().unwrap())
             .map_err(|err| invalid_data(format!("failed to load vector index {path:?}: {err}")))?;
         let shape = VectorTypeParameters::new(index.dimensions() as u16, VectorPrecision::Float32);
-        Ok(Self { hot_shard: RwLock::new(Arc::new(index)), dirty: AtomicBool::new(true), shape })
+        Ok(Self { hot_shard: RwLock::new(index), dirty: AtomicBool::new(true), shape })
     }
 
     pub(super) fn get_value(&self, key: u64) -> Option<Vec<f32>> {
@@ -90,7 +90,7 @@ impl PerTypeVectorIndex {
         if index.contains(key) {
             return Ok(());
         }
-        Self::check_dimensions(index, vector.len())?;
+        check_dimensions(self.shape, vector.len())?;
         if index.size() >= index.capacity() {
             index
                 .reserve((index.capacity() * 2).max(1024))
@@ -101,10 +101,9 @@ impl PerTypeVectorIndex {
         Ok(())
     }
 
-    pub(super) fn reserve(&self, dimensions: usize, additional: usize) -> Result<(), VectorIndexError> {
+    pub(super) fn reserve(&self, additional: usize) -> Result<(), VectorIndexError> {
         {
             let index = self.hot_shard.read().unwrap();
-            Self::check_dimensions(&index, dimensions)?;
             if index.size() + additional <= index.capacity() {
                 return Ok(());
             }
@@ -123,16 +122,6 @@ impl PerTypeVectorIndex {
         self.shape
     }
 
-    fn check_dimensions(index: &Index, dimensions: usize) -> Result<(), VectorIndexError> {
-        if index.dimensions() != dimensions {
-            return Err(VectorIndexError::DimensionMismatch {
-                index_dimensions: index.dimensions(),
-                vector_dimensions: dimensions,
-            });
-        }
-        Ok(())
-    }
-
     pub(super) fn checkpoint_to(&self, live_dir: Option<&Path>, checkpoint_dir: &Path) -> io::Result<()> {
         fs::create_dir_all(checkpoint_dir)?;
         let checkpoint_file = checkpoint_dir.join(HOT_SHARD_FILE_NAME);
@@ -140,7 +129,7 @@ impl PerTypeVectorIndex {
             Some(live_dir) => {
                 fs::create_dir_all(live_dir)?;
                 let live_file = live_dir.join(HOT_SHARD_FILE_NAME);
-                if self.dirty.swap(false, Ordering::Acquire) || !live_file.exists() {
+                if self.dirty.swap(false, Ordering::Acquire) {
                     if let Err(error) = self.write_file(&live_file) {
                         self.dirty.store(true, Ordering::Release);
                         return Err(error);
@@ -165,6 +154,14 @@ impl PerTypeVectorIndex {
         durability::sync_directory(target.parent().unwrap())?;
         Ok(())
     }
+}
+
+pub(super) fn check_dimensions(shape: VectorTypeParameters, dimensions: usize) -> Result<(), VectorIndexError> {
+    let index_dimensions = shape.length as usize;
+    if index_dimensions != dimensions {
+        return Err(VectorIndexError::DimensionMismatch { index_dimensions, vector_dimensions: dimensions });
+    }
+    Ok(())
 }
 
 pub(super) const HOT_SHARD_FILE_NAME: &str = "hot.usearch";
@@ -223,13 +220,6 @@ mod test {
         assert!(index.insert_all(&[(100, vec![1.0, 0.0])]).is_err());
         assert_eq!(index.get_count(), 0);
         assert_eq!(index.get_value(100), None);
-    }
-
-    #[test]
-    fn reserve_checks_dimensions() {
-        let index = index(2);
-        index.reserve(2, 5000).unwrap();
-        assert!(index.reserve(3, 1).is_err());
     }
 
     #[test]

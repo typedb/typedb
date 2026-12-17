@@ -13,16 +13,29 @@ use concept::{
     type_::{TypeAPI, type_manager::TypeManager},
 };
 use encoding::{
-    graph::{Typed, type_::vertex::TypeVertexEncoding},
-    value::{label::Label, value::Value, value_type::VectorPrecision, vector_value::VectorValue},
+    Keyable,
+    graph::{
+        Typed,
+        thing::vertex_attribute::{AttributeID, AttributeVertex, VectorAttributeID},
+        type_::vertex::{TypeID, TypeVertexEncoding},
+    },
+    value::{
+        label::Label, value::Value, value_type::VectorPrecision, vector_bytes::VectorBytes, vector_value::VectorValue,
+    },
 };
 use executor::{ExecutionInterrupt, pipeline::stage::ExecutionContext, row::MaybeOwnedRow};
 use function::function_manager::FunctionManager;
 use lending_iterator::LendingIterator;
 use query::{given_rows::GivenRowsSimple, query_cache::QueryCache, query_manager::QueryManager};
-use resource::profile::{CommitProfile, StorageCounters};
+use resource::{
+    constants::snapshot::BUFFER_KEY_INLINE,
+    profile::{CommitProfile, StorageCounters},
+};
 use storage::{
-    MVCCStorage, durability_client::WALClient, sequence_number::SequenceNumber, snapshot::CommittableSnapshot,
+    MVCCStorage,
+    durability_client::WALClient,
+    sequence_number::SequenceNumber,
+    snapshot::{CommittableSnapshot, WritableSnapshot},
 };
 use test_utils::TempDir;
 use test_utils_concept::{load_managers, setup_concept_storage};
@@ -64,6 +77,7 @@ fn setup() -> Context {
     query_manager
         .execute_schema(&mut snapshot, &type_manager, &thing_manager, &function_manager, &define, SCHEMA, None)
         .unwrap();
+    type_manager.record_vector_index_starts(&mut snapshot, thing_manager.vector_index()).unwrap();
     snapshot.commit(&mut CommitProfile::disabled()).unwrap();
 
     let query_manager = QueryManager::new(Some(Arc::new(QueryCache::new())));
@@ -99,6 +113,7 @@ fn try_define(context: &Context, query: &str) -> Result<(), String> {
         )
         .map_err(|err| format!("{err:?}"))?;
     context.type_manager.validate(&snapshot).map_err(|errs| format!("{errs:?}"))?;
+    context.type_manager.record_vector_index_starts(&mut snapshot, &vector_index(context)).unwrap();
     snapshot.commit(&mut CommitProfile::disabled()).map_err(|err| format!("{err:?}"))?;
     Ok(())
 }
@@ -485,6 +500,31 @@ fn non_finite_vectors_are_rejected_and_dedup_is_by_encoded_bytes() {
     assert_eq!(first, second, "identical encoded bytes must resolve to the same attribute ID");
     assert_ne!(first, third, "-0.0 and 0.0 differ in encoded bytes, so they are distinct attributes");
     assert_eq!(vector_index(&context).get_count_for_type(embedding_type_id(&context), SequenceNumber::MAX), 2);
+}
+
+#[test]
+fn commit_rejects_vectors_that_do_not_fit_the_types_index() {
+    let context = setup();
+    let commit = |type_id: TypeID, vectors: &[&[f32]]| {
+        let mut snapshot = context.storage.clone().open_snapshot_write();
+        for (key, vector) in vectors.iter().enumerate() {
+            let id = AttributeID::Vector(VectorAttributeID::from_type_vector_index_key(0x80 + key as u64));
+            snapshot.insert_val(
+                AttributeVertex::new(type_id, id).into_storage_key().into_owned_array(),
+                VectorBytes::<BUFFER_KEY_INLINE>::build(vector).bytes().into(),
+            );
+        }
+        snapshot.commit(&mut CommitProfile::disabled()).map_err(|(_, error)| format!("{error:?}"))
+    };
+    let type_id = embedding_type_id(&context);
+    let error = commit(type_id, &[&[1.0, 0.0, 0.0], &[1.0, 0.0]]).err().unwrap();
+    assert!(error.contains("[VEC4]"), "{error}");
+    let error = commit(TypeID::new(99), &[&[1.0, 0.0, 0.0]]).err().unwrap();
+    assert!(error.contains("[VEC5]"), "{error}");
+    assert_eq!(vector_index(&context).get_count_for_type(type_id, SequenceNumber::MAX), 0);
+
+    assert!(commit(type_id, &[&[1.0, 0.0, 0.0], &[0.0, 1.0, 0.0]]).is_ok());
+    assert_eq!(vector_index(&context).get_count_for_type(type_id, SequenceNumber::MAX), 2);
 }
 
 #[test]

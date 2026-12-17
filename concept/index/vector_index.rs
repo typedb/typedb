@@ -27,7 +27,7 @@ use encoding::{
         },
     },
     value::{
-        value_type::{ValueTypeCategory, VectorIndexStart, VectorPrecision, VectorTypeParameters},
+        value_type::{ValueTypeCategory, VectorIndexStart, VectorTypeParameters},
         vector_bytes::VectorBytes,
     },
 };
@@ -42,7 +42,7 @@ use storage::{
 };
 
 use super::per_type_vector_index::{
-    HOT_SHARD_FILE_NAME, PerTypeVectorIndex, invalid_data, parse_type_dir_name, type_dir_name,
+    PerTypeVectorIndex, check_dimensions, invalid_data, parse_type_dir_name, type_dir_name,
 };
 use crate::thing::{ThingAPI, attribute::Attribute};
 
@@ -134,32 +134,24 @@ impl VectorIndex {
         type_id: TypeID,
         start: SequenceNumber,
         shape: VectorTypeParameters,
-    ) -> Result<Arc<PerTypeVectorIndex>, VectorIndexError> {
+    ) -> Result<(), VectorIndexError> {
         let mut indexes = self.indexes.write().unwrap();
+        let by_start = indexes.entry(type_id).or_default();
         // Recovery replays commits that the checkpoint may already contain.
-        if let Some(existing) = indexes.get(&type_id).and_then(|by_start| by_start.get(&start)) {
-            return Ok(existing.clone());
+        if !by_start.contains_key(&start) {
+            by_start.insert(start, Arc::new(PerTypeVectorIndex::create(shape)?));
         }
-        let index = Arc::new(PerTypeVectorIndex::create(shape)?);
-        indexes.entry(type_id).or_default().insert(start, index.clone());
-        Ok(index)
+        Ok(())
     }
 
-    /// The index that a commit at `sequence_number` inserts into. A type from before index starts were recorded has
-    /// none, so its vectors go into an index that starts at the beginning.
-    fn get_or_create_index_for_insert(
+    /// The index that a commit at `sequence_number` inserts into.
+    fn get_index_for_insert(
         &self,
         type_id: TypeID,
         sequence_number: SequenceNumber,
-        dimensions: usize,
     ) -> Result<Arc<PerTypeVectorIndex>, VectorIndexError> {
-        match self.get_index_for_type(type_id, sequence_number) {
-            Some(index) => Ok(index),
-            None => {
-                let shape = VectorTypeParameters::new(dimensions as u16, VectorPrecision::Float32);
-                self.start_index_for_type(type_id, SequenceNumber::MIN, shape)
-            }
-        }
+        self.get_index_for_type(type_id, sequence_number)
+            .ok_or_else(|| VectorIndexError::IndexMissing { type_id: format!("{type_id:?}") })
     }
 
     pub fn clear(&self) {
@@ -173,26 +165,23 @@ impl SecondaryStore for VectorIndex {
     }
 
     fn validate_commit(&self, operations: &OperationsBuffer) -> Result<(), Box<dyn Error + Send + Sync>> {
-        let mut pending: HashMap<TypeID, (usize, usize)> = HashMap::new();
+        let started: HashMap<TypeID, VectorTypeParameters> = started_indexes(operations).collect();
+        let mut vector_counts: HashMap<TypeID, usize> = HashMap::new();
         for (vertex, value) in inserted_vectors(operations) {
             if value.is_empty() {
                 return Err(Box::new(VectorIndexError::CommittedWithoutValue { vertex: format!("{vertex:?}") }));
             }
-            let dimensions = VectorBytes::<BUFFER_VALUE_INLINE>::new(Bytes::Reference(value)).dimensions();
-            let (existing_dimensions, count) = pending.entry(vertex.type_id_()).or_insert((dimensions, 0));
-            if *existing_dimensions != dimensions {
-                return Err(Box::new(VectorIndexError::ConflictingDimensionsInCommit {
-                    first: *existing_dimensions,
-                    second: dimensions,
-                }));
-            }
-            *count += 1;
+            let type_id = vertex.type_id_();
+            let shape = match started.get(&type_id) {
+                Some(&shape) => shape,
+                None => self.get_index_for_insert(type_id, SequenceNumber::MAX)?.get_shape(),
+            };
+            check_dimensions(shape, VectorBytes::<BUFFER_VALUE_INLINE>::new(Bytes::Reference(value)).dimensions())?;
+            *vector_counts.entry(type_id).or_default() += 1;
         }
-        let started: HashMap<TypeID, VectorTypeParameters> = started_indexes(operations).collect();
-        for (type_id, (dimensions, count)) in pending {
+        for (type_id, count) in vector_counts {
             if !started.contains_key(&type_id) {
-                self.get_or_create_index_for_insert(type_id, SequenceNumber::MAX, dimensions)?
-                    .reserve(dimensions, count)?;
+                self.get_index_for_insert(type_id, SequenceNumber::MAX)?.reserve(count)?;
             }
         }
         Ok(())
@@ -213,8 +202,7 @@ impl SecondaryStore for VectorIndex {
             inserts_by_type.entry(vertex.type_id_()).or_default().push((key, vector));
         }
         for (type_id, inserts) in inserts_by_type {
-            let dimensions = inserts[0].1.len();
-            self.get_or_create_index_for_insert(type_id, sequence_number, dimensions)?.insert_all(&inserts)?;
+            self.get_index_for_insert(type_id, sequence_number)?.insert_all(&inserts)?;
         }
         Ok(())
     }
@@ -287,10 +275,6 @@ impl CheckpointAdditionalData for VectorIndex {
 }
 
 fn load_indexes_of_type(type_dir: &Path) -> io::Result<BTreeMap<SequenceNumber, Arc<PerTypeVectorIndex>>> {
-    // Format 1 had a single index per type, directly in the type's directory.
-    if type_dir.join(HOT_SHARD_FILE_NAME).exists() {
-        return Ok(BTreeMap::from([(SequenceNumber::MIN, Arc::new(PerTypeVectorIndex::load(type_dir)?))]));
-    }
     let mut by_start = BTreeMap::new();
     for entry in fs::read_dir(type_dir)? {
         let entry = entry?;
@@ -302,7 +286,7 @@ fn load_indexes_of_type(type_dir: &Path) -> io::Result<BTreeMap<SequenceNumber, 
 
 const FORMAT_VERSION_FILE_NAME: &str = "VERSION";
 
-/// Bumped whenever the checkpoint layout changes, so an older TypeDB refuses a newer checkpoint.
+/// Bumped whenever the checkpoint layout changes: a checkpoint is only loaded by a TypeDB with the same version.
 const FORMAT_VERSION: u32 = 2;
 
 fn write_format_version(dir: &Path) -> io::Result<()> {
@@ -315,7 +299,7 @@ fn write_format_version(dir: &Path) -> io::Result<()> {
 fn check_format_version(dir: &Path) -> io::Result<()> {
     let version = fs::read_to_string(dir.join(FORMAT_VERSION_FILE_NAME))?;
     match version.trim().parse::<u32>() {
-        Ok(1..=FORMAT_VERSION) => Ok(()),
+        Ok(FORMAT_VERSION) => Ok(()),
         _ => Err(invalid_data(format!("unsupported vector index format version: '{}'", version.trim()))),
     }
 }
@@ -344,14 +328,17 @@ typedb_error! {
         IndexGrow(2, "Failed to grow vector index: {reason}", reason: String),
         IndexInsert(3, "Failed to insert vector into index: {reason}", reason: String),
         DimensionMismatch(4, "Vector dimension mismatch: index has {index_dimensions} dimensions, vector has {vector_dimensions}.", index_dimensions: usize, vector_dimensions: usize),
-        ConflictingDimensionsInCommit(5, "Conflicting vector dimensions ({first} and {second}) for one attribute type in a single commit.", first: usize, second: usize),
+        IndexMissing(5, "Attribute type {type_id} has no vector index.", type_id: String),
         CommittedWithoutValue(6, "Vector attribute committed without a value: {vertex}.", vertex: String),
     }
 }
 
 #[cfg(test)]
 mod test {
+    use encoding::value::value_type::VectorPrecision;
+
     use super::*;
+    use crate::index::per_type_vector_index::HOT_SHARD_FILE_NAME;
 
     fn type_id(id: u16) -> TypeID {
         TypeID::decode(id.to_be_bytes())
@@ -372,9 +359,7 @@ mod test {
         key: u64,
         vector: Vec<f32>,
     ) -> Result<(), VectorIndexError> {
-        store
-            .get_or_create_index_for_insert(type_id, SequenceNumber::new(at), vector.len())?
-            .insert_all(&[(key, vector)])
+        store.get_index_for_insert(type_id, SequenceNumber::new(at))?.insert_all(&[(key, vector)])
     }
 
     const LATEST: SequenceNumber = SequenceNumber::MAX;
@@ -454,20 +439,21 @@ mod test {
     }
 
     #[test]
-    fn a_type_without_a_recorded_start_has_one_index_from_the_beginning() {
+    fn a_type_without_an_index_finds_nothing_and_rejects_inserts() {
         let store = VectorIndex::new();
         assert_eq!(store.get_count_for_type(type_id(1), LATEST), 0);
+        assert_eq!(store.get_value_by_key(type_id(1), 100, LATEST), None);
         assert!(search(&store, type_id(1), &[1.0, 0.0], LATEST).is_empty());
 
-        insert(&store, type_id(1), 13, 100, vec![1.0, 0.0]).unwrap();
-        insert(&store, type_id(1), 12, 200, vec![0.0, 1.0]).unwrap();
-        assert_eq!(store.get_count_for_type(type_id(1), at(13)), 2);
-        assert_eq!(store.get_value_by_key(type_id(2), 100, LATEST), None, "other types are untouched");
+        start(&store, type_id(1), 5, 2);
+        assert!(insert(&store, type_id(1), 4, 100, vec![1.0, 0.0]).is_err(), "before the index started");
+        assert!(insert(&store, type_id(2), 6, 100, vec![1.0, 0.0]).is_err(), "another type");
     }
 
     #[test]
     fn insert_with_mismatched_dimensions_is_rejected() {
         let store = VectorIndex::new();
+        start(&store, type_id(1), 4, 3);
         insert(&store, type_id(1), 5, 100, vec![1.0, 0.0, 0.0]).unwrap();
         assert!(insert(&store, type_id(1), 6, 200, vec![1.0, 0.0]).is_err());
         assert_eq!(store.get_count_for_type(type_id(1), LATEST), 1);
@@ -539,32 +525,16 @@ mod test {
     }
 
     #[test]
-    fn load_reads_the_single_index_per_type_of_format_1() {
-        let root = temp_root("format_1");
-        let index = PerTypeVectorIndex::create(shape(2)).unwrap();
-        index.insert_all(&[(100, vec![1.0, 0.0])]).unwrap();
-        index.checkpoint_to(None, &root.join("0x0001")).unwrap();
-        fs::write(root.join(FORMAT_VERSION_FILE_NAME), "1\n").unwrap();
-
-        let loaded = VectorIndex::load_from_path(&root).unwrap();
-        assert_eq!(loaded.get_value_by_key(type_id(1), 100, at(1)), Some(vec![1.0, 0.0]));
-
-        let next = root.join("next");
-        loaded.save_to_path(&next).unwrap();
-        assert!(hot_file(&next, "0x0001", "0").exists());
-
-        fs::remove_dir_all(&root).unwrap();
-    }
-
-    #[test]
     fn load_rejects_other_format_versions() {
         let root = temp_root("version");
         let dir = root.join("extension");
         VectorIndex::new().save_to_path(&dir).unwrap();
 
-        fs::write(dir.join(FORMAT_VERSION_FILE_NAME), format!("{}\n", FORMAT_VERSION + 1)).unwrap();
-        let error = VectorIndex::load_from_path(&dir).unwrap_err();
-        assert!(error.to_string().contains("unsupported vector index format version"));
+        for version in [FORMAT_VERSION - 1, FORMAT_VERSION + 1] {
+            fs::write(dir.join(FORMAT_VERSION_FILE_NAME), format!("{version}\n")).unwrap();
+            let error = VectorIndex::load_from_path(&dir).unwrap_err();
+            assert!(error.to_string().contains("unsupported vector index format version"));
+        }
 
         fs::remove_file(dir.join(FORMAT_VERSION_FILE_NAME)).unwrap();
         assert!(VectorIndex::load_from_path(&dir).is_err());
@@ -577,6 +547,7 @@ mod test {
         let type_id = type_id(1);
         let store = VectorIndex::new();
         let vector_for = |seed: u64| (0..64).map(|i| ((seed * 64 + i) as f32).sin()).collect::<Vec<_>>();
+        start(&store, type_id, 1, 64);
         for key in 0..2000u64 {
             insert(&store, type_id, 1, key << 8, vector_for(key)).unwrap();
         }
