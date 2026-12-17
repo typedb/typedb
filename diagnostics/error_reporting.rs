@@ -24,7 +24,6 @@ use serde_json::{Value as JSONValue, json};
 
 const ENV_URL: &str = "TYPEDB_SERVER_DIAGNOSTICS_URL";
 const ENV_DEBUG: &str = "TYPEDB_SERVER_DIAGNOSTICS_DEBUG";
-const ENV_TEST_PANIC: &str = "TYPEDB_SERVER_DIAGNOSTICS_TEST_PANIC";
 
 static CONFIG: OnceLock<Config> = OnceLock::new();
 static INSTALL_ID: OnceLock<String> = OnceLock::new();
@@ -55,9 +54,6 @@ pub fn init(product: &'static str, version: &'static str) {
     let url = env::var(ENV_URL).unwrap_or_else(|_| ERROR_REPORTING_URI.to_owned());
     let debug = env::var(ENV_DEBUG).is_ok();
     let _ = CONFIG.set(Config { url, product, version: version.trim(), debug });
-    if env::var(ENV_TEST_PANIC).is_ok() {
-        panic!("diagnostics test panic");
-    }
 }
 
 pub fn set_install_id(install_id: &str) {
