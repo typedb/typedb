@@ -51,6 +51,7 @@ pub(crate) trait HashedID<const DISAMBIGUATED_HASH_LENGTH: usize> {
             key_without_hash,
             value_bytes,
             &|_key, stored_value| Ok(stored_value == value_bytes),
+            &|_disambiguated_hash| true,
         )
     }
 
@@ -61,6 +62,7 @@ pub(crate) trait HashedID<const DISAMBIGUATED_HASH_LENGTH: usize> {
         key_without_hash: &[u8],
         value_bytes: &[u8],
         value_matches: &impl Fn(&[u8], &[u8]) -> Result<bool, Arc<SnapshotIteratorError>>,
+        is_available: &impl Fn([u8; DISAMBIGUATED_HASH_LENGTH]) -> bool,
     ) -> Result<FoundOrAbsent<[u8; DISAMBIGUATED_HASH_LENGTH]>, Arc<SnapshotIteratorError>>
     where
         Snapshot: ReadableSnapshot,
@@ -74,7 +76,8 @@ pub(crate) trait HashedID<const DISAMBIGUATED_HASH_LENGTH: usize> {
             value_bytes,
         );
         let hash_bytes = &key_without_tail_byte[key_without_hash.len()..key_without_hash.len() + hash_bytes];
-        Ok(Self::disambiguate(snapshot, keyspace, &key_without_tail_byte, value_matches)?
+        let tail_is_available = |tail| is_available(Self::concat_hash_and_tail(hash_bytes, tail));
+        Ok(Self::disambiguate(snapshot, keyspace, &key_without_tail_byte, value_matches, &tail_is_available)?
             .map(|tail| Self::concat_hash_and_tail(hash_bytes, tail)))
     }
 
@@ -90,6 +93,7 @@ pub(crate) trait HashedID<const DISAMBIGUATED_HASH_LENGTH: usize> {
         keyspace: EncodingKeyspace,
         key_without_tail_byte: &[u8],
         value_matches: &impl Fn(&[u8], &[u8]) -> Result<bool, Arc<SnapshotIteratorError>>,
+        tail_is_available: &impl Fn(u8) -> bool,
     ) -> Result<FoundOrAbsent<u8>, Arc<SnapshotIteratorError>>
     where
         Snapshot: ReadableSnapshot,
@@ -141,10 +145,12 @@ pub(crate) trait HashedID<const DISAMBIGUATED_HASH_LENGTH: usize> {
             occupied_tails[slot_of(key_tail)] = true;
         }
 
-        match occupied_tails.iter().position(|occupied| !occupied) {
-            Some(free_tail) => {
-                Ok(FoundOrAbsent::Absent { item: Self::HASH_DISAMBIGUATOR_BYTE_IS_HASH_FLAG | free_tail as u8 })
-            }
+        let free_tail = (0..SLOTS)
+            .filter(|&slot| !occupied_tails[slot])
+            .map(|slot| Self::HASH_DISAMBIGUATOR_BYTE_IS_HASH_FLAG | slot as u8)
+            .find(|&tail| tail_is_available(tail));
+        match free_tail {
+            Some(free_tail) => Ok(FoundOrAbsent::Absent { item: free_tail }),
             None => panic!("Too many hash collisions when allocating hash for prefix: {:?}", key_without_tail_byte),
         }
     }

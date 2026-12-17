@@ -7,7 +7,7 @@
 use std::sync::{Arc, Mutex, Weak};
 
 use concept::{
-    index::vector_index::{VectorIndex, VectorIndexView},
+    index::vector_index::VectorIndex,
     thing::{statistics::Statistics, thing_manager::ThingManager},
     type_::type_manager::{TypeManager, type_cache::TypeCache},
 };
@@ -55,7 +55,7 @@ pub fn load_managers(
     statistics.may_synchronise_from_wal(storage.as_ref()).unwrap();
     let type_vertex_generator = Arc::new(TypeVertexGenerator::new());
     let thing_vertex_generator = Arc::new(ThingVertexGenerator::load(storage.clone()).unwrap());
-    let vector_index = Arc::new(VectorIndexView::from(self::vector_index(&storage).latest_version()));
+    let vector_index = Arc::new(self::vector_index(&storage).latest_view());
     let cache = type_cache_at.map(|sequence_number| Arc::new(TypeCache::new(storage, sequence_number).unwrap()));
     let type_manager = Arc::new(TypeManager::new(definition_key_generator, type_vertex_generator, cache));
     let thing_manager = Arc::new(ThingManager::new(

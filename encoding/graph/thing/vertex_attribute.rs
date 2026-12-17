@@ -1188,6 +1188,12 @@ impl VectorAttributeID {
                 Ok(storage_value == value_bytes)
             }
         };
+        // The index keeps deleted vectors, so a key stays with the vector that first took it.
+        let is_available = |disambiguated_hash| {
+            let index_key = Self::from_disambiguated_hash(disambiguated_hash).as_type_vector_index_key();
+            committed_vector_index(index_key)
+                .is_none_or(|vector| VectorBytes::<1>::build(&vector).bytes() == value_bytes)
+        };
         Self::find_existing_or_next_disambiguated_hash_matching(
             snapshot,
             hasher,
@@ -1195,6 +1201,7 @@ impl VectorAttributeID {
             key_without_hash,
             value_bytes,
             &vector_matches,
+            &is_available,
         )
     }
 

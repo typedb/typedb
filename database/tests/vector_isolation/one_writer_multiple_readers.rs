@@ -369,23 +369,22 @@ fn readers_keep_their_views_when_a_type_id_is_reused_twice() {
 }
 
 #[test]
-fn a_deleted_vector_is_kept_only_while_an_earlier_transaction_is_open() {
+fn readers_keep_their_views_when_a_types_dimensions_change_in_place() {
     let (_tmp_dir, database) = setup();
     commit_write(database.clone(), &insert(A));
-    let reader = open_read(&database);
-    let writer = open_write(&database);
-    commit_write(database.clone(), &delete(A));
+    let earlier = open_read(&database);
 
+    let tx = run_write_in_schema(open_schema(&database), DELETE_ALL);
+    let tx = run_schema(tx, r#"redefine attribute embedding value vector(4, "float32");"#);
+    assert_eq!(count(&tx, &nearest_to(D)), 0, "searches before the new index exists");
+    let tx = run_write_in_schema(tx, &insert(D));
+    assert_eq!(count(&tx, &nearest_to(D)), 1, "searches its own uncommitted vector");
+    commit_schema_transaction(tx);
+    let later = open_read(&database);
     checkpoint(&database);
-    assert_eq!(set_aside_vector_count(&database), 1);
 
-    reader.close();
-    checkpoint(&database);
-    assert_eq!(set_aside_vector_count(&database), 1, "the earlier writer can still read it");
-
-    writer.close();
-    checkpoint(&database);
-    assert_eq!(set_aside_vector_count(&database), 0);
+    assert_sees("opened before the dimensions changed", &earlier, Some(&[A]));
+    assert_sees("opened after the dimensions changed", &later, Some(&[D]));
 }
 
 #[test]

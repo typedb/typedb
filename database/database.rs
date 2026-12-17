@@ -545,7 +545,6 @@ impl Database<WALClient> {
             TypeCache::new(storage.clone(), wal_last_sequence_number)
                 .map_err(|error| TypeCacheInitialise { typedb_source: error })?,
         );
-        vector_index.retain_live_types(&type_cache);
 
         let function_cache = Arc::new(
             FunctionCache::new(
@@ -773,7 +772,6 @@ fn checkpoint_storage(
     let checkpoint = CheckpointWriter::new(path)?;
     storage.checkpoint(&checkpoint)?;
     checkpoint.add_extension(vector_index)?;
-    vector_index.purge_deleted(storage.snapshot_watermark());
     fail_point!(UNFINISHED_CHECKPOINT);
     checkpoint.finish()?;
     debug!("Finished checkpoint for database {database_name}");

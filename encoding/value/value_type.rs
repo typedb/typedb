@@ -434,6 +434,26 @@ impl TypeVertexPropertyEncoding for ValueType {
     }
 }
 
+/// Written for a vector attribute type by the schema commit that creates the type or changes its resolved shape.
+/// The type's vectors go into a new index from that commit onwards.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct VectorIndexStart(pub VectorTypeParameters);
+
+impl TypeVertexPropertyEncoding for VectorIndexStart {
+    const INFIX: Infix = Infix::PropertyVectorIndexStart;
+
+    fn from_key_value_bytes(key: &[u8], value: &[u8]) -> Self {
+        match ValueType::from_key_value_bytes(key, value) {
+            ValueType::Vector(shape) => Self(shape),
+            other => unreachable!("vector index started with a non-vector shape: {other}"),
+        }
+    }
+
+    fn to_value_bytes(&self) -> Option<Bytes<'static, BUFFER_VALUE_INLINE>> {
+        ValueType::Vector(self.0).to_value_bytes()
+    }
+}
+
 impl<'de> Deserialize<'de> for ValueType {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where

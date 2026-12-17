@@ -11,27 +11,28 @@ use std::{
     fs::File,
     io,
     io::Write,
-    mem,
-    ops::Deref,
+    ops::Bound,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, RwLock},
+    sync::{Arc, RwLock},
 };
 
 use bytes::{Bytes, byte_array::ByteArray};
 use encoding::{
-    Keyable,
     graph::{
         Typed,
         thing::vertex_attribute::{AttributeID, AttributeVertex, VectorAttributeID},
-        type_::vertex::{PrefixedTypeVertexEncoding, TypeID, TypeVertexEncoding},
+        type_::{
+            property::{TypeVertexProperty, TypeVertexPropertyEncoding},
+            vertex::TypeID,
+        },
     },
     value::{
-        value_type::{ValueType, ValueTypeCategory, VectorPrecision},
+        value_type::{ValueTypeCategory, VectorIndexStart, VectorPrecision, VectorTypeParameters},
         vector_bytes::VectorBytes,
     },
 };
 use error::{TypeDBError, typedb_error};
-use resource::constants::snapshot::{BUFFER_KEY_INLINE, BUFFER_VALUE_INLINE};
+use resource::constants::snapshot::BUFFER_VALUE_INLINE;
 use storage::{
     SecondaryStore,
     keyspace::{KeyspaceId, KeyspaceSet},
@@ -40,73 +41,56 @@ use storage::{
     snapshot::{buffer::OperationsBuffer, write::Write as StorageWrite},
 };
 
-use super::per_type_vector_index::{PerTypeVectorIndex, VectorShape, invalid_data, parse_type_dir_name, type_dir_name};
-use crate::{
-    thing::{ThingAPI, attribute::Attribute},
-    type_::{attribute_type::AttributeType, type_manager::type_cache::TypeCache},
+use super::per_type_vector_index::{
+    HOT_SHARD_FILE_NAME, PerTypeVectorIndex, invalid_data, parse_type_dir_name, type_dir_name,
 };
+use crate::thing::{ThingAPI, attribute::Attribute};
 
+/// Each type's indexes, by the sequence number of the commit that started them. A type starts a new index when it is
+/// created or its shape changes; both require it to have no instances, so a snapshot only ever needs one of them.
+type IndexesByType = HashMap<TypeID, BTreeMap<SequenceNumber, Arc<PerTypeVectorIndex>>>;
+
+#[derive(Default)]
 pub struct VectorIndex {
-    latest_version: RwLock<Arc<VectorIndexVersion>>,
-    open_views: Arc<Mutex<BTreeMap<SequenceNumber, usize>>>,
-    watermark_at_previous_purge: Mutex<SequenceNumber>,
+    indexes: RwLock<Arc<IndexesByType>>,
     live_directory: Option<PathBuf>,
 }
 
-#[derive(Default)]
+/// What a transaction opened at `opened_at` reads: for each type, the last index started at or before that.
+#[derive(Clone)]
 pub struct VectorIndexView {
-    version: Arc<VectorIndexVersion>,
-    _registration: Option<ViewRegistration>,
-}
-
-impl Deref for VectorIndexView {
-    type Target = VectorIndexVersion;
-
-    fn deref(&self) -> &Self::Target {
-        &self.version
-    }
-}
-
-impl From<Arc<VectorIndexVersion>> for VectorIndexView {
-    fn from(version: Arc<VectorIndexVersion>) -> Self {
-        Self { version, _registration: None }
-    }
-}
-
-struct ViewRegistration {
+    indexes: Arc<IndexesByType>,
     opened_at: SequenceNumber,
-    open_views: Arc<Mutex<BTreeMap<SequenceNumber, usize>>>,
 }
 
-impl Drop for ViewRegistration {
-    fn drop(&mut self) {
-        let mut open_views = self.open_views.lock().unwrap();
-        if let Some(count) = open_views.get_mut(&self.opened_at) {
-            *count -= 1;
-            if *count == 0 {
-                open_views.remove(&self.opened_at);
-            }
-        }
+impl Default for VectorIndexView {
+    fn default() -> Self {
+        VectorIndex::new().latest_view()
     }
 }
 
-#[derive(Clone, Default)]
-pub struct VectorIndexVersion {
-    per_type_indices: HashMap<TypeID, Arc<PerTypeVectorIndex>>,
-}
+impl VectorIndexView {
+    fn get_index_for_type(&self, type_id: TypeID) -> Option<&Arc<PerTypeVectorIndex>> {
+        self.indexes.get(&type_id)?.range(..=self.opened_at).next_back().map(|(_, index)| index)
+    }
 
-impl VectorIndexVersion {
+    pub fn get_shape_for_type(&self, type_id: TypeID) -> Option<VectorTypeParameters> {
+        self.get_index_for_type(type_id).map(|index| index.get_shape())
+    }
+
+    /// Counts every vector in the type's index, including deleted ones.
     pub fn get_count_for_type(&self, type_id: TypeID) -> usize {
-        self.per_type_indices.get(&type_id).map_or(0, |index| index.get_count())
+        self.get_index_for_type(type_id).map_or(0, |index| index.get_count())
     }
 
+    /// The results may include vectors that are deleted or too recent: the caller checks them against its snapshot.
     pub fn search_attributes_by_approximate_nearest_neighbour(
         &self,
         type_id: TypeID,
         reference_point: &[f32],
         count: usize,
     ) -> Vec<(Attribute, f32)> {
-        let Some(index) = self.per_type_indices.get(&type_id) else { return Vec::new() };
+        let Some(index) = self.get_index_for_type(type_id) else { return Vec::new() };
         index
             .search_by_approximate_nearest_neighbour(reference_point, count)
             .into_iter()
@@ -122,23 +106,15 @@ impl VectorIndexVersion {
     }
 
     pub fn get_value_by_key(&self, type_id: TypeID, key: u64) -> Option<Vec<f32>> {
-        self.per_type_indices.get(&type_id)?.get_value(key)
-    }
-
-    pub fn get_deleted_attributes(&self, type_id: TypeID) -> Vec<Attribute> {
-        let Some(index) = self.per_type_indices.get(&type_id) else { return Vec::new() };
-        index
-            .get_deleted_keys()
-            .into_iter()
-            .map(|key| {
-                let id = AttributeID::Vector(VectorAttributeID::from_type_vector_index_key(key));
-                Attribute::new(AttributeVertex::new(type_id, id))
-            })
-            .collect()
+        self.get_index_for_type(type_id)?.get_value(key)
     }
 }
 
 impl VectorIndex {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
     pub fn create(live_directory: PathBuf) -> Self {
         Self { live_directory: Some(live_directory), ..Self::new() }
     }
@@ -152,156 +128,61 @@ impl VectorIndex {
             },
             None => Self::new(),
         };
-        Ok(Self { live_directory: Some(live_directory), ..index })
-    }
-
-    fn load_checkpoint_dir(dir: &Path) -> io::Result<Self> {
-        check_format_version(dir)?;
-        let mut per_type_indices = HashMap::new();
-        for entry in fs::read_dir(dir)? {
-            let Some(type_id) = entry?.file_name().to_str().and_then(parse_type_dir_name) else { continue };
-            let type_index = PerTypeVectorIndex::load(dir, type_id)?;
-            per_type_indices.insert(TypeID::decode(type_id.to_be_bytes()), Arc::new(type_index));
-        }
-        Ok(Self { latest_version: RwLock::new(Arc::new(VectorIndexVersion { per_type_indices })), ..Self::new() })
-    }
-
-    pub fn new() -> Self {
-        Self {
-            latest_version: RwLock::default(),
-            open_views: Arc::default(),
-            watermark_at_previous_purge: Mutex::new(SequenceNumber::MIN),
-            live_directory: None,
+        // The next checkpoint writes every live file again, so whatever is left from before the restart is unused.
+        match fs::remove_dir_all(&live_directory) {
+            Err(err) if err.kind() != io::ErrorKind::NotFound => {
+                return Err(CheckpointLoadError::AdditionalDataIO {
+                    name: Self::NAME.to_owned(),
+                    source: Arc::new(err),
+                });
+            }
+            _ => Ok(Self { live_directory: Some(live_directory), ..index }),
         }
     }
 
-    pub fn latest_version(&self) -> Arc<VectorIndexVersion> {
-        self.latest_version.read().unwrap().clone()
+    pub fn latest_view(&self) -> VectorIndexView {
+        self.open_view(SequenceNumber::MAX)
     }
 
     pub fn open_view(&self, opened_at: SequenceNumber) -> VectorIndexView {
-        *self.open_views.lock().unwrap().entry(opened_at).or_default() += 1;
-        let registration = ViewRegistration { opened_at, open_views: self.open_views.clone() };
-        VectorIndexView { version: self.latest_version(), _registration: Some(registration) }
+        VectorIndexView { indexes: self.indexes.read().unwrap().clone(), opened_at }
     }
 
-    fn get_or_create_index_for_type(
+    fn start_index_for_type(
         &self,
         type_id: TypeID,
-        dimensions: usize,
+        start: SequenceNumber,
+        shape: VectorTypeParameters,
     ) -> Result<Arc<PerTypeVectorIndex>, VectorIndexError> {
-        match self.get_index_for_type(type_id) {
-            Some(index) if index.is_reusable_for(dimensions) => Ok(index),
-            _ => self.create_index_for_type(type_id, dimensions),
+        let mut indexes = self.indexes.write().unwrap();
+        // Recovery replays commits that the checkpoint may already contain.
+        if let Some(existing) = indexes.get(&type_id).and_then(|by_start| by_start.get(&start)) {
+            return Ok(existing.clone());
         }
-    }
-
-    fn get_index_for_type(&self, type_id: TypeID) -> Option<Arc<PerTypeVectorIndex>> {
-        self.latest_version.read().unwrap().per_type_indices.get(&type_id).cloned()
-    }
-
-    fn create_index_for_type(
-        &self,
-        type_id: TypeID,
-        dimensions: usize,
-    ) -> Result<Arc<PerTypeVectorIndex>, VectorIndexError> {
-        let mut latest_version = self.latest_version.write().unwrap();
-        if let Some(existing) = latest_version.per_type_indices.get(&type_id) {
-            if existing.is_reusable_for(dimensions) {
-                return Ok(existing.clone());
-            }
-        }
-        let shape = VectorShape { dimensions, precision: VectorPrecision::Float32 };
         let index = Arc::new(PerTypeVectorIndex::create(shape)?);
-        let mut updated = VectorIndexVersion::clone(&latest_version);
-        updated.per_type_indices.insert(type_id, index.clone());
-        *latest_version = Arc::new(updated);
+        Arc::make_mut(&mut indexes).entry(type_id).or_default().insert(start, index.clone());
         Ok(index)
     }
 
-    fn replace_index_for_type(
+    /// The index that a commit at `sequence_number` inserts into. A type from before index starts were recorded has
+    /// none, so its vectors go into an index that starts at the beginning.
+    fn get_or_create_index_for_insert(
         &self,
         type_id: TypeID,
+        sequence_number: SequenceNumber,
         dimensions: usize,
     ) -> Result<Arc<PerTypeVectorIndex>, VectorIndexError> {
-        let shape = VectorShape { dimensions, precision: VectorPrecision::Float32 };
-        let index = Arc::new(PerTypeVectorIndex::create(shape)?);
-        let mut latest_version = self.latest_version.write().unwrap();
-        let mut updated = VectorIndexVersion::clone(&latest_version);
-        updated.per_type_indices.insert(type_id, index.clone());
-        *latest_version = Arc::new(updated);
-        Ok(index)
-    }
-
-    fn apply_commit_creating_type(
-        &self,
-        type_id: TypeID,
-        sequence_number: SequenceNumber,
-        inserts: &[(u64, Vec<f32>)],
-        deletes: &[u64],
-    ) -> Result<(), VectorIndexError> {
-        if let Some(previous) = self.get_index_for_type(type_id) {
-            previous.apply_commit(sequence_number, &[], deletes)?;
-        }
-        match inserts.first() {
-            Some((_, vector)) => {
-                self.replace_index_for_type(type_id, vector.len())?.apply_commit(sequence_number, inserts, &[])
+        match self.open_view(sequence_number).get_index_for_type(type_id) {
+            Some(index) => Ok(index.clone()),
+            None => {
+                let shape = VectorTypeParameters::new(dimensions as u16, VectorPrecision::Float32);
+                self.start_index_for_type(type_id, SequenceNumber::MIN, shape)
             }
-            None => Ok(()),
         }
-    }
-
-    fn apply_commit(
-        &self,
-        type_id: TypeID,
-        sequence_number: SequenceNumber,
-        inserts: &[(u64, Vec<f32>)],
-        deletes: &[u64],
-    ) -> Result<(), VectorIndexError> {
-        let index = match inserts.first() {
-            Some((_, vector)) => self.get_or_create_index_for_type(type_id, vector.len())?,
-            None => match self.get_index_for_type(type_id) {
-                Some(index) => index,
-                None => return Ok(()),
-            },
-        };
-        index.apply_commit(sequence_number, inserts, deletes)
-    }
-
-    pub fn purge_deleted(&self, watermark: SequenceNumber) {
-        let settled = mem::replace(&mut *self.watermark_at_previous_purge.lock().unwrap(), watermark);
-        let earliest_open_view = self.open_views.lock().unwrap().keys().next().copied();
-        let bound = earliest_open_view.map_or(settled, |opened_at| opened_at.min(settled));
-        for index in self.latest_version().per_type_indices.values() {
-            index.purge_deleted(bound);
-        }
-    }
-
-    pub fn retain_live_types(&self, type_cache: &TypeCache) {
-        let live: HashMap<TypeID, VectorShape> = type_cache
-            .get_attribute_types_with_value_types()
-            .filter_map(|(attribute_type, value_type)| match value_type {
-                ValueType::Vector(parameters) => {
-                    let type_id = attribute_type.vertex().type_id_();
-                    let shape = VectorShape { dimensions: parameters.length as usize, precision: parameters.precision };
-                    Some((type_id, shape))
-                }
-                _ => None,
-            })
-            .collect();
-        self.retain_types(&live);
-    }
-
-    fn retain_types(&self, live: &HashMap<TypeID, VectorShape>) {
-        let mut latest_version = self.latest_version.write().unwrap();
-        let mut updated = VectorIndexVersion::clone(&latest_version);
-        updated.per_type_indices.retain(|type_id, index| live.get(type_id) == Some(&index.get_shape()));
-        *latest_version = Arc::new(updated);
     }
 
     pub fn clear(&self) {
-        *self.latest_version.write().unwrap() = Arc::default();
-        *self.watermark_at_previous_purge.lock().unwrap() = SequenceNumber::MIN;
+        *self.indexes.write().unwrap() = Arc::default();
     }
 }
 
@@ -312,8 +193,7 @@ impl SecondaryStore for VectorIndex {
 
     fn validate_commit(&self, operations: &OperationsBuffer) -> Result<(), Box<dyn Error + Send + Sync>> {
         let mut pending: HashMap<TypeID, (usize, usize)> = HashMap::new();
-        for (vertex, value) in stored_vector_writes(operations) {
-            let Some(value) = value else { continue }; // deletes need no validation or capacity
+        for (vertex, value) in inserted_vectors(operations) {
             if value.is_empty() {
                 return Err(Box::new(VectorIndexError::CommittedWithoutValue { vertex: format!("{vertex:?}") }));
             }
@@ -327,9 +207,11 @@ impl SecondaryStore for VectorIndex {
             }
             *count += 1;
         }
+        let started: HashMap<TypeID, VectorTypeParameters> = started_indexes(operations).collect();
         for (type_id, (dimensions, count)) in pending {
-            if !creates_type(operations, type_id) {
-                self.get_or_create_index_for_type(type_id, dimensions)?.reserve(dimensions, count)?;
+            if !started.contains_key(&type_id) {
+                self.get_or_create_index_for_insert(type_id, SequenceNumber::MAX, dimensions)?
+                    .reserve(dimensions, count)?;
             }
         }
         Ok(())
@@ -340,51 +222,55 @@ impl SecondaryStore for VectorIndex {
         sequence_number: SequenceNumber,
         operations: &OperationsBuffer,
     ) -> Result<(), Box<dyn Error + Send + Sync>> {
-        let mut writes_by_type: HashMap<TypeID, (Vec<(u64, Vec<f32>)>, Vec<u64>)> = HashMap::new();
-        for (vertex, value) in stored_vector_writes(operations) {
-            let (inserts, deletes) = writes_by_type.entry(vertex.type_id_()).or_default();
-            match value {
-                Some(value) => inserts.push((
-                    index_key(vertex),
-                    VectorBytes::new(Bytes::<BUFFER_VALUE_INLINE>::Reference(value)).as_vector(),
-                )),
-                None => deletes.push(index_key(vertex)),
-            }
+        for (type_id, shape) in started_indexes(operations) {
+            self.start_index_for_type(type_id, sequence_number, shape)?;
         }
-        for (type_id, (inserts, deletes)) in writes_by_type {
-            if creates_type(operations, type_id) {
-                self.apply_commit_creating_type(type_id, sequence_number, &inserts, &deletes)?;
-            } else {
-                self.apply_commit(type_id, sequence_number, &inserts, &deletes)?;
-            }
+        let mut inserts_by_type: HashMap<TypeID, Vec<(u64, Vec<f32>)>> = HashMap::new();
+        for (vertex, value) in inserted_vectors(operations) {
+            let key = vertex.attribute_id().unwrap_vector().as_type_vector_index_key();
+            let vector = VectorBytes::new(Bytes::<BUFFER_VALUE_INLINE>::Reference(value)).as_vector();
+            inserts_by_type.entry(vertex.type_id_()).or_default().push((key, vector));
+        }
+        for (type_id, inserts) in inserts_by_type {
+            let dimensions = inserts[0].1.len();
+            self.get_or_create_index_for_insert(type_id, sequence_number, dimensions)?.insert_all(&inserts)?;
         }
         Ok(())
     }
 }
 
-fn creates_type(operations: &OperationsBuffer, type_id: TypeID) -> bool {
-    let type_key = AttributeType::build_from_type_id(type_id).vertex().into_storage_key();
-    let write = operations.writes_in(type_key.keyspace_id()).writes().get(type_key.bytes());
-    matches!(write, Some(StorageWrite::Insert { .. } | StorageWrite::Put { .. }))
+fn started_indexes(operations: &OperationsBuffer) -> impl Iterator<Item = (TypeID, VectorTypeParameters)> + '_ {
+    let prefix = TypeVertexProperty::build_prefix();
+    let type_properties = (Bound::Included(prefix.bytes()), Bound::Unbounded);
+    operations
+        .writes_in(prefix.keyspace_id())
+        .writes()
+        .range::<[u8], _>(type_properties)
+        .map_while(|(key, write)| Some((TypeVertexProperty::try_decode(key)?, write)))
+        .filter(|(property, _)| property.infix() == VectorIndexStart::INFIX)
+        .filter_map(|(property, write)| {
+            let VectorIndexStart(shape) = VectorIndexStart::from_key_value_bytes(&[], written_value(write)?);
+            Some((property.type_vertex().type_id_(), shape))
+        })
 }
 
-fn index_key(vertex: AttributeVertex) -> u64 {
-    vertex.attribute_id().unwrap_vector().as_type_vector_index_key()
-}
-
-fn stored_vector_writes(
+fn inserted_vectors(
     operations: &OperationsBuffer,
-) -> impl Iterator<Item = (AttributeVertex, Option<&ByteArray<BUFFER_VALUE_INLINE>>)> + '_ {
+) -> impl Iterator<Item = (AttributeVertex, &ByteArray<BUFFER_VALUE_INLINE>)> + '_ {
     let keyspace = AttributeVertex::keyspace_for_category(ValueTypeCategory::Vector);
-    operations.writes_in(keyspace.id()).writes().iter().filter_map(move |(key, write)| {
-        let key: &[u8] = key;
-        let value = match write {
-            StorageWrite::Insert { value } => Some(value),
-            StorageWrite::Put { value, .. } => Some(value),
-            StorageWrite::Delete { .. } => None,
-        };
-        AttributeVertex::is_vector_attribute_vertex(keyspace.id(), key).then(|| (AttributeVertex::decode(key), value))
-    })
+    operations
+        .writes_in(keyspace.id())
+        .writes()
+        .iter()
+        .filter(move |(key, _)| AttributeVertex::is_vector_attribute_vertex(keyspace.id(), key))
+        .filter_map(|(key, write)| Some((AttributeVertex::decode(key), written_value(write)?)))
+}
+
+fn written_value(write: &StorageWrite) -> Option<&ByteArray<BUFFER_VALUE_INLINE>> {
+    match write {
+        StorageWrite::Insert { value } | StorageWrite::Put { value, .. } => Some(value),
+        StorageWrite::Delete { .. } => None,
+    }
 }
 
 impl CheckpointAdditionalData for VectorIndex {
@@ -392,24 +278,49 @@ impl CheckpointAdditionalData for VectorIndex {
 
     fn save_to_path(&self, path: &Path) -> io::Result<()> {
         fs::create_dir_all(path)?;
-        let version = self.latest_version();
-        for (type_id, type_index) in &version.per_type_indices {
-            let dir_name = type_dir_name(u16::from_be_bytes(type_id.to_bytes()));
-            let live_type_dir = self.live_directory.as_ref().map(|live| live.join(&dir_name));
-            type_index.checkpoint_to(live_type_dir.as_deref(), &path.join(&dir_name))?;
+        for (type_id, by_start) in self.latest_view().indexes.iter() {
+            let type_dir = PathBuf::from(type_dir_name(u16::from_be_bytes(type_id.to_bytes())));
+            for (start, index) in by_start {
+                let dir = type_dir.join(start.number().to_string());
+                let live_dir = self.live_directory.as_ref().map(|live| live.join(&dir));
+                index.checkpoint_to(live_dir.as_deref(), &path.join(&dir))?;
+            }
+            durability::sync_directory(path.join(type_dir))?;
         }
         write_format_version(path)
     }
 
     fn load_from_path(dir: &Path) -> io::Result<Self> {
-        Self::load_checkpoint_dir(dir)
+        check_format_version(dir)?;
+        let mut indexes = IndexesByType::new();
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let Some(type_id) = entry.file_name().to_str().and_then(parse_type_dir_name) else { continue };
+            let by_start = load_indexes_of_type(&entry.path())?;
+            indexes.insert(TypeID::decode(type_id.to_be_bytes()), by_start);
+        }
+        Ok(Self { indexes: RwLock::new(Arc::new(indexes)), live_directory: None })
     }
+}
+
+fn load_indexes_of_type(type_dir: &Path) -> io::Result<BTreeMap<SequenceNumber, Arc<PerTypeVectorIndex>>> {
+    // Format 1 had a single index per type, directly in the type's directory.
+    if type_dir.join(HOT_SHARD_FILE_NAME).exists() {
+        return Ok(BTreeMap::from([(SequenceNumber::MIN, Arc::new(PerTypeVectorIndex::load(type_dir)?))]));
+    }
+    let mut by_start = BTreeMap::new();
+    for entry in fs::read_dir(type_dir)? {
+        let entry = entry?;
+        let Some(start) = entry.file_name().to_str().and_then(|name| name.parse::<u64>().ok()) else { continue };
+        by_start.insert(SequenceNumber::new(start), Arc::new(PerTypeVectorIndex::load(&entry.path())?));
+    }
+    Ok(by_start)
 }
 
 const FORMAT_VERSION_FILE_NAME: &str = "VERSION";
 
 /// Bumped whenever the checkpoint layout changes, so an older TypeDB refuses a newer checkpoint.
-const FORMAT_VERSION: u32 = 1;
+const FORMAT_VERSION: u32 = 2;
 
 fn write_format_version(dir: &Path) -> io::Result<()> {
     let mut file = File::create(dir.join(FORMAT_VERSION_FILE_NAME))?;
@@ -421,38 +332,23 @@ fn write_format_version(dir: &Path) -> io::Result<()> {
 fn check_format_version(dir: &Path) -> io::Result<()> {
     let version = fs::read_to_string(dir.join(FORMAT_VERSION_FILE_NAME))?;
     match version.trim().parse::<u32>() {
-        Ok(FORMAT_VERSION) => Ok(()),
+        Ok(1..=FORMAT_VERSION) => Ok(()),
         _ => Err(invalid_data(format!("unsupported vector index format version: '{}'", version.trim()))),
     }
 }
 
 impl Error for VectorIndexError {}
 
-impl Default for VectorIndex {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl fmt::Debug for VectorIndex {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(&self.latest_version(), f)
+        fmt::Debug::fmt(&self.latest_view(), f)
     }
 }
 
 impl fmt::Debug for VectorIndexView {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(&self.version, f)
-    }
-}
-
-impl fmt::Debug for VectorIndexVersion {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut map = f.debug_map();
-        for (type_id, index) in &self.per_type_indices {
-            map.entry(type_id, &index.get_count());
-        }
-        map.finish()
+        let counts = self.indexes.keys().map(|&type_id| (type_id, self.get_count_for_type(type_id)));
+        f.debug_map().entries(counts).finish()
     }
 }
 
@@ -476,365 +372,213 @@ typedb_error! {
 #[cfg(test)]
 mod test {
     use super::*;
-    use crate::index::per_type_vector_index::HOT_SHARD_FILE_NAME;
 
     fn type_id(id: u16) -> TypeID {
         TypeID::decode(id.to_be_bytes())
     }
 
-    fn vertex(type_id: u16, key: u64) -> AttributeVertex {
-        use encoding::graph::thing::vertex_attribute::AttributeID;
-        AttributeVertex::new(
-            TypeID::decode(type_id.to_be_bytes()),
-            AttributeID::Vector(VectorAttributeID::from_type_vector_index_key(key)),
-        )
+    fn shape(dimensions: u16) -> VectorTypeParameters {
+        VectorTypeParameters::new(dimensions, VectorPrecision::Float32)
     }
 
-    fn hot_file(dir: &Path, type_id: u16) -> PathBuf {
-        dir.join(type_dir_name(type_id)).join(HOT_SHARD_FILE_NAME)
+    fn start(store: &VectorIndex, type_id: TypeID, at: u64, dimensions: u16) {
+        store.start_index_for_type(type_id, SequenceNumber::new(at), shape(dimensions)).unwrap();
     }
 
-    fn live_types(types: &[(u16, usize)]) -> HashMap<TypeID, VectorShape> {
-        types
-            .iter()
-            .map(|&(id, dimensions)| (type_id(id), VectorShape { dimensions, precision: VectorPrecision::Float32 }))
+    fn insert(
+        store: &VectorIndex,
+        type_id: TypeID,
+        at: u64,
+        key: u64,
+        vector: Vec<f32>,
+    ) -> Result<(), VectorIndexError> {
+        store
+            .get_or_create_index_for_insert(type_id, SequenceNumber::new(at), vector.len())?
+            .insert_all(&[(key, vector)])
+    }
+
+    fn view_at(store: &VectorIndex, opened_at: u64) -> VectorIndexView {
+        store.open_view(SequenceNumber::new(opened_at))
+    }
+
+    fn search(view: &VectorIndexView, type_id: TypeID, reference_point: &[f32]) -> Vec<u64> {
+        view.search_attributes_by_approximate_nearest_neighbour(type_id, reference_point, 10)
+            .into_iter()
+            .map(|(attribute, _)| attribute.vertex().attribute_id().unwrap_vector().as_type_vector_index_key())
             .collect()
     }
 
-    fn has_live_index(store: &VectorIndex, type_id: TypeID) -> bool {
-        store.latest_version().per_type_indices.contains_key(&type_id)
+    fn hot_file(dir: &Path, type_id: &str, start: &str) -> PathBuf {
+        dir.join(type_id).join(start).join(HOT_SHARD_FILE_NAME)
+    }
+
+    fn temp_root(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("vector_index_{name}_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        root
     }
 
     #[test]
-    fn deleting_a_type_keeps_its_index_in_earlier_versions() {
-        let store = VectorIndex::new();
-        store.apply_commit(type_id(1), SequenceNumber::MIN, &[(100, vec![1.0, 0.0])], &[]).unwrap();
-        store.apply_commit(type_id(7), SequenceNumber::MIN, &[(200, vec![0.0, 1.0])], &[]).unwrap();
-        let earlier = store.latest_version();
-
-        store.retain_types(&live_types(&[(7, 2)]));
-        assert!(!has_live_index(&store, type_id(1)));
-        assert!(has_live_index(&store, type_id(7)));
-        assert_eq!(store.latest_version().get_value_by_attr_vertex(vertex(1, 100)), None);
-        assert_eq!(earlier.get_value_by_attr_vertex(vertex(1, 100)), Some(vec![1.0, 0.0]));
-        assert_eq!(earlier.get_count_for_type(type_id(1)), 1);
-        assert_eq!(earlier.search_attributes_by_approximate_nearest_neighbour(type_id(1), &[1.0, 0.0], 1).len(), 1);
-    }
-
-    #[test]
-    fn deleting_a_nonexistent_type_is_a_no_op() {
-        let store = VectorIndex::new();
-        store.apply_commit(type_id(1), SequenceNumber::MIN, &[(100, vec![1.0, 0.0])], &[]).unwrap();
-
-        store.retain_types(&live_types(&[(1, 2)]));
-        assert!(has_live_index(&store, type_id(1)));
-        assert_eq!(store.latest_version().get_count_for_type(type_id(9)), 0);
-        assert_eq!(store.latest_version().get_value_by_attr_vertex(vertex(1, 100)), Some(vec![1.0, 0.0]));
-    }
-
-    #[test]
-    fn reusing_a_type_id_leaves_earlier_versions_on_the_old_index() {
-        let store = VectorIndex::new();
-        store.apply_commit(type_id(1), SequenceNumber::MIN, &[(100, vec![1.0, 0.0])], &[]).unwrap();
-        let earlier = store.latest_version();
-
-        store.retain_types(&live_types(&[(1, 3)]));
-        assert!(!has_live_index(&store, type_id(1)));
-
-        store.apply_commit(type_id(1), SequenceNumber::MIN, &[(200, vec![0.0, 1.0, 0.0])], &[]).unwrap();
-        let current = store.latest_version();
-        assert_eq!(current.get_count_for_type(type_id(1)), 1);
-        assert_eq!(current.get_value_by_attr_vertex(vertex(1, 200)), Some(vec![0.0, 1.0, 0.0]));
-        assert_eq!(current.get_value_by_attr_vertex(vertex(1, 100)), None);
-        assert_eq!(earlier.get_value_by_attr_vertex(vertex(1, 100)), Some(vec![1.0, 0.0]));
-        assert_eq!(earlier.get_value_by_attr_vertex(vertex(1, 200)), None);
-    }
-
-    #[test]
-    fn a_commit_that_creates_a_type_starts_a_new_index() {
-        let store = VectorIndex::new();
-        store.apply_commit(type_id(1), SequenceNumber::MIN, &[(100, vec![1.0, 0.0])], &[]).unwrap();
-        let earlier = store.latest_version();
-
-        let redefined = [(200, vec![0.0, 1.0, 0.0])];
-        store.apply_commit_creating_type(type_id(1), SequenceNumber::new(5), &redefined, &[100]).unwrap();
-
-        let current = store.latest_version();
-        assert_eq!(current.get_count_for_type(type_id(1)), 1);
-        assert_eq!(current.get_value_by_attr_vertex(vertex(1, 200)), Some(vec![0.0, 1.0, 0.0]));
-        assert_eq!(current.get_value_by_attr_vertex(vertex(1, 100)), None);
-        assert!(current.get_deleted_attributes(type_id(1)).is_empty());
-
-        assert_eq!(earlier.get_count_for_type(type_id(1)), 0);
-        assert_eq!(earlier.get_value_by_attr_vertex(vertex(1, 100)), Some(vec![1.0, 0.0]));
-        assert_eq!(earlier.get_deleted_attributes(type_id(1)).len(), 1);
-        assert_eq!(earlier.get_value_by_attr_vertex(vertex(1, 200)), None);
-    }
-
-    #[test]
-    fn a_commit_that_creates_a_type_without_vectors_keeps_the_index() {
-        let store = VectorIndex::new();
-        store.apply_commit(type_id(1), SequenceNumber::MIN, &[(100, vec![1.0, 0.0])], &[]).unwrap();
-
-        store.apply_commit_creating_type(type_id(1), SequenceNumber::new(5), &[], &[100]).unwrap();
-        assert!(has_live_index(&store, type_id(1)));
-        assert_eq!(store.latest_version().get_count_for_type(type_id(1)), 0);
-        assert_eq!(store.latest_version().get_deleted_attributes(type_id(1)).len(), 1);
-    }
-
-    #[test]
-    fn empty_stale_index_is_recreated_on_dimension_change() {
+    fn a_view_reads_the_last_index_started_by_the_time_it_opened() {
         let type_id = type_id(1);
         let store = VectorIndex::new();
-        store.apply_commit(type_id, SequenceNumber::MIN, &[(100, vec![1.0, 0.0, 0.0])], &[]).unwrap();
+        start(&store, type_id, 4, 2);
+        insert(&store, type_id, 5, 100, vec![1.0, 0.0]).unwrap();
+        start(&store, type_id, 10, 3);
+        insert(&store, type_id, 12, 200, vec![0.0, 1.0, 0.0]).unwrap();
 
-        assert!(store.apply_commit(type_id, SequenceNumber::MIN, &[(200, vec![1.0, 0.0])], &[]).is_err());
-
-        store.apply_commit(type_id, SequenceNumber::MIN, &[], &[100]).unwrap();
-        store.apply_commit(type_id, SequenceNumber::MIN, &[(200, vec![1.0, 0.0])], &[]).unwrap();
-        assert_eq!(store.latest_version().get_value_by_attr_vertex(vertex(1, 200)), Some(vec![1.0, 0.0]));
-        assert_eq!(store.latest_version().get_count_for_type(type_id), 1);
+        assert_eq!(view_at(&store, 3).get_shape_for_type(type_id), None);
+        for opened_at in [4, 5, 9] {
+            let view = view_at(&store, opened_at);
+            assert_eq!(view.get_shape_for_type(type_id), Some(shape(2)), "opened at {opened_at}");
+            assert_eq!(search(&view, type_id, &[1.0, 0.0]), vec![100]);
+            assert_eq!(view.get_value_by_key(type_id, 200), None);
+        }
+        for view in [view_at(&store, 10), view_at(&store, 12), store.latest_view()] {
+            assert_eq!(view.get_shape_for_type(type_id), Some(shape(3)));
+            assert_eq!(search(&view, type_id, &[0.0, 1.0, 0.0]), vec![200]);
+            assert_eq!(view.get_value_by_key(type_id, 100), None);
+        }
     }
 
     #[test]
-    fn insert_then_get_and_search() {
+    fn a_new_index_with_the_same_shape_does_not_share_vectors_with_the_old_one() {
+        let type_id = type_id(1);
         let store = VectorIndex::new();
-        store.apply_commit(type_id(1), SequenceNumber::MIN, &[(100, vec![1.0, 0.0, 0.0])], &[]).unwrap();
-        store.apply_commit(type_id(1), SequenceNumber::MIN, &[(200, vec![0.0, 1.0, 0.0])], &[]).unwrap();
+        start(&store, type_id, 4, 2);
+        insert(&store, type_id, 5, 100, vec![1.0, 0.0]).unwrap();
+        start(&store, type_id, 10, 2);
+        insert(&store, type_id, 12, 200, vec![0.0, 1.0]).unwrap();
 
-        assert_eq!(store.latest_version().get_value_by_attr_vertex(vertex(1, 100)), Some(vec![1.0, 0.0, 0.0]));
-        assert_eq!(store.latest_version().get_value_by_attr_vertex(vertex(1, 300)), None);
-        assert_eq!(store.latest_version().get_count_for_type(type_id(1)), 2);
-
-        let results =
-            store.latest_version().search_attributes_by_approximate_nearest_neighbour(type_id(1), &[0.9, 0.1, 0.0], 2);
-        assert_eq!(results.len(), 2);
-        assert_eq!(results[0].0.vertex(), vertex(1, 100));
+        assert_eq!(view_at(&store, 9).get_count_for_type(type_id), 1);
+        assert_eq!(search(&view_at(&store, 12), type_id, &[1.0, 1.0]), vec![200]);
     }
 
     #[test]
-    fn insert_into_a_nonexistent_type_creates_its_index() {
+    fn replaying_commits_the_checkpoint_already_contains_changes_nothing() {
+        let type_id = type_id(1);
         let store = VectorIndex::new();
-        assert!(!has_live_index(&store, type_id(1)));
-        assert_eq!(store.latest_version().get_value_by_attr_vertex(vertex(1, 100)), None);
-        assert!(
-            store
-                .latest_version()
-                .search_attributes_by_approximate_nearest_neighbour(type_id(1), &[1.0, 0.0], 1)
-                .is_empty()
-        );
+        start(&store, type_id, 4, 2);
+        insert(&store, type_id, 5, 100, vec![1.0, 0.0]).unwrap();
+        start(&store, type_id, 10, 3);
+        insert(&store, type_id, 12, 200, vec![0.0, 1.0, 0.0]).unwrap();
 
-        store.apply_commit(type_id(1), SequenceNumber::MIN, &[(100, vec![1.0, 0.0])], &[]).unwrap();
-        assert!(has_live_index(&store, type_id(1)));
-        assert_eq!(store.latest_version().get_count_for_type(type_id(1)), 1);
-        assert_eq!(store.latest_version().get_value_by_attr_vertex(vertex(2, 100)), None, "other types are untouched");
+        insert(&store, type_id, 5, 100, vec![1.0, 0.0]).unwrap();
+        start(&store, type_id, 10, 3);
+        insert(&store, type_id, 12, 200, vec![0.0, 1.0, 0.0]).unwrap();
+        assert_eq!(view_at(&store, 9).get_count_for_type(type_id), 1);
+        assert_eq!(store.latest_view().get_count_for_type(type_id), 1);
     }
 
     #[test]
-    fn insert_of_an_existing_key_is_a_no_op() {
+    fn a_type_without_a_recorded_start_has_one_index_from_the_beginning() {
         let store = VectorIndex::new();
-        store.apply_commit(type_id(1), SequenceNumber::MIN, &[(100, vec![1.0, 0.0])], &[]).unwrap();
-        store.apply_commit(type_id(1), SequenceNumber::MIN, &[(100, vec![1.0, 0.0])], &[]).unwrap();
-        assert_eq!(store.latest_version().get_count_for_type(type_id(1)), 1);
+        assert_eq!(store.latest_view().get_count_for_type(type_id(1)), 0);
+        assert!(search(&store.latest_view(), type_id(1), &[1.0, 0.0]).is_empty());
+
+        insert(&store, type_id(1), 13, 100, vec![1.0, 0.0]).unwrap();
+        insert(&store, type_id(1), 12, 200, vec![0.0, 1.0]).unwrap();
+        assert_eq!(view_at(&store, 13).get_count_for_type(type_id(1)), 2);
+        assert_eq!(store.latest_view().get_value_by_key(type_id(2), 100), None, "other types are untouched");
     }
 
     #[test]
     fn insert_with_mismatched_dimensions_is_rejected() {
         let store = VectorIndex::new();
-        store.apply_commit(type_id(1), SequenceNumber::MIN, &[(100, vec![1.0, 0.0, 0.0])], &[]).unwrap();
-        assert!(store.apply_commit(type_id(1), SequenceNumber::MIN, &[(200, vec![1.0, 0.0])], &[]).is_err());
-        assert_eq!(store.latest_version().get_count_for_type(type_id(1)), 1);
-        assert_eq!(store.latest_version().get_value_by_attr_vertex(vertex(1, 200)), None);
+        insert(&store, type_id(1), 5, 100, vec![1.0, 0.0, 0.0]).unwrap();
+        assert!(insert(&store, type_id(1), 6, 200, vec![1.0, 0.0]).is_err());
+        assert_eq!(store.latest_view().get_count_for_type(type_id(1)), 1);
+        assert_eq!(store.latest_view().get_value_by_key(type_id(1), 200), None);
     }
 
     #[test]
-    fn delete_drops_from_search_but_retains_value_until_purged() {
-        let type_id = type_id(1);
+    fn checkpoint_roundtrip_keeps_every_index() {
         let store = VectorIndex::new();
-        store.apply_commit(type_id, SequenceNumber::MIN, &[(100, vec![1.0, 0.0])], &[]).unwrap();
-        store.apply_commit(type_id, SequenceNumber::MIN, &[(200, vec![0.0, 1.0])], &[]).unwrap();
+        start(&store, type_id(1), 4, 2);
+        insert(&store, type_id(1), 5, 100, vec![1.0, 0.0]).unwrap();
+        start(&store, type_id(1), 10, 3);
+        start(&store, type_id(7), 11, 4);
+        insert(&store, type_id(7), 12, 200, vec![0.0, 1.0, 0.0, 0.0]).unwrap();
 
-        store.apply_commit(type_id, SequenceNumber::new(5), &[], &[100]).unwrap();
-        assert_eq!(
-            store.latest_version().get_count_for_type(type_id),
-            1,
-            "removed vectors must leave the searchable index"
-        );
-        let results =
-            store.latest_version().search_attributes_by_approximate_nearest_neighbour(type_id, &[1.0, 0.0], 2);
-        assert!(results.iter().all(|(attribute, _)| attribute.vertex() != vertex(1, 100)));
-        assert_eq!(store.latest_version().get_value_by_attr_vertex(vertex(1, 100)), Some(vec![1.0, 0.0]));
-        let deleted = store.latest_version().get_deleted_attributes(type_id);
-        assert_eq!(deleted.iter().map(|attribute| attribute.vertex()).collect::<Vec<_>>(), vec![vertex(1, 100)]);
-
-        let root = std::env::temp_dir().join(format!("vector_index_remove_test_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        store.save_to_path(&root.join("extension")).unwrap();
-        fs::remove_dir_all(&root).unwrap();
-        assert_eq!(store.latest_version().get_value_by_attr_vertex(vertex(1, 100)), Some(vec![1.0, 0.0]));
-
-        let earlier = store.open_view(SequenceNumber::new(4));
-        store.purge_deleted(SequenceNumber::new(5));
-        store.purge_deleted(SequenceNumber::new(5));
-        assert_eq!(
-            earlier.get_value_by_attr_vertex(vertex(1, 100)),
-            Some(vec![1.0, 0.0]),
-            "a transaction opened before the delete can still read it"
-        );
-
-        drop(earlier);
-        store.purge_deleted(SequenceNumber::new(5));
-        assert_eq!(store.latest_version().get_value_by_attr_vertex(vertex(1, 100)), None);
-        assert!(store.latest_version().get_deleted_attributes(type_id).is_empty());
-    }
-
-    #[test]
-    fn purge_drops_a_deleted_value_one_call_after_the_watermark_passes_it() {
-        let type_id = type_id(1);
-        let store = VectorIndex::new();
-        store.apply_commit(type_id, SequenceNumber::MIN, &[(100, vec![1.0, 0.0])], &[]).unwrap();
-        store.apply_commit(type_id, SequenceNumber::new(5), &[], &[100]).unwrap();
-
-        store.purge_deleted(SequenceNumber::new(5));
-        assert_eq!(
-            store.latest_version().get_value_by_attr_vertex(vertex(1, 100)),
-            Some(vec![1.0, 0.0]),
-            "a transaction that opened just before this purge may not be registered yet"
-        );
-
-        store.purge_deleted(SequenceNumber::new(5));
-        assert_eq!(store.latest_version().get_value_by_attr_vertex(vertex(1, 100)), None);
-    }
-
-    #[test]
-    fn views_opened_at_the_same_point_are_counted_separately() {
-        let store = VectorIndex::new();
-        let first = store.open_view(SequenceNumber::new(4));
-        let second = store.open_view(SequenceNumber::new(4));
-        drop(first);
-        assert_eq!(store.open_views.lock().unwrap().get(&SequenceNumber::new(4)), Some(&1));
-        drop(second);
-        assert!(store.open_views.lock().unwrap().is_empty());
-    }
-
-    #[test]
-    fn insert_of_a_deleted_key_makes_it_searchable_again() {
-        let type_id = type_id(1);
-        let store = VectorIndex::new();
-        store.apply_commit(type_id, SequenceNumber::MIN, &[(100, vec![1.0, 0.0])], &[]).unwrap();
-        store.apply_commit(type_id, SequenceNumber::new(5), &[], &[100]).unwrap();
-
-        store.apply_commit(type_id, SequenceNumber::new(6), &[(100, vec![1.0, 0.0])], &[]).unwrap();
-        assert_eq!(store.latest_version().get_count_for_type(type_id), 1);
-        assert!(store.latest_version().get_deleted_attributes(type_id).is_empty());
-        assert_eq!(store.latest_version().get_value_by_attr_vertex(vertex(1, 100)), Some(vec![1.0, 0.0]));
-    }
-
-    #[test]
-    fn delete_of_a_nonexistent_key_is_a_no_op() {
-        let store = VectorIndex::new();
-        store.apply_commit(type_id(1), SequenceNumber::MIN, &[(100, vec![1.0, 0.0])], &[]).unwrap();
-        store.apply_commit(type_id(1), SequenceNumber::MIN, &[], &[300]).unwrap();
-        assert_eq!(store.latest_version().get_count_for_type(type_id(1)), 1);
-        assert_eq!(store.latest_version().get_value_by_attr_vertex(vertex(1, 300)), None);
-    }
-
-    #[test]
-    fn delete_from_a_nonexistent_type_is_a_no_op() {
-        let store = VectorIndex::new();
-        store.apply_commit(type_id(9), SequenceNumber::MIN, &[], &[100]).unwrap();
-        assert!(!has_live_index(&store, type_id(9)), "deletes must not create an index");
-        assert_eq!(store.latest_version().get_count_for_type(type_id(9)), 0);
-    }
-
-    #[test]
-    fn checkpoint_roundtrip() {
-        let store = VectorIndex::new();
-        store.apply_commit(type_id(1), SequenceNumber::MIN, &[(100, vec![1.0, 0.0])], &[]).unwrap();
-        store.apply_commit(type_id(7), SequenceNumber::MIN, &[(200, vec![0.0, 1.0, 0.0, 0.0])], &[]).unwrap();
-
-        let root = std::env::temp_dir().join(format!("vector_index_checkpoint_test_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).unwrap();
+        let root = temp_root("roundtrip");
         let dir = root.join("extension");
         store.save_to_path(&dir).unwrap();
-
-        assert!(hot_file(&dir, 1).exists());
-        assert!(hot_file(&dir, 7).exists());
-        assert_eq!(fs::read_to_string(dir.join(FORMAT_VERSION_FILE_NAME)).unwrap(), format!("{FORMAT_VERSION}\n"));
+        assert!(hot_file(&dir, "0x0001", "4").exists());
+        assert!(hot_file(&dir, "0x0001", "10").exists());
+        assert!(hot_file(&dir, "0x0007", "11").exists());
+        assert_eq!(fs::read_to_string(dir.join(FORMAT_VERSION_FILE_NAME)).unwrap(), "2\n");
 
         let loaded = VectorIndex::load_from_path(&dir).unwrap();
-        assert_eq!(loaded.latest_version().get_value_by_attr_vertex(vertex(1, 100)), Some(vec![1.0, 0.0]));
-        assert_eq!(loaded.latest_version().get_value_by_attr_vertex(vertex(7, 200)), Some(vec![0.0, 1.0, 0.0, 0.0]));
-        assert_eq!(loaded.latest_version().get_count_for_type(type_id(1)), 1);
-        assert_eq!(loaded.latest_version().get_count_for_type(type_id(7)), 1);
-        let results = loaded.latest_version().search_attributes_by_approximate_nearest_neighbour(
-            type_id(7),
-            &[0.0, 1.0, 0.0, 0.0],
-            1,
-        );
-        assert_eq!(results.len(), 1);
-        assert_eq!(results[0].0.vertex(), vertex(7, 200));
+        assert_eq!(view_at(&loaded, 9).get_value_by_key(type_id(1), 100), Some(vec![1.0, 0.0]));
+        assert_eq!(view_at(&loaded, 10).get_shape_for_type(type_id(1)), Some(shape(3)), "empty indexes are kept too");
+        assert_eq!(view_at(&loaded, 10).get_count_for_type(type_id(1)), 0);
+        assert_eq!(search(&loaded.latest_view(), type_id(7), &[0.0, 1.0, 0.0, 0.0]), vec![200]);
 
         fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
     fn checkpoint_save_reuses_live_files_for_clean_indexes_and_rewrites_dirty_ones() {
-        let root = std::env::temp_dir().join(format!("vector_index_dirty_test_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).unwrap();
-        let store = VectorIndex::create(root.join("live"));
-        store.apply_commit(type_id(1), SequenceNumber::MIN, &[(100, vec![1.0, 0.0])], &[]).unwrap();
-        store.apply_commit(type_id(7), SequenceNumber::MIN, &[(200, vec![0.0, 1.0])], &[]).unwrap();
+        let root = temp_root("dirty");
+        let live = root.join("live");
+        let store = VectorIndex::create(live.clone());
+        start(&store, type_id(1), 4, 2);
+        start(&store, type_id(7), 4, 2);
+        insert(&store, type_id(1), 5, 100, vec![1.0, 0.0]).unwrap();
+        insert(&store, type_id(7), 5, 200, vec![0.0, 1.0]).unwrap();
 
         let (first, second) = (root.join("first"), root.join("second"));
         store.save_to_path(&first).unwrap();
-        assert!(hot_file(&root.join("live"), 1).exists());
+        let written = |type_id| fs::metadata(hot_file(&live, type_id, "4")).unwrap().modified().unwrap();
+        let (clean, dirty) = (written("0x0001"), written("0x0007"));
 
-        store.apply_commit(type_id(7), SequenceNumber::MIN, &[(300, vec![0.0, -1.0])], &[]).unwrap();
+        insert(&store, type_id(7), 6, 300, vec![0.0, -1.0]).unwrap();
         store.save_to_path(&second).unwrap();
+        assert_eq!(written("0x0001"), clean);
+        assert_ne!(written("0x0007"), dirty);
 
-        let first_clean = fs::read(hot_file(&first, 1)).unwrap();
-        assert_eq!(fs::read(hot_file(&second, 1)).unwrap(), first_clean);
-
-        let loaded =
-            VectorIndex { live_directory: Some(root.join("live")), ..VectorIndex::load_from_path(&second).unwrap() };
-        assert_eq!(loaded.latest_version().get_value_by_attr_vertex(vertex(1, 100)), Some(vec![1.0, 0.0]));
-        assert_eq!(loaded.latest_version().get_value_by_attr_vertex(vertex(7, 200)), Some(vec![0.0, 1.0]));
-        assert_eq!(loaded.latest_version().get_value_by_attr_vertex(vertex(7, 300)), Some(vec![0.0, -1.0]));
-
-        let third = root.join("third");
-        loaded.save_to_path(&third).unwrap();
-        assert_eq!(fs::read(hot_file(&third, 7)).unwrap(), fs::read(hot_file(&second, 7)).unwrap());
+        let loaded = VectorIndex::load_from_path(&second).unwrap().latest_view();
+        assert_eq!(loaded.get_value_by_key(type_id(1), 100), Some(vec![1.0, 0.0]));
+        assert_eq!(loaded.get_value_by_key(type_id(7), 200), Some(vec![0.0, 1.0]));
+        assert_eq!(loaded.get_value_by_key(type_id(7), 300), Some(vec![0.0, -1.0]));
+        assert_eq!(VectorIndex::load_from_path(&first).unwrap().latest_view().get_count_for_type(type_id(7)), 1);
 
         fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
     fn empty_store_checkpoint_roundtrip() {
-        let root = std::env::temp_dir().join(format!("vector_index_empty_test_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
+        let root = temp_root("empty");
         let dir = root.join("extension");
-
         VectorIndex::new().save_to_path(&dir).unwrap();
-        assert_eq!(fs::read_to_string(dir.join(FORMAT_VERSION_FILE_NAME)).unwrap(), format!("{FORMAT_VERSION}\n"));
+        assert!(VectorIndex::load_from_path(&dir).unwrap().latest_view().indexes.is_empty());
+        fs::remove_dir_all(&root).unwrap();
+    }
 
-        let loaded = VectorIndex::load_from_path(&dir).unwrap();
-        assert!(loaded.latest_version().per_type_indices.is_empty());
+    #[test]
+    fn load_reads_the_single_index_per_type_of_format_1() {
+        let root = temp_root("format_1");
+        let index = PerTypeVectorIndex::create(shape(2)).unwrap();
+        index.insert_all(&[(100, vec![1.0, 0.0])]).unwrap();
+        index.checkpoint_to(None, &root.join("0x0001")).unwrap();
+        fs::write(root.join(FORMAT_VERSION_FILE_NAME), "1\n").unwrap();
+
+        let loaded = VectorIndex::load_from_path(&root).unwrap();
+        assert_eq!(view_at(&loaded, 1).get_value_by_key(type_id(1), 100), Some(vec![1.0, 0.0]));
+
+        let next = root.join("next");
+        loaded.save_to_path(&next).unwrap();
+        assert!(hot_file(&next, "0x0001", "0").exists());
 
         fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
     fn load_rejects_other_format_versions() {
-        let store = VectorIndex::new();
-        store.apply_commit(type_id(1), SequenceNumber::MIN, &[(100, vec![1.0, 0.0])], &[]).unwrap();
-
-        let root = std::env::temp_dir().join(format!("vector_index_version_test_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
+        let root = temp_root("version");
         let dir = root.join("extension");
-        store.save_to_path(&dir).unwrap();
+        VectorIndex::new().save_to_path(&dir).unwrap();
 
         fs::write(dir.join(FORMAT_VERSION_FILE_NAME), format!("{}\n", FORMAT_VERSION + 1)).unwrap();
         let error = VectorIndex::load_from_path(&dir).unwrap_err();
@@ -852,7 +596,7 @@ mod test {
         let store = VectorIndex::new();
         let vector_for = |seed: u64| (0..64).map(|i| ((seed * 64 + i) as f32).sin()).collect::<Vec<_>>();
         for key in 0..2000u64 {
-            store.apply_commit(type_id, SequenceNumber::MIN, &[(key << 8, vector_for(key))], &[]).unwrap();
+            insert(&store, type_id, 1, key << 8, vector_for(key)).unwrap();
         }
         let threads = 8 * std::thread::available_parallelism().unwrap().get();
         let start = std::sync::Barrier::new(threads);
@@ -865,16 +609,16 @@ mod test {
                         let key = 2000 + thread as u64 * 200 + i;
                         assert_eq!(
                             store
-                                .latest_version()
+                                .latest_view()
                                 .search_attributes_by_approximate_nearest_neighbour(type_id, &vector_for(key + 7), 10)
                                 .len(),
                             10
                         );
-                        store.apply_commit(type_id, SequenceNumber::MIN, &[(key << 8, vector_for(key))], &[]).unwrap();
+                        insert(&store, type_id, 1, key << 8, vector_for(key)).unwrap();
                     }
                 });
             }
         });
-        assert_eq!(store.latest_version().get_count_for_type(type_id), 2000 + threads * 200);
+        assert_eq!(store.latest_view().get_count_for_type(type_id), 2000 + threads * 200);
     }
 }

@@ -185,8 +185,7 @@ impl VectorSearchExecutor {
         for type_ in self.types.iter() {
             let attribute_type = type_.as_attribute_type();
             let type_id = attribute_type.vertex().type_id_();
-            let vector_index =
-                thing_manager.committed_vector_index(snapshot, attribute_type, storage_counters.clone())?;
+            let vector_index = thing_manager.committed_vector_index(snapshot, attribute_type)?;
 
             let mut candidates: BTreeSet<Attribute> = BTreeSet::new();
 
@@ -208,7 +207,6 @@ impl VectorSearchExecutor {
                         k *= 4;
                     }
                 }
-                candidates.extend(vector_index.get_deleted_attributes(type_id));
             }
 
             let key_prefix = VectorAttributeID::key_prefix(type_id);
@@ -228,7 +226,8 @@ impl VectorSearchExecutor {
 
             let independent = attribute_type.is_independent(snapshot, thing_manager.type_manager())?;
             for attribute in candidates {
-                // usearch can hold vectors this snapshot doesn't see; an owner edge implies existence
+                // usearch holds every vector ever inserted, including ones deleted since or added after this snapshot
+                // opened; an owner edge implies existence
                 let visible = if independent {
                     snapshot
                         .get_mapped(

@@ -5,7 +5,6 @@
  */
 
 use std::{
-    collections::HashMap,
     fs,
     fs::File,
     io,
@@ -16,28 +15,22 @@ use std::{
     },
 };
 
-use encoding::value::value_type::VectorPrecision;
-use storage::sequence_number::SequenceNumber;
+use encoding::value::value_type::{VectorPrecision, VectorTypeParameters};
 use usearch::{Index, IndexOptions, MetricKind, ScalarKind};
 
 use super::vector_index::VectorIndexError;
 
-#[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
-pub struct VectorShape {
-    pub dimensions: usize,
-    pub precision: VectorPrecision,
-}
-
+/// The vectors inserted into a type while it had one shape. Vectors are only ever added: a deleted one stays, and the
+/// transaction's snapshot decides whether it is visible.
 pub(super) struct PerTypeVectorIndex {
     hot_shard: RwLock<Arc<Index>>,
-    pub(super) recently_deleted: RwLock<HashMap<u64, (SequenceNumber, Vec<f32>)>>,
     dirty: AtomicBool,
-    shape: VectorShape,
+    shape: VectorTypeParameters,
 }
 
 impl PerTypeVectorIndex {
-    pub(super) fn create(shape: VectorShape) -> Result<Self, VectorIndexError> {
-        let dimensions = shape.dimensions;
+    pub(super) fn create(shape: VectorTypeParameters) -> Result<Self, VectorIndexError> {
+        let dimensions = shape.length as usize;
         let options = IndexOptions {
             dimensions,
             metric: MetricKind::Cos,
@@ -51,45 +44,23 @@ impl PerTypeVectorIndex {
         };
         let index = usearch::new_index(&options)
             .map_err(|err| VectorIndexError::IndexCreate { dimensions, reason: err.to_string() })?;
-        Ok(Self {
-            hot_shard: RwLock::new(Arc::new(index)),
-            recently_deleted: RwLock::new(HashMap::new()),
-            dirty: AtomicBool::new(true),
-            shape,
-        })
+        Ok(Self { hot_shard: RwLock::new(Arc::new(index)), dirty: AtomicBool::new(true), shape })
     }
 
-    /// Loads the type's index file; its dimensions and metric come from the file's header.
-    pub(super) fn load(dir: &Path, type_id: u16) -> io::Result<Self> {
-        let path = dir.join(type_dir_name(type_id)).join(HOT_SHARD_FILE_NAME);
+    /// Loads the index file in `dir`; its dimensions and metric come from the file's header.
+    pub(super) fn load(dir: &Path) -> io::Result<Self> {
+        let path = dir.join(HOT_SHARD_FILE_NAME);
         let index = Index::restore(path.to_str().unwrap())
             .map_err(|err| invalid_data(format!("failed to load vector index {path:?}: {err}")))?;
-        let shape = VectorShape { dimensions: index.dimensions(), precision: VectorPrecision::Float32 };
-        Ok(Self {
-            hot_shard: RwLock::new(Arc::new(index)),
-            recently_deleted: RwLock::new(HashMap::new()),
-            dirty: AtomicBool::new(true),
-            shape,
-        })
+        let shape = VectorTypeParameters::new(index.dimensions() as u16, VectorPrecision::Float32);
+        Ok(Self { hot_shard: RwLock::new(Arc::new(index)), dirty: AtomicBool::new(true), shape })
     }
 
     pub(super) fn get_value(&self, key: u64) -> Option<Vec<f32>> {
         let index = self.hot_shard.read().unwrap();
         let mut buffer = vec![0.0f32; index.dimensions()];
         let found = index.get(key, &mut buffer).unwrap_or_else(|err| panic!("failed to read vector from index: {err}"));
-        if found > 0 {
-            return Some(buffer);
-        }
-        drop(index);
-        self.recently_deleted.read().unwrap().get(&key).map(|(_, vector)| vector.clone())
-    }
-
-    pub(super) fn get_deleted_keys(&self) -> Vec<u64> {
-        self.recently_deleted.read().unwrap().keys().copied().collect()
-    }
-
-    pub(super) fn purge_deleted(&self, bound: SequenceNumber) {
-        self.recently_deleted.write().unwrap().retain(|_, (deleted_at, _)| *deleted_at > bound);
+        (found > 0).then_some(buffer)
     }
 
     pub(super) fn search_by_approximate_nearest_neighbour(
@@ -107,20 +78,10 @@ impl PerTypeVectorIndex {
         self.hot_shard.read().unwrap().size()
     }
 
-    pub(super) fn apply_commit(
-        &self,
-        sequence_number: SequenceNumber,
-        inserts: &[(u64, Vec<f32>)],
-        deletes: &[u64],
-    ) -> Result<(), VectorIndexError> {
+    pub(super) fn insert_all(&self, vectors: &[(u64, Vec<f32>)]) -> Result<(), VectorIndexError> {
         let index = self.hot_shard.write().unwrap();
-        self.apply_deletes(&index, sequence_number, deletes);
-        self.apply_inserts(&index, inserts)
-    }
-
-    fn apply_inserts(&self, index: &Index, inserts: &[(u64, Vec<f32>)]) -> Result<(), VectorIndexError> {
-        for (key, vector) in inserts {
-            self.insert(index, *key, vector)?;
+        for (key, vector) in vectors {
+            self.insert(&index, *key, vector)?;
         }
         Ok(())
     }
@@ -136,25 +97,8 @@ impl PerTypeVectorIndex {
                 .map_err(|err| VectorIndexError::IndexGrow { reason: err.to_string() })?;
         }
         index.add(key, vector).map_err(|err| VectorIndexError::IndexInsert { reason: err.to_string() })?;
-        self.recently_deleted.write().unwrap().remove(&key);
         self.dirty.store(true, Ordering::Release);
         Ok(())
-    }
-
-    fn apply_deletes(&self, index: &Index, sequence_number: SequenceNumber, keys: &[u64]) {
-        for key in keys {
-            self.delete(index, sequence_number, *key);
-        }
-    }
-
-    fn delete(&self, index: &Index, sequence_number: SequenceNumber, key: u64) {
-        let mut buffer = vec![0.0f32; index.dimensions()];
-        let found = index.get(key, &mut buffer).unwrap_or_else(|err| panic!("failed to read vector from index: {err}"));
-        if found > 0 {
-            index.remove(key).unwrap_or_else(|err| panic!("failed to remove vector from index: {err}"));
-            self.recently_deleted.write().unwrap().insert(key, (sequence_number, buffer));
-            self.dirty.store(true, Ordering::Release);
-        }
     }
 
     pub(super) fn reserve(&self, dimensions: usize, additional: usize) -> Result<(), VectorIndexError> {
@@ -175,16 +119,8 @@ impl PerTypeVectorIndex {
         Ok(())
     }
 
-    pub(super) fn get_shape(&self) -> VectorShape {
+    pub(super) fn get_shape(&self) -> VectorTypeParameters {
         self.shape
-    }
-
-    pub(super) fn get_dimensions(&self) -> usize {
-        self.hot_shard.read().unwrap().dimensions()
-    }
-
-    pub(super) fn is_reusable_for(&self, dimensions: usize) -> bool {
-        self.get_dimensions() == dimensions || self.get_count() > 0
     }
 
     fn check_dimensions(index: &Index, dimensions: usize) -> Result<(), VectorIndexError> {
@@ -211,7 +147,8 @@ impl PerTypeVectorIndex {
                     }
                 }
                 fs::hard_link(&live_file, &checkpoint_file)
-                    .or_else(|_| fs::copy(&live_file, &checkpoint_file).map(|_| ()))
+                    .or_else(|_| fs::copy(&live_file, &checkpoint_file).map(|_| ()))?;
+                durability::sync_directory(checkpoint_dir)
             }
             None => self.write_file(&checkpoint_file),
         }
@@ -250,8 +187,8 @@ mod test {
 
     use super::*;
 
-    fn index(dimensions: usize) -> PerTypeVectorIndex {
-        PerTypeVectorIndex::create(VectorShape { dimensions, precision: VectorPrecision::Float32 }).unwrap()
+    fn index(dimensions: u16) -> PerTypeVectorIndex {
+        PerTypeVectorIndex::create(VectorTypeParameters::new(dimensions, VectorPrecision::Float32)).unwrap()
     }
 
     fn temp_root(name: &str) -> PathBuf {
@@ -263,9 +200,7 @@ mod test {
     #[test]
     fn insert_then_get_search_and_count() {
         let index = index(3);
-        index
-            .apply_commit(SequenceNumber::MIN, &[(100, vec![1.0, 0.0, 0.0]), (200, vec![0.0, 1.0, 0.0])], &[])
-            .unwrap();
+        index.insert_all(&[(100, vec![1.0, 0.0, 0.0]), (200, vec![0.0, 1.0, 0.0])]).unwrap();
 
         assert_eq!(index.get_value(100), Some(vec![1.0, 0.0, 0.0]));
         assert_eq!(index.get_value(300), None);
@@ -277,58 +212,17 @@ mod test {
     #[test]
     fn insert_of_an_existing_key_is_a_no_op() {
         let index = index(2);
-        index.apply_commit(SequenceNumber::MIN, &[(100, vec![1.0, 0.0])], &[]).unwrap();
-        index.apply_commit(SequenceNumber::MIN, &[(100, vec![1.0, 0.0])], &[]).unwrap();
+        index.insert_all(&[(100, vec![1.0, 0.0])]).unwrap();
+        index.insert_all(&[(100, vec![1.0, 0.0])]).unwrap();
         assert_eq!(index.get_count(), 1);
     }
 
     #[test]
     fn insert_with_mismatched_dimensions_is_rejected() {
         let index = index(3);
-        assert!(index.apply_commit(SequenceNumber::MIN, &[(100, vec![1.0, 0.0])], &[]).is_err());
+        assert!(index.insert_all(&[(100, vec![1.0, 0.0])]).is_err());
         assert_eq!(index.get_count(), 0);
         assert_eq!(index.get_value(100), None);
-    }
-
-    #[test]
-    fn delete_drops_from_search_but_keeps_value_until_reinserted() {
-        let index = index(2);
-        index.apply_commit(SequenceNumber::MIN, &[(100, vec![1.0, 0.0]), (200, vec![0.0, 1.0])], &[]).unwrap();
-
-        index.apply_commit(SequenceNumber::MIN, &[], &[100]).unwrap();
-        assert_eq!(index.get_count(), 1);
-        assert!(index.search_by_approximate_nearest_neighbour(&[1.0, 0.0], 2).iter().all(|(key, _)| *key != 100));
-        assert_eq!(index.get_value(100), Some(vec![1.0, 0.0]), "deleted values stay readable for older snapshots");
-
-        index.apply_commit(SequenceNumber::MIN, &[(100, vec![1.0, 0.0])], &[]).unwrap();
-        assert!(index.recently_deleted.read().unwrap().is_empty(), "reinserting clears the retained copy");
-        assert_eq!(index.get_count(), 2);
-    }
-
-    #[test]
-    fn purge_drops_values_deleted_at_or_before_the_bound() {
-        let index = index(2);
-        index.apply_commit(SequenceNumber::MIN, &[(100, vec![1.0, 0.0]), (200, vec![0.0, 1.0])], &[]).unwrap();
-        index.apply_commit(SequenceNumber::new(5), &[], &[100]).unwrap();
-        index.apply_commit(SequenceNumber::new(7), &[], &[200]).unwrap();
-        assert_eq!(index.get_deleted_keys().len(), 2);
-
-        index.purge_deleted(SequenceNumber::new(4));
-        assert_eq!(index.get_value(100), Some(vec![1.0, 0.0]), "a transaction opened at 4 still sees it");
-
-        index.purge_deleted(SequenceNumber::new(5));
-        assert_eq!(index.get_value(100), None);
-        assert_eq!(index.get_value(200), Some(vec![0.0, 1.0]));
-        assert_eq!(index.get_deleted_keys(), vec![200]);
-    }
-
-    #[test]
-    fn delete_of_a_missing_key_is_a_no_op() {
-        let index = index(2);
-        index.apply_commit(SequenceNumber::MIN, &[(100, vec![1.0, 0.0])], &[]).unwrap();
-        index.apply_commit(SequenceNumber::MIN, &[], &[300]).unwrap();
-        assert_eq!(index.get_count(), 1);
-        assert!(index.recently_deleted.read().unwrap().is_empty());
     }
 
     #[test]
@@ -339,23 +233,13 @@ mod test {
     }
 
     #[test]
-    fn is_reusable_for_matching_dimensions_or_when_non_empty() {
-        let index = index(2);
-        assert!(index.is_reusable_for(2));
-        assert!(!index.is_reusable_for(3), "an empty index with other dimensions should be replaced");
-
-        index.apply_commit(SequenceNumber::MIN, &[(100, vec![1.0, 0.0])], &[]).unwrap();
-        assert!(index.is_reusable_for(3), "a non-empty index is kept so the insert fails on dimensions");
-    }
-
-    #[test]
     fn checkpoint_then_load_roundtrip() {
         let root = temp_root("roundtrip");
         let index = index(2);
-        index.apply_commit(SequenceNumber::MIN, &[(100, vec![1.0, 0.0]), (200, vec![0.0, 1.0])], &[]).unwrap();
-        index.checkpoint_to(None, &root.join(type_dir_name(1))).unwrap();
+        index.insert_all(&[(100, vec![1.0, 0.0]), (200, vec![0.0, 1.0])]).unwrap();
+        index.checkpoint_to(None, &root).unwrap();
 
-        let loaded = PerTypeVectorIndex::load(&root, 1).unwrap();
+        let loaded = PerTypeVectorIndex::load(&root).unwrap();
         assert_eq!(loaded.get_shape(), index.get_shape());
         assert_eq!(loaded.get_count(), 2);
         assert_eq!(loaded.get_value(200), Some(vec![0.0, 1.0]));
@@ -365,11 +249,26 @@ mod test {
     }
 
     #[test]
+    fn empty_index_roundtrips_and_accepts_vectors() {
+        let root = temp_root("empty");
+        index(2).checkpoint_to(None, &root).unwrap();
+
+        let loaded = PerTypeVectorIndex::load(&root).unwrap();
+        assert_eq!(loaded.get_shape(), VectorTypeParameters::new(2, VectorPrecision::Float32));
+        assert_eq!(loaded.get_count(), 0);
+        assert_eq!(loaded.get_value(100), None);
+        loaded.insert_all(&[(100, vec![1.0, 0.0])]).unwrap();
+        assert_eq!(loaded.get_value(100), Some(vec![1.0, 0.0]));
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn checkpoint_rewrites_the_live_file_only_when_dirty() {
         let root = temp_root("dirty");
         let live = root.join("live");
         let index = index(2);
-        index.apply_commit(SequenceNumber::MIN, &[(100, vec![1.0, 0.0])], &[]).unwrap();
+        index.insert_all(&[(100, vec![1.0, 0.0])]).unwrap();
 
         index.checkpoint_to(Some(&live), &root.join("first")).unwrap();
         assert!(!index.dirty.load(Ordering::Acquire));
@@ -380,7 +279,7 @@ mod test {
         assert_eq!(fs::metadata(&live_file).unwrap().modified().unwrap(), written, "clean index reuses the live file");
         assert_eq!(fs::read(root.join("second").join(HOT_SHARD_FILE_NAME)).unwrap(), fs::read(&live_file).unwrap());
 
-        index.apply_commit(SequenceNumber::MIN, &[], &[100]).unwrap();
+        index.insert_all(&[(200, vec![0.0, 1.0])]).unwrap();
         assert!(index.dirty.load(Ordering::Acquire));
         index.checkpoint_to(Some(&live), &root.join("third")).unwrap();
         assert!(!index.dirty.load(Ordering::Acquire));
@@ -396,8 +295,8 @@ mod test {
     #[test]
     fn loaded_index_is_dirty_so_its_first_checkpoint_writes_the_live_file() {
         let root = temp_root("loaded_dirty");
-        index(2).checkpoint_to(None, &root.join(type_dir_name(1))).unwrap();
-        let loaded = PerTypeVectorIndex::load(&root, 1).unwrap();
+        index(2).checkpoint_to(None, &root.join("first")).unwrap();
+        let loaded = PerTypeVectorIndex::load(&root.join("first")).unwrap();
         assert!(loaded.dirty.load(Ordering::Acquire));
 
         let live = root.join("live");

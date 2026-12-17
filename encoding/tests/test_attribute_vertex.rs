@@ -21,7 +21,7 @@ use encoding::{
         },
         type_::{vertex::TypeID, vertex_generator::TypeVertexGenerator},
     },
-    value::{string_bytes::StringBytes, struct_bytes::StructBytes, value::Value},
+    value::{string_bytes::StringBytes, struct_bytes::StructBytes, value::Value, vector_bytes::VectorBytes},
 };
 use resource::{constants::snapshot::BUFFER_KEY_INLINE, profile::CommitProfile};
 use storage::{
@@ -632,6 +632,25 @@ fn hash_bucket_tail_deleted_in_transaction_is_not_reused_by_it() {
         let (_, err) = snapshot_reput.commit(&mut CommitProfile::disabled()).expect_err("Re-put should conflict");
         assert_commit_conflict(err, IsolationConflict::RequireDeletedKey);
     }
+}
+
+#[test]
+fn key_of_a_deleted_vector_is_only_reused_for_the_same_vector() {
+    // The vector index keeps deleted vectors by key, so a colliding vector must not take over the key.
+    let (_tmp_dir, storage) = create_core_storage();
+    let type_id = TypeID::new(0);
+    let generator = ThingVertexGenerator::new_with_hasher(|_bytes| 0);
+    let deleted = vec![1.0, 0.0];
+    let index = |key: u64| (key & 0x7f == 0).then(|| deleted.clone());
+
+    let mut snapshot = storage.clone().open_snapshot_write();
+    let mut tail_of = |vector: &[f32]| {
+        let bytes = VectorBytes::<BUFFER_KEY_INLINE>::build(vector);
+        let vertex = generator.create_attribute_vector(type_id, bytes, &mut snapshot, &index).unwrap();
+        vertex.attribute_id().unwrap_vector().get_hash_disambiguator()
+    };
+    assert_eq!(tail_of(&[0.0, 1.0]), 1);
+    assert_eq!(tail_of(&deleted), 0);
 }
 
 #[test]

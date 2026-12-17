@@ -11,23 +11,29 @@ use std::{
 };
 
 use encoding::{
-    EncodingKeyspace,
+    EncodingKeyspace, Keyable,
     error::EncodingError,
     graph::{
+        Typed,
         definition::{
             definition_key::DefinitionKey, definition_key_generator::DefinitionKeyGenerator, r#struct::StructDefinition,
         },
         type_::{Kind, vertex::TypeVertexEncoding, vertex_generator::TypeVertexGenerator},
     },
     layout::prefix::Prefix,
-    value::{label::Label, value_type::ValueType},
+    value::{
+        label::Label,
+        value_type::{ValueType, VectorIndexStart},
+    },
 };
 use itertools::Itertools;
 use primitive::maybe_owns::MaybeOwns;
 use resource::{constants::encoding::StructFieldIDUInt, profile::StorageCounters};
 use storage::{
     keyspace::KeyspaceSet,
-    snapshot::{PreloadedRangesSnapshot, ReadableSnapshot, WritableSnapshot, iterator::SnapshotIteratorError},
+    snapshot::{
+        PreloadedRangesSnapshot, ReadableSnapshot, WritableSnapshot, iterator::SnapshotIteratorError, write::Write,
+    },
 };
 use type_cache::TypeCache;
 use type_writer::TypeWriter;
@@ -35,6 +41,7 @@ use validation::{commit_time_validation::CommitTimeValidation, operation_time_va
 
 use crate::{
     error::{ConceptReadError, ConceptWriteError},
+    index::vector_index::VectorIndexView,
     thing::thing_manager::ThingManager,
     type_::{
         Capability, Independent, KindAPI, ObjectTypeAPI, Ordering, OwnerAPI, PlayerAPI, TypeAPI, TypeQLSyntax,
@@ -1496,8 +1503,31 @@ impl TypeManager {
             self.unset_owns_unchecked(snapshot, *owns)?;
         }
 
+        if let Some(ValueType::Vector(_)) = attribute_type.get_value_type_without_source(snapshot, self)? {
+            TypeWriter::storage_delete_type_vertex_property::<VectorIndexStart>(snapshot, attribute_type, &[]);
+        }
         self.unset_value_type_unchecked(snapshot, attribute_type)?;
         self.delete_type(snapshot, attribute_type)
+    }
+
+    /// Records every vector type that this transaction created or gave another shape, so that its vectors go into a
+    /// new index from this commit onwards. Compares resolved shapes, because a type can inherit its value type.
+    pub fn record_vector_index_starts(
+        &self,
+        snapshot: &mut impl WritableSnapshot,
+        vector_index: &VectorIndexView,
+    ) -> Result<(), Box<ConceptReadError>> {
+        for attribute_type in self.get_attribute_types(snapshot)? {
+            let value_type = attribute_type.get_value_type_without_source(snapshot, self)?;
+            let Some(ValueType::Vector(shape)) = value_type else { continue };
+            let type_key = attribute_type.vertex().into_storage_key();
+            let created =
+                matches!(snapshot.get_write(type_key.as_reference()), Some(Write::Insert { .. } | Write::Put { .. }));
+            if created || vector_index.get_shape_for_type(attribute_type.vertex().type_id_()) != Some(shape) {
+                TypeWriter::storage_put_type_vertex_property(snapshot, attribute_type, VectorIndexStart(shape));
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn delete_role_type(

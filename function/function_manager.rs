@@ -320,6 +320,7 @@ impl FunctionManager {
                     | Infix::PropertyValueType
                     | Infix::PropertyOrdering
                     | Infix::PropertyRelationTypeIndependent
+                    | Infix::PropertyVectorIndexStart
                     | Infix::PropertyHasOrder
                     | Infix::PropertyLinksOrder => {
                         unreachable!("Retrieved unexpected infixes while reading annotations.")

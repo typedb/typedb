@@ -349,6 +349,12 @@ impl<D: DurabilityClient> TransactionSchema<D> {
             );
         };
         commit_profile.types_validated();
+        if let Err(typedb_source) =
+            self.type_manager.record_vector_index_starts(&mut snapshot, self.thing_manager.vector_index())
+        {
+            let typedb_source = Box::new(ConceptWriteError::ConceptRead { typedb_source });
+            return (profile, Err(ConceptWriteErrorsFirst { typedb_source }));
+        }
 
         let cleanup_intervals = match self.thing_manager.finalise(&mut snapshot, commit_profile.storage_counters()) {
             Ok(compaction) => compaction,
@@ -697,8 +703,6 @@ impl<D: DurabilityClient> CommitIntent for SchemaCommitIntent<D> {
             };
             schema.function_cache = Arc::new(function_cache);
             commit_profile.schema_update_caches_updated();
-
-            database.vector_index.retain_live_types(&schema.type_cache);
         }
 
         // replace statistics

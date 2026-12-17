@@ -182,10 +182,6 @@ pub fn embedding_type_id(database: &Arc<Database<WALClient>>) -> TypeID {
     attribute_type.expect("the embedding type exists").vertex().type_id_()
 }
 
-pub fn set_aside_vector_count(database: &Arc<Database<WALClient>>) -> usize {
-    database.vector_index().latest_version().get_deleted_attributes(embedding_type_id(database)).len()
-}
-
 pub trait Transaction {
     type Snapshot: ReadableSnapshot + fmt::Debug + 'static;
 

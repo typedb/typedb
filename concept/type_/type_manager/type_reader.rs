@@ -631,6 +631,7 @@ impl TypeReader {
                     | Infix::PropertyValueType
                     | Infix::PropertyOrdering
                     | Infix::PropertyRelationTypeIndependent
+                    | Infix::PropertyVectorIndexStart
                     | Infix::PropertyHasOrder
                     | Infix::PropertyLinksOrder => {
                         unreachable!("Retrieved unexpected infixes while reading annotations.")
@@ -733,6 +734,7 @@ impl TypeReader {
                     | Infix::PropertyValueType
                     | Infix::PropertyOrdering
                     | Infix::PropertyRelationTypeIndependent
+                    | Infix::PropertyVectorIndexStart
                     | Infix::PropertyHasOrder
                     | Infix::PropertyLinksOrder => {
                         unreachable!("Retrieved unexpected infixes while reading annotations.")
