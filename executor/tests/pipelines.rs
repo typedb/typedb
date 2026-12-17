@@ -4,8 +4,9 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 
-use std::sync::Arc;
+use std::{collections::HashMap, iter, sync::Arc};
 
+use compiler::VariablePosition;
 use concept::{thing::thing_manager::ThingManager, type_::type_manager::TypeManager};
 use encoding::{
     graph::definition::definition_key_generator::DefinitionKeyGenerator,
@@ -13,9 +14,14 @@ use encoding::{
 };
 use executor::{
     ExecutionInterrupt,
-    pipeline::stage::{ExecutionContext, StageIterator},
+    pipeline::{
+        PipelineExecutionError,
+        stage::{ExecutionContext, StageIterator},
+    },
+    row::MaybeOwnedRow,
 };
 use function::function_manager::FunctionManager;
+use itertools::Either;
 use lending_iterator::LendingIterator;
 use query::{given_rows::GivenRowsSimple, query_cache::QueryCache, query_manager::QueryManager};
 use resource::profile::{CommitProfile, StorageCounters};
@@ -62,6 +68,72 @@ fn setup_common() -> Context {
     let (type_manager, thing_manager) = load_managers(storage.clone(), None);
     let query_manager = QueryManager::new(Some(Arc::new(QueryCache::new())));
     Context { _tmp_dir, storage, type_manager, function_manager, query_manager, thing_manager }
+}
+
+fn run_read_query(
+    context: &Context,
+    query: &str,
+) -> Result<(Vec<MaybeOwnedRow<'static>>, HashMap<String, VariablePosition>), Box<PipelineExecutionError>> {
+    let snapshot = Arc::new(context.storage.clone().open_snapshot_read());
+    let match_ = typeql::parse_query(query).unwrap().into_structure().into_pipeline();
+    let pipeline = context
+        .query_manager
+        .prepare_read_pipeline(
+            snapshot,
+            &context.type_manager,
+            context.thing_manager.clone(),
+            context.function_manager.clone(),
+            &match_,
+            None::<GivenRowsSimple>,
+            query,
+            None,
+        )
+        .unwrap();
+    let rows_positions = pipeline.rows_positions().unwrap().clone();
+    let (iterator, _) = pipeline.into_rows_iterator(ExecutionInterrupt::new_uninterruptible()).unwrap();
+
+    let result: Result<Vec<MaybeOwnedRow<'static>>, Box<PipelineExecutionError>> = iterator
+        .map_static(|row| row.map(|row| row.into_owned()).map_err(|err| err.clone()))
+        .into_iter()
+        .flat_map(|res| match res {
+            Ok(row) => {
+                let multiplicity = row.multiplicity() as usize;
+                Either::Left(iter::repeat_n(Ok(row), multiplicity))
+            }
+            Err(_) => Either::Right(iter::once(res)),
+        })
+        .collect();
+
+    result.map(move |rows| (rows, rows_positions))
+}
+
+fn run_write_query(
+    context: &Context,
+    query: &str,
+) -> Result<(Vec<MaybeOwnedRow<'static>>, HashMap<String, VariablePosition>), Box<PipelineExecutionError>> {
+    let snapshot = context.storage.clone().open_snapshot_write();
+    let query_as_pipeline = typeql::parse_query(query).unwrap().into_structure().into_pipeline();
+    let pipeline = context
+        .query_manager
+        .prepare_write_pipeline(
+            snapshot,
+            &context.type_manager,
+            context.thing_manager.clone(),
+            context.function_manager.clone(),
+            &query_as_pipeline,
+            None::<GivenRowsSimple>,
+            query,
+            None,
+        )
+        .unwrap();
+    let rows_positions = pipeline.rows_positions().unwrap().clone();
+    let (iterator, ExecutionContext { snapshot, .. }) =
+        pipeline.into_rows_iterator(ExecutionInterrupt::new_uninterruptible()).unwrap();
+    let result: Result<Vec<MaybeOwnedRow<'static>>, Box<PipelineExecutionError>> =
+        iterator.map_static(|row| row.map(|row| row.into_owned()).map_err(|err| err.clone())).collect();
+    let snapshot = Arc::into_inner(snapshot).unwrap();
+    snapshot.commit(&mut CommitProfile::disabled()).unwrap();
+    result.map(move |rows| (rows, rows_positions))
 }
 
 #[test]
@@ -626,4 +698,24 @@ fn test_require() {
         assert!(named_outputs.contains_key("age"));
         assert!(named_outputs.contains_key("p"));
     }
+}
+
+#[test]
+fn distinct_after_disjunction() {
+    // Regression against #8062
+    let context = setup_common();
+    run_write_query(&context, r#"insert $p isa person, has name "Alice", has age 1;"#).unwrap();
+
+    let query = r#"
+        match
+            $p isa person;
+            { $p has name $x; } or { $p has age $x; };
+        select $p;
+    "#;
+    let (rows, _positions) = run_read_query(&context, query).unwrap();
+    assert_eq!(rows.len(), 2);
+
+    let query = format!("{query} distinct;");
+    let (rows, _positions) = run_read_query(&context, &query).unwrap();
+    assert_eq!(rows.len(), 1);
 }

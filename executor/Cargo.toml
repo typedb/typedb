@@ -137,6 +137,10 @@
 	path = "tests/execute_relation_index.rs"
 
 [[test]]
+	name = "test_execute_subpatterns"
+	path = "tests/execute_subpatterns.rs"
+
+[[test]]
 	name = "test_functions"
 	path = "tests/execute_function.rs"
 
