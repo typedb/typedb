@@ -106,7 +106,11 @@ impl SystemInfo {
 
         state.disks.refresh(true);
         let disk_info = match self.data_directory.canonicalize() {
-            Ok(path) => state.disks.iter().find(|disk| path.starts_with(disk.mount_point())),
+            Ok(path) => state
+                .disks
+                .iter()
+                .filter(|disk| path.starts_with(disk.mount_point()))
+                .max_by_key(|disk| disk.mount_point().components().count()),
             Err(_) => None,
         };
         if let Some(disk) = disk_info {
