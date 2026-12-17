@@ -8,6 +8,10 @@ use std::borrow::Cow;
 
 use crate::value::value_type::{VectorPrecision, VectorTypeParameters};
 
+/// Cosine similarity sums squared elements in float32, in an order that depends on the kernel.
+/// Half of `f32::MAX` leaves room for its rounding.
+const MAX_SQUARED_NORM: f64 = f32::MAX as f64 / 2.0;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct VectorValue<'a> {
     parameters: VectorTypeParameters,
@@ -18,6 +22,11 @@ impl<'a> VectorValue<'a> {
     pub fn new(elements: Cow<'a, [f32]>, precision: VectorPrecision) -> Option<Self> {
         let length = u16::try_from(elements.len()).ok()?;
         Some(Self { parameters: VectorTypeParameters::new(length, precision), elements })
+    }
+
+    /// False for finite elements whose squared norm would still overflow float32.
+    pub fn squared_norm_fits_float32(elements: &[f32]) -> bool {
+        elements.iter().map(|&element| element as f64 * element as f64).sum::<f64>() <= MAX_SQUARED_NORM
     }
 
     pub fn parameters(&self) -> VectorTypeParameters {

@@ -23,6 +23,7 @@ use encoding::{
         ValueEncodable,
         value::Value,
         value_type::{ValueType, ValueTypeCategory},
+        vector_value::VectorValue,
     },
 };
 use ir::pattern::{ParameterID, constraint::VectorSearch};
@@ -300,6 +301,11 @@ pub(crate) fn resolve_query_vector(
     if vector.iter().any(|element| !element.is_finite()) {
         return Err(Box::new(ConceptReadError::VectorSearchQueryInvalid {
             reason: "it contains a non-finite element".to_owned(),
+        }));
+    }
+    if !VectorValue::squared_norm_fits_float32(&vector) {
+        return Err(Box::new(ConceptReadError::VectorSearchQueryInvalid {
+            reason: "its squared norm overflows float32".to_owned(),
         }));
     }
     if vector.iter().all(|&element| element == 0.0) {

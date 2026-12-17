@@ -11,6 +11,7 @@ use encoding::value::{
     ValueEncodable,
     value::Value,
     value_type::{ValueType, ValueTypeCategory},
+    vector_value::VectorValue,
 };
 use resource::profile::StorageCounters;
 use storage::snapshot::ReadableSnapshot;
@@ -478,6 +479,15 @@ impl OperationTimeValidation {
                     if vector.elements().iter().any(|element| !element.is_finite()) {
                         return Err(Box::new(ConceptWriteError::DataValidation {
                             typedb_source: Box::new(DataValidationError::VectorValueMustBeFinite {
+                                attribute_type: attribute_type
+                                    .get_label(snapshot, thing_manager.type_manager())?
+                                    .clone(),
+                            }),
+                        }));
+                    }
+                    if !VectorValue::squared_norm_fits_float32(vector.elements()) {
+                        return Err(Box::new(ConceptWriteError::DataValidation {
+                            typedb_source: Box::new(DataValidationError::VectorValueNormOverflow {
                                 attribute_type: attribute_type
                                     .get_label(snapshot, thing_manager.type_manager())?
                                     .clone(),
