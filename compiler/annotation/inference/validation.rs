@@ -9,7 +9,7 @@ use answer::variable::Variable;
 use encoding::value::value_type::ValueType;
 use ir::{
     pattern::{Vertex, constraint::Constraint, variable_category::VariableCategory},
-    pipeline::VariableRegistry,
+    pipeline::{VariableRegistry, function_signature::FunctionID},
 };
 use itertools::Itertools;
 
@@ -87,14 +87,19 @@ fn check_non_type_constraints_satisfiable(
         | Constraint::Links(_)
         | Constraint::IndexedRelation(_)
         | Constraint::Has(_)
-        | Constraint::ExpressionBinding(_)
-        | Constraint::FunctionCallBinding(_)
         | Constraint::LinksDeduplication(_)
         | Constraint::DeleteConcepts(_)
         | Constraint::Comparison(_) => true,
 
+        // A builtin (label, iid, ...) only reads variables which a different constraint bound;
+        // a user function can produce things itself.
+        Constraint::FunctionCallBinding(binding) => {
+            !matches!(binding.function_call().function_id(), FunctionID::Builtin(_))
+        }
+
         Constraint::Is(_) // There will be a different thing constraint which bound the variables.
         | Constraint::IsSet(_)  // There will be a different thing constraint which bound the variables.
+        | Constraint::ExpressionBinding(_) // There will be a different thing constraint which bound the variables.
         | Constraint::Kind(_)
         | Constraint::Label(_)
         | Constraint::RoleName(_)
