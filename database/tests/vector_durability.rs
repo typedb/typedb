@@ -387,6 +387,24 @@ fn an_unrelated_schema_change_keeps_the_index() {
     assert_eq!(index_directories(&db_path, lookup_embedding_type_id(&db)).len(), 1);
 }
 
+#[test]
+fn overlapping_checkpoints_all_succeed() {
+    let tmp = create_tmp_storage_dir();
+    let db_path = tmp.join("vector-overlapping-checkpoints");
+    {
+        let db = open_db(&db_path);
+        define_schema(db.clone());
+        insert_vectors(db.clone(), r#"insert $a isa item, has embedding vector([1.0, 0.0, 0.0], "float32");"#);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| (0..5).for_each(|_| db.checkpoint().unwrap()));
+            }
+        });
+    }
+    let db = open_db(&db_path);
+    assert_eq!(search(&db, "[1.0, 0.0, 0.0]"), 1);
+}
+
 /// The sequence numbers in `vector-index/<type id>/`.
 fn index_directories(db_path: &std::path::Path, type_id: TypeID) -> Vec<u64> {
     let type_dir = format!("{:#06x}", u16::from_be_bytes(type_id.to_bytes()));
