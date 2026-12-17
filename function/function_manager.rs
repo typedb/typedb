@@ -123,8 +123,7 @@ impl FunctionManager {
                 .definition_key_generator
                 .create_function(snapshot)
                 .map_err(|source| FunctionError::CreateFunctionEncoding { source })?;
-            let function =
-                SchemaFunction::build(definition_key, FunctionDefinition::build_ref(definition.unparsed.as_str()))?;
+            let function = SchemaFunction::from_parsed(definition_key, definition.clone())?;
             let index_key = NameToFunctionDefinitionIndex::build(function.name().as_str()).into_storage_key();
             let existing = snapshot
                 .get::<BUFFER_VALUE_INLINE>(index_key.as_reference(), StorageCounters::DISABLED)
@@ -210,8 +209,7 @@ impl FunctionManager {
             Ok(None) => Err(FunctionError::FunctionNotFound {}),
             Ok(Some(key)) => Ok(key),
         }?;
-        let functions =
-            [SchemaFunction::build(definition_key, FunctionDefinition::build_ref(definition.unparsed.as_str()))?];
+        let functions = [SchemaFunction::from_parsed(definition_key, definition.clone())?];
         let buffered =
             HashMapFunctionSignatureIndex::build(functions.iter().map(|f| (f.function_id.clone().into(), &f.parsed)));
         let function_index = ReadThroughFunctionSignatureIndex::new(snapshot, self, buffered);

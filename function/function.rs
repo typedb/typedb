@@ -33,6 +33,10 @@ impl<FunctionIDType: FunctionIDAPI> Function<FunctionIDType> {
     pub(crate) fn build(function_id: FunctionIDType, definition: FunctionDefinition) -> Result<Self, FunctionError> {
         let parsed = typeql::parse_definition_function(definition.as_str().as_str())
             .map_err(|source| FunctionError::CommittedFunctionParseError { typedb_source: source })?;
+        Self::from_parsed(function_id, parsed)
+    }
+
+    pub(crate) fn from_parsed(function_id: FunctionIDType, parsed: typeql::Function) -> Result<Self, FunctionError> {
         parsed.signature.ident.as_str_unreserved().map_err(|_| FunctionError::FunctionTranslation {
             typedb_source: FunctionRepresentationError::IllegalKeywordAsIdentifier {
                 identifier: parsed.signature.ident.as_str_unchecked().to_owned(),
