@@ -12,6 +12,9 @@
 
 [dependencies]
 
+	[dependencies.tokio]
+		workspace = true
+
 	[dependencies.tracing]
 		workspace = true
 

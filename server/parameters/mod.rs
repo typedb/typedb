@@ -4,7 +4,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 
-use std::{path::PathBuf, sync::Arc};
+use std::sync::Arc;
 
 use error::typedb_error;
 use options::byte_size::ParseByteSizeError;
@@ -14,7 +14,7 @@ pub mod config;
 
 typedb_error! {
     pub ConfigError(component = "Config", prefix = "CFG") {
-        ErrorReadingConfigFile(1, "Error reading config file '{path:?}'.", path: PathBuf, source: Arc<std::io::Error>),
+        ErrorReadingConfigFile(1, "Error reading config file '{path}'.", path: String, source: Arc<std::io::Error>),
         ErrorParsingYaml(2, "Error parsing YAML config.", source: Arc<serde::de::value::Error>),
         ValidationError(3, "{message}", message: &'static str),
         InvalidByteSize(4, "Invalid value for `{flag}`.", flag: &'static str, source: ParseByteSizeError),

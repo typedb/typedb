@@ -11,7 +11,7 @@ use lending_iterator::{LendingIterator, Peekable, Seekable};
 use resource::profile::StorageCounters;
 
 use crate::{
-    MVCC_KEY_INLINE_SIZE, MVCCKey, MVCCStorage, StorageOperation,
+    MVCCKey, MVCCStorage, MvccKeyByteArray, StorageOperation,
     key_range::KeyRange,
     key_value::{StorageKey, StorageKeyReference},
     keyspace::{IteratorPool, KeyspaceError, KeyspaceId, iterator::KeyspaceRangeIterator},
@@ -27,7 +27,7 @@ pub(crate) struct MVCCRangeIterator {
 
     // The key of the newest visible version seen so far. Versions of a key are adjacent and ordered newest-first, so
     // the versions following it with the same key are older, and hidden. Overwritten in place to avoid per-key copies.
-    last_visible_key: Option<ByteArray<MVCC_KEY_INLINE_SIZE>>,
+    last_visible_key: Option<MvccKeyByteArray>,
 }
 
 impl MVCCRangeIterator {

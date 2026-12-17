@@ -40,7 +40,7 @@ const TEMP_FILE_EXTENSION: &str = "tmp";
 #[derive(Debug, Clone, Copy)]
 pub struct StorageMetadata {
     pub watermark: SequenceNumber,
-    cleanup_sequence_number: Option<SequenceNumber>,
+    pub cleanup_sequence_number: Option<SequenceNumber>,
 }
 
 impl StorageMetadata {

@@ -34,7 +34,7 @@ use isolation_manager::IsolationConflict;
 use iterator::MVCCReadError;
 use keyspace::KeyspaceDeleteError;
 use lending_iterator::LendingIterator;
-use logger::{error, result::ResultExt};
+use logger::result::ResultExt;
 use resource::{
     constants::{
         snapshot::{BUFFER_KEY_INLINE, BUFFER_VALUE_INLINE},
@@ -43,7 +43,8 @@ use resource::{
     profile::{CommitProfile, StorageCounters},
 };
 use rocksdb::WriteBatch;
-use tracing::trace;
+use tracing::{error, trace};
+use versioning::ExtendableVersion;
 
 use crate::{
     durability_client::{DurabilityClient, DurabilityClientError},
@@ -76,6 +77,7 @@ pub mod iterator;
 pub mod key_range;
 pub mod key_value;
 pub mod keyspace;
+pub mod properties;
 pub mod record;
 pub mod recovery;
 pub mod sequence_number;
@@ -446,7 +448,7 @@ impl<Durability> MVCCStorage<Durability> {
         self.keyspaces.get(keyspace_id)
     }
 
-    fn metadata(&self) -> StorageMetadata {
+    pub fn metadata(&self) -> StorageMetadata {
         StorageMetadata::new(
             self.snapshot_watermark(),
             SequenceNumber::new(self.earliest_uncleaned.load(Ordering::Relaxed)),
@@ -648,6 +650,8 @@ impl<Durability> MVCCStorage<Durability> {
         let mut batches =
             BTreeMap::from_iter(self.keyspaces.iter().map(|keyspace| (keyspace.id(), WriteBatch::default())));
 
+        let mut compaction_ranges = BTreeMap::new();
+
         for (prefix, range) in ranges {
             let keyspace_id = prefix.keyspace_id();
             let batch = batches.get_mut(&keyspace_id).unwrap_or_else(|| {
@@ -672,8 +676,19 @@ impl<Durability> MVCCStorage<Durability> {
 
                 if overwritten || deleted {
                     batch.delete(k);
+                    match compaction_ranges.get_mut(&keyspace_id) {
+                        None => {
+                            let key = MvccKeyByteArray::copy(k);
+                            compaction_ranges.insert(keyspace_id, (key.clone(), key));
+                        }
+                        Some((_, end)) => end.set(k),
+                    }
                 }
-                last_seen = Some(Bytes::<MVCC_KEY_INLINE_SIZE>::copy(mvcc_key.key()));
+
+                match &mut last_seen {
+                    None => last_seen = Some(MvccKeyByteArray::copy(mvcc_key.key())),
+                    Some(last_seen) => last_seen.set(mvcc_key.key()),
+                }
             }
         }
 
@@ -681,6 +696,10 @@ impl<Durability> MVCCStorage<Durability> {
             self.get_keyspace(keyspace_id)
                 .write(batch)
                 .map_err(|err| StorageCleanupError::Keyspace { name: self.name.clone(), source: err })?;
+        }
+
+        for (keyspace_id, (start, end)) in compaction_ranges {
+            self.get_keyspace(keyspace_id).compact_range(Some(start), Some(end));
         }
 
         self.earliest_uncleaned.store(cleanup_until.number(), Ordering::Relaxed);
@@ -718,6 +737,9 @@ typedb_error! {
 
         RecoverFromCheckpoint(10, "Failed to recover from checkpoint for database '{name}'.", name: String, typedb_source: CheckpointLoadError),
         RecoverFromDurability(11, "Failed to recover from durability logs for database '{name}'.", name: String, typedb_source: StorageRecoveryError),
+
+        StorageVersionTooOldForServer(12, "The database uses an older storage version ({database_version}) than the server supports ({server_version}).", server_version: ExtendableVersion, database_version: ExtendableVersion),
+        StorageVersionTooNewForServer(13, "The database uses a newer storage version ({database_version}) than the server supports ({server_version}).", server_version: ExtendableVersion, database_version: ExtendableVersion),
     }
 }
 
@@ -770,11 +792,13 @@ typedb_error! {
 
 /// MVCC keys are made of three parts: the [KEY][SEQ][OP]
 pub struct MVCCKey<'bytes> {
-    bytes: Bytes<'bytes, MVCC_KEY_INLINE_SIZE>,
+    bytes: MvccKeyBytes<'bytes>,
 }
 
 // byte array inline size can be adjusted to avoid allocation since these key are often short-lived
 const MVCC_KEY_INLINE_SIZE: usize = 128;
+type MvccKeyBytes<'a> = Bytes<'a, MVCC_KEY_INLINE_SIZE>;
+type MvccKeyByteArray = ByteArray<MVCC_KEY_INLINE_SIZE>;
 
 impl<'bytes> MVCCKey<'bytes> {
     const OPERATION_START_NEGATIVE_OFFSET: usize = StorageOperation::serialised_len();

@@ -197,6 +197,9 @@
 	[dev-dependencies.test_utils]
 		workspace = true
 
+	[dev-dependencies.test_utils_server]
+		workspace = true
+
 	[dev-dependencies.typedb-admin]
 		workspace = true
 
@@ -207,6 +210,10 @@
 [[test]]
 	name = "test_encryption"
 	path = "tests/encryption.rs"
+
+[[test]]
+	name = "test_event_logging"
+	path = "tests/event_logging.rs"
 
 [[test]]
 	name = "test_migration"

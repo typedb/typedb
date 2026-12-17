@@ -102,11 +102,8 @@ impl ExecutionInterrupt {
                 // If lagged, the interrupt has been triggered multiple times.
                 // Once we take that error state, we return the latest
                 Err(TryRecvError::Lagged(_)) => signal.try_recv().ok(),
-                Err(TryRecvError::Closed) => {
-                    unreachable!(
-                        "Unexpected interrupt signal state. They should never be closed before cleaning up the receivers."
-                    )
-                }
+                // The transaction's owner is gone without interrupting: there is nobody left to execute for
+                Err(TryRecvError::Closed) => Some(InterruptType::TransactionClosed),
             },
         }
     }
@@ -134,5 +131,38 @@ impl Provenance {
     pub fn branch_ids(&self) -> impl Iterator<Item = BranchID> + use<> {
         let provenance = self.0;
         (0..64).filter(move |id| 0 != provenance & (1 << id)).map(|id| BranchID(id))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::sync::broadcast;
+
+    use super::{ExecutionInterrupt, InterruptType};
+
+    #[test]
+    fn interrupt_is_checked_without_blocking() {
+        let (sender, receiver) = broadcast::channel(1);
+        let mut interrupt = ExecutionInterrupt::new(receiver);
+        assert!(interrupt.check().is_none());
+        sender.send(InterruptType::TransactionCommitted).unwrap();
+        assert!(matches!(interrupt.check(), Some(InterruptType::TransactionCommitted)));
+        assert!(interrupt.check().is_none());
+    }
+
+    #[test]
+    fn dropped_interrupt_sender_interrupts_as_a_transaction_close() {
+        let (sender, receiver) = broadcast::channel(1);
+        let mut interrupt = ExecutionInterrupt::new(receiver);
+        let mut cloned_interrupt = interrupt.clone();
+        drop(sender);
+        assert!(matches!(interrupt.check(), Some(InterruptType::TransactionClosed)));
+        assert!(matches!(interrupt.check(), Some(InterruptType::TransactionClosed)));
+        assert!(matches!(cloned_interrupt.check(), Some(InterruptType::TransactionClosed)));
+    }
+
+    #[test]
+    fn uninterruptible_execution_is_never_interrupted() {
+        assert!(ExecutionInterrupt::new_uninterruptible().check().is_none());
     }
 }

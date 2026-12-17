@@ -63,6 +63,8 @@ pub mod server {
 
     pub const MAX_CONCURRENT_IMPORTS: usize = 8;
 
+    pub const SHUTDOWN_MESSAGE_TIMEOUT: Duration = Duration::from_secs(1);
+
     // TODO: Maybe we start moving these options to separate crates?
     pub const DEFAULT_PREFETCH_SIZE: usize = 32;
     pub const DEFAULT_SCHEMA_LOCK_ACQUIRE_TIMEOUT_MILLIS: u64 = Duration::from_secs(10).as_millis() as u64;
@@ -164,6 +166,12 @@ pub mod storage {
     pub const WAL_SYNC_INTERVAL_MICROSECONDS: u64 = 1000;
     pub const WATERMARK_WAIT_INTERVAL_MICROSECONDS: u64 = 50;
     pub const COMMIT_WAIT_FOR_FSYNC: bool = true;
+
+    pub const WAL_VERSION_VERSION: u16 = 1;
+    pub const WAL_VERSION_EXTENSION: u16 = 0;
+
+    pub const STORAGE_VERSION_VERSION: u16 = 1;
+    pub const STORAGE_VERSION_EXTENSION: u16 = 0;
 }
 
 pub mod encoding {

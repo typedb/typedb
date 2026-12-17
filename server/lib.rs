@@ -20,14 +20,14 @@ use axum_server::{Handle, tls_rustls::RustlsConfig};
 use concurrency::{TokioTaskSpawner, TokioTaskTracker};
 use database::database_manager::ImportOwnership;
 use futures::future::try_join_all;
-use logger::safe_println;
+use logger::{print_async_timeout, safe_println};
 use rand::prelude::SliceRandom;
 use resource::{
     constants::{
         common::{GB, STUDIO_URL},
         server::{
             DISTRIBUTION_INFO, GRPC_CONNECTION_KEEPALIVE, GRPC_MAX_MESSAGE_SIZE, HTTP_MAX_MESSAGE_SIZE,
-            SERVER_ID_ALPHABET, SERVER_ID_FILE_NAME, SERVER_ID_LENGTH,
+            SERVER_ID_ALPHABET, SERVER_ID_FILE_NAME, SERVER_ID_LENGTH, SHUTDOWN_MESSAGE_TIMEOUT,
         },
     },
     distribution_info::DistributionInfo,
@@ -39,6 +39,7 @@ use tracing::info;
 
 use crate::{
     error::ServerOpenError,
+    event_logging::EventLogger,
     parameters::config::{Config, EncryptionConfig, StorageConfig},
     service::{
         admin::transport::{self, AdminPath},
@@ -49,6 +50,7 @@ use crate::{
 
 pub mod authentication;
 pub mod error;
+pub mod event_logging;
 pub mod parameters;
 pub mod service;
 pub mod state;
@@ -339,13 +341,15 @@ impl Server {
             .status()
             .await
             .map_err(|typedb_source| ServerOpenError::ServerState { typedb_source })?;
-        Self::print_serving_information(&server_status, &config.server.encryption);
+        Self::print_serving_information(&server_status, &config.server.encryption, server_state.event_logger());
         if distribution_info.is_default_distribution() {
             Self::log_ready();
         }
 
         Self::log_hardware_info(config.storage.data_directory);
 
+        // Until this handler is registered, the kernel ends the process on SIGTERM and SIGINT even if its startup
+        // output is blocked. After it, a blocked print must not keep the server from stopping: use `print_async_timeout`
         Self::spawn_shutdown_handler(shutdown_sender);
         try_join_all(servers).await.map(|_| ())
     }
@@ -396,7 +400,7 @@ impl Server {
             .merge(http::typedb_service::HTTPTypeDBService::create_unprotected_router(http_service))
             .layer(http::typedb_service::HTTPTypeDBService::create_cors_layer())
             .layer(axum::extract::DefaultBodyLimit::max(HTTP_MAX_MESSAGE_SIZE))
-            .into_make_service();
+            .into_make_service_with_connect_info::<SocketAddr>();
 
         let shutdown_handle = Handle::new();
         let shutdown_handle_clone = shutdown_handle.clone();
@@ -453,7 +457,11 @@ impl Server {
         }
     }
 
-    pub fn print_serving_information(server_status: &BoxServerStatus, encryption_config: &EncryptionConfig) {
+    pub fn print_serving_information(
+        server_status: &BoxServerStatus,
+        encryption_config: &EncryptionConfig,
+        event_logger: &dyn EventLogger,
+    ) {
         let info = ServingInfo {
             grpc: EndpointInfo {
                 listen: server_status.grpc_listen_address().map(str::to_string),
@@ -475,6 +483,9 @@ impl Server {
             safe_println!("TLS: disabled");
             safe_println!("  WARNING: TLS NOT ENABLED. Credentials are transmitted unencrypted in plaintext.");
             safe_println!("  Drivers must be configured to connect *without TLS*.");
+        }
+        if let Some(description) = event_logger.description() {
+            safe_println!("\n{description}");
         }
 
         let grpc_connect_address =
@@ -550,16 +561,20 @@ impl Server {
     fn spawn_shutdown_handler(shutdown_sender: Sender<()>) {
         tokio::spawn(async move {
             let initial_signal = Self::wait_for_shutdown_signal().await;
-            safe_println!("\nReceived {initial_signal}. Initiating shutdown...");
-            shutdown_sender.send(()).expect("Expected a successful shutdown signal");
-
             tokio::spawn(Self::forced_shutdown_handler());
+
+            print_async_timeout(
+                format!("\nReceived {initial_signal}. Initiating shutdown..."),
+                SHUTDOWN_MESSAGE_TIMEOUT,
+            )
+            .await;
+            shutdown_sender.send(()).expect("Expected a successful shutdown signal");
         });
     }
 
     async fn forced_shutdown_handler() {
         let forced_signal = Self::wait_for_shutdown_signal().await;
-        safe_println!("\nReceived {forced_signal}. Forcing shutdown...");
+        print_async_timeout(format!("\nReceived {forced_signal}. Forcing shutdown..."), SHUTDOWN_MESSAGE_TIMEOUT).await;
         std::process::exit(1);
     }
 

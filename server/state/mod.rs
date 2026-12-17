@@ -27,6 +27,7 @@ pub use self::{
 use crate::{
     authentication::token_manager::TokenManager,
     error::{ArcServerStateError, ServerOpenError},
+    event_logging::{EventLogger, NoopEventLogger},
     parameters::config::{Config, DiagnosticsConfig},
     service::admin::transport::AdminPath,
     status::{LocalServerStatus, PrivateEndpointAddress, PublicEndpointAddress, ServerStatus},
@@ -48,6 +49,7 @@ pub struct ServerState {
     http_listen_address: Option<SocketAddr>,
     admin_endpoint: Option<AdminPath>,
     diagnostics_manager: Arc<DiagnosticsManager>,
+    event_logger: Arc<dyn EventLogger>,
     shutdown_receiver: Receiver<()>,
     background_task_spawner: TokioTaskSpawner,
     _database_diagnostics_updater: IntervalRunner,
@@ -123,6 +125,7 @@ impl ServerState {
             database_operator_override: None,
             transaction_operator_override: None,
             user_operator_override: None,
+            event_logger_override: None,
         })
     }
 
@@ -160,6 +163,10 @@ impl ServerState {
 
     pub fn diagnostics_manager(&self) -> Arc<DiagnosticsManager> {
         self.diagnostics_manager.clone()
+    }
+
+    pub fn event_logger(&self) -> &dyn EventLogger {
+        &*self.event_logger
     }
 
     pub fn shutdown_receiver(&self) -> Receiver<()> {
@@ -299,6 +306,7 @@ pub struct ServerStateBuilder {
     database_operator_override: Option<Arc<dyn DatabaseOperator>>,
     transaction_operator_override: Option<Arc<dyn TransactionOperator>>,
     user_operator_override: Option<Arc<dyn UserOperator>>,
+    event_logger_override: Option<Arc<dyn EventLogger>>,
 }
 
 impl ServerStateBuilder {
@@ -338,6 +346,11 @@ impl ServerStateBuilder {
         self
     }
 
+    pub fn event_logger(mut self, event_logger: Arc<dyn EventLogger>) -> Self {
+        self.event_logger_override = Some(event_logger);
+        self
+    }
+
     pub fn build(self) -> ServerState {
         let server_operator =
             self.server_operator_override.unwrap_or_else(|| Arc::new(LocalServerOperator::new(self.server_status)));
@@ -364,6 +377,7 @@ impl ServerStateBuilder {
             http_listen_address: self.http_listen_address,
             admin_endpoint: self.admin_endpoint,
             diagnostics_manager: self.diagnostics_manager,
+            event_logger: self.event_logger_override.unwrap_or_else(|| Arc::new(NoopEventLogger)),
             shutdown_receiver: self.shutdown_receiver,
             background_task_spawner: self.background_task_spawner,
             _database_diagnostics_updater: self.database_diagnostics_updater,

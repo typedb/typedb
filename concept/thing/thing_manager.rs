@@ -2195,12 +2195,12 @@ impl ThingManager {
     ) -> Result<CleanupIntervals, Vec<ConceptWriteError>> {
         self.validate_cardinalities(snapshot, storage_counters.clone())?;
 
+        self.cleanup_relations(snapshot, storage_counters.clone()).map_err(|err| vec![*err])?;
         // For immutable schema, the indices are updated at operation time
         if !Snapshot::IMMUTABLE_SCHEMA {
             self.update_relation_indices_on_schema_commit(snapshot, storage_counters.clone())
                 .map_err(|err| vec![*err])?;
         }
-        self.cleanup_relations(snapshot, storage_counters.clone()).map_err(|err| vec![*err])?;
         self.cleanup_attributes(snapshot, storage_counters.clone()).map_err(|err| vec![*err])?;
 
         self.finalise_storage_writes(snapshot)
