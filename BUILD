@@ -152,6 +152,16 @@ pkg_zip(
     target_compatible_with = constraint_win_x86_64,
 )
 
+pkg_zip(
+    name = "assemble-server-windows-arm64-zip",
+    srcs = [":package-typedb-server"],
+    package_dir = "typedb-server-windows-arm64-{version}",
+    out = "typedb-server-windows-arm64.zip",
+    package_variables = ":server-version-vars",
+    visibility = ["//tests/assembly:__subpackages__", "//admin:__pkg__"],
+    target_compatible_with = constraint_win_arm64,
+)
+
 # package with console included.
 select_file(
     name = "console-binary-only",
