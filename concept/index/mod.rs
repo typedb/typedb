@@ -5,4 +5,5 @@
  */
 
 mod per_type_vector_index;
+mod per_type_vector_index_for_sequence;
 pub mod vector_index;

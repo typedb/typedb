@@ -1,0 +1,286 @@
+/*
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/.
+ */
+
+use std::{
+    fs,
+    fs::File,
+    io,
+    path::Path,
+    sync::{
+        RwLock,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+use encoding::value::value_type::{VectorPrecision, VectorTypeParameters};
+use usearch::{Index, IndexOptions, MetricKind, ScalarKind};
+
+use super::vector_index::VectorIndexError;
+
+/// The vectors inserted into a type while it had one shape. Vectors are only ever added: a deleted one stays, and the
+/// transaction's snapshot decides whether it is visible.
+pub(super) struct PerTypeVectorIndexForSequence {
+    hot_shard: RwLock<Index>,
+    dirty: AtomicBool,
+    shape: VectorTypeParameters,
+}
+
+impl PerTypeVectorIndexForSequence {
+    pub(super) fn create(shape: VectorTypeParameters) -> Result<Self, VectorIndexError> {
+        let dimensions = shape.length as usize;
+        let options = IndexOptions {
+            dimensions,
+            metric: MetricKind::Cos,
+            quantization: match shape.precision {
+                VectorPrecision::Float32 => ScalarKind::F32,
+            },
+            connectivity: 0,
+            expansion_add: 0,
+            expansion_search: 0,
+            multi: false,
+        };
+        let index = usearch::new_index(&options)
+            .map_err(|err| VectorIndexError::IndexCreate { dimensions, reason: err.to_string() })?;
+        Ok(Self { hot_shard: RwLock::new(index), dirty: AtomicBool::new(true), shape })
+    }
+
+    /// Loads the index file in `dir`; its dimensions and metric come from the file's header.
+    pub(super) fn load(dir: &Path) -> io::Result<Self> {
+        let path = dir.join(HOT_SHARD_FILE_NAME);
+        let index = Index::restore(path.to_str().unwrap()).map_err(|err| {
+            io::Error::new(io::ErrorKind::InvalidData, format!("failed to load vector index {path:?}: {err}"))
+        })?;
+        let shape = VectorTypeParameters::new(index.dimensions() as u16, VectorPrecision::Float32);
+        Ok(Self { hot_shard: RwLock::new(index), dirty: AtomicBool::new(true), shape })
+    }
+
+    pub(super) fn get_value(&self, key: u64) -> Option<Vec<f32>> {
+        let index = self.hot_shard.read().unwrap();
+        let mut buffer = vec![0.0f32; index.dimensions()];
+        let found = index.get(key, &mut buffer).unwrap_or_else(|err| panic!("failed to read vector from index: {err}"));
+        (found > 0).then_some(buffer)
+    }
+
+    pub(super) fn search_by_approximate_nearest_neighbour(
+        &self,
+        reference_point: &[f32],
+        count: usize,
+    ) -> Vec<(u64, f32)> {
+        let matches = self.hot_shard.read().unwrap().search(reference_point, count);
+        let matches = matches.or_else(|_| self.hot_shard.write().unwrap().search(reference_point, count));
+        let matches = matches.unwrap_or_else(|err| panic!("vector index search failed: {err}"));
+        matches.keys.into_iter().zip(matches.distances).collect()
+    }
+
+    pub(super) fn get_count(&self) -> usize {
+        self.hot_shard.read().unwrap().size()
+    }
+
+    pub(super) fn insert_all(&self, vectors: &[(u64, Vec<f32>)]) -> Result<(), VectorIndexError> {
+        let index = self.hot_shard.write().unwrap();
+        for (key, vector) in vectors {
+            self.insert(&index, *key, vector)?;
+        }
+        Ok(())
+    }
+
+    fn insert(&self, index: &Index, key: u64, vector: &[f32]) -> Result<(), VectorIndexError> {
+        if index.contains(key) {
+            return Ok(());
+        }
+        Self::check_dimensions(self.shape, vector.len())?;
+        if index.size() >= index.capacity() {
+            index
+                .reserve((index.capacity() * 2).max(1024))
+                .map_err(|err| VectorIndexError::IndexGrow { reason: err.to_string() })?;
+        }
+        index.add(key, vector).map_err(|err| VectorIndexError::IndexInsert { reason: err.to_string() })?;
+        self.dirty.store(true, Ordering::Release);
+        Ok(())
+    }
+
+    pub(super) fn reserve(&self, additional: usize) -> Result<(), VectorIndexError> {
+        {
+            let index = self.hot_shard.read().unwrap();
+            if index.size() + additional <= index.capacity() {
+                return Ok(());
+            }
+        }
+        let index = self.hot_shard.write().unwrap();
+        let required = index.size() + additional;
+        if required > index.capacity() {
+            index
+                .reserve((index.capacity() * 2).max(1024).max(required))
+                .map_err(|err| VectorIndexError::IndexGrow { reason: err.to_string() })?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn get_shape(&self) -> VectorTypeParameters {
+        self.shape
+    }
+
+    pub(super) fn checkpoint_to(&self, directory: Option<&Path>, checkpoint_dir: &Path) -> io::Result<()> {
+        fs::create_dir_all(checkpoint_dir)?;
+        let checkpoint_file = checkpoint_dir.join(HOT_SHARD_FILE_NAME);
+        match directory {
+            Some(directory) => {
+                fs::create_dir_all(directory)?;
+                let file = directory.join(HOT_SHARD_FILE_NAME);
+                if self.dirty.swap(false, Ordering::Acquire) {
+                    if let Err(error) = self.write_file(&file) {
+                        self.dirty.store(true, Ordering::Release);
+                        return Err(error);
+                    }
+                }
+                fs::hard_link(&file, &checkpoint_file).or_else(|_| fs::copy(&file, &checkpoint_file).map(|_| ()))?;
+                durability::sync_directory(checkpoint_dir)
+            }
+            None => self.write_file(&checkpoint_file),
+        }
+    }
+
+    fn write_file(&self, target: &Path) -> io::Result<()> {
+        let staging = target.with_extension("tmp");
+        let index = self.hot_shard.read().unwrap();
+        index
+            .save(staging.to_str().unwrap())
+            .map_err(|err| io::Error::other(format!("failed to save vector index {target:?}: {err}")))?;
+        File::options().write(true).open(&staging)?.sync_all()?;
+        fs::rename(&staging, target)?;
+        durability::sync_directory(target.parent().unwrap())?;
+        Ok(())
+    }
+
+    pub(super) fn check_dimensions(shape: VectorTypeParameters, dimensions: usize) -> Result<(), VectorIndexError> {
+        let index_dimensions = shape.length as usize;
+        if index_dimensions != dimensions {
+            return Err(VectorIndexError::DimensionMismatch { index_dimensions, vector_dimensions: dimensions });
+        }
+        Ok(())
+    }
+}
+
+pub(super) const HOT_SHARD_FILE_NAME: &str = "hot.usearch";
+
+#[cfg(test)]
+mod test {
+    use std::path::PathBuf;
+
+    use super::*;
+
+    fn index(dimensions: u16) -> PerTypeVectorIndexForSequence {
+        PerTypeVectorIndexForSequence::create(VectorTypeParameters::new(dimensions, VectorPrecision::Float32)).unwrap()
+    }
+
+    fn temp_root(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("per_type_vector_index_{name}_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        root
+    }
+
+    #[test]
+    fn insert_then_get_search_and_count() {
+        let index = index(3);
+        index.insert_all(&[(100, vec![1.0, 0.0, 0.0]), (200, vec![0.0, 1.0, 0.0])]).unwrap();
+
+        assert_eq!(index.get_value(100), Some(vec![1.0, 0.0, 0.0]));
+        assert_eq!(index.get_value(300), None);
+        assert_eq!(index.get_count(), 2);
+        let results = index.search_by_approximate_nearest_neighbour(&[0.9, 0.1, 0.0], 2);
+        assert_eq!(results.iter().map(|(key, _)| *key).collect::<Vec<_>>(), vec![100, 200]);
+    }
+
+    #[test]
+    fn insert_of_an_existing_key_is_a_no_op() {
+        let index = index(2);
+        index.insert_all(&[(100, vec![1.0, 0.0])]).unwrap();
+        index.insert_all(&[(100, vec![1.0, 0.0])]).unwrap();
+        assert_eq!(index.get_count(), 1);
+    }
+
+    #[test]
+    fn insert_with_mismatched_dimensions_is_rejected() {
+        let index = index(3);
+        assert!(index.insert_all(&[(100, vec![1.0, 0.0])]).is_err());
+        assert_eq!(index.get_count(), 0);
+        assert_eq!(index.get_value(100), None);
+    }
+
+    #[test]
+    fn checkpoint_then_load_roundtrip() {
+        let root = temp_root("roundtrip");
+        let index = index(2);
+        index.insert_all(&[(100, vec![1.0, 0.0]), (200, vec![0.0, 1.0])]).unwrap();
+        index.checkpoint_to(None, &root).unwrap();
+
+        let loaded = PerTypeVectorIndexForSequence::load(&root).unwrap();
+        assert_eq!(loaded.get_shape(), index.get_shape());
+        assert_eq!(loaded.get_count(), 2);
+        assert_eq!(loaded.get_value(200), Some(vec![0.0, 1.0]));
+        assert_eq!(loaded.search_by_approximate_nearest_neighbour(&[1.0, 0.0], 1)[0].0, 100);
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn empty_index_roundtrips_and_accepts_vectors() {
+        let root = temp_root("empty");
+        index(2).checkpoint_to(None, &root).unwrap();
+
+        let loaded = PerTypeVectorIndexForSequence::load(&root).unwrap();
+        assert_eq!(loaded.get_shape(), VectorTypeParameters::new(2, VectorPrecision::Float32));
+        assert_eq!(loaded.get_count(), 0);
+        assert_eq!(loaded.get_value(100), None);
+        loaded.insert_all(&[(100, vec![1.0, 0.0])]).unwrap();
+        assert_eq!(loaded.get_value(100), Some(vec![1.0, 0.0]));
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn checkpoint_rewrites_the_live_file_only_when_dirty() {
+        let root = temp_root("dirty");
+        let directory = root.join("live");
+        let index = index(2);
+        index.insert_all(&[(100, vec![1.0, 0.0])]).unwrap();
+
+        index.checkpoint_to(Some(&directory), &root.join("first")).unwrap();
+        assert!(!index.dirty.load(Ordering::Acquire));
+        let file = directory.join(HOT_SHARD_FILE_NAME);
+        let written = fs::metadata(&file).unwrap().modified().unwrap();
+
+        index.checkpoint_to(Some(&directory), &root.join("second")).unwrap();
+        assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), written, "clean index reuses the live file");
+        assert_eq!(fs::read(root.join("second").join(HOT_SHARD_FILE_NAME)).unwrap(), fs::read(&file).unwrap());
+
+        index.insert_all(&[(200, vec![0.0, 1.0])]).unwrap();
+        assert!(index.dirty.load(Ordering::Acquire));
+        index.checkpoint_to(Some(&directory), &root.join("third")).unwrap();
+        assert!(!index.dirty.load(Ordering::Acquire));
+        assert_ne!(
+            fs::read(root.join("third").join(HOT_SHARD_FILE_NAME)).unwrap(),
+            fs::read(root.join("second").join(HOT_SHARD_FILE_NAME)).unwrap(),
+            "dirty index rewrites the live file"
+        );
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn loaded_index_is_dirty_so_its_first_checkpoint_writes_the_live_file() {
+        let root = temp_root("loaded_dirty");
+        index(2).checkpoint_to(None, &root.join("first")).unwrap();
+        let loaded = PerTypeVectorIndexForSequence::load(&root.join("first")).unwrap();
+        assert!(loaded.dirty.load(Ordering::Acquire));
+
+        let directory = root.join("live");
+        loaded.checkpoint_to(Some(&directory), &root.join("next")).unwrap();
+        assert!(directory.join(HOT_SHARD_FILE_NAME).exists());
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+}

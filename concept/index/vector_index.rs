@@ -5,7 +5,7 @@
  */
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::HashMap,
     error::Error,
     fmt, fs,
     fs::File,
@@ -41,19 +41,13 @@ use storage::{
     snapshot::{buffer::OperationsBuffer, write::Write as StorageWrite},
 };
 
-use super::per_type_vector_index::{
-    PerTypeVectorIndex, check_dimensions, invalid_data, parse_type_dir_name, type_dir_name,
-};
+use super::per_type_vector_index::PerTypeVectorIndex;
 use crate::thing::{ThingAPI, attribute::Attribute};
-
-/// Each type's indexes, by the sequence number of the commit that started them. A type starts a new index when it is
-/// created or its shape changes; both require it to have no instances, so a snapshot only ever needs one of them.
-type IndexesByType = HashMap<TypeID, BTreeMap<SequenceNumber, Arc<PerTypeVectorIndex>>>;
 
 #[derive(Default)]
 pub struct VectorIndex {
-    indexes: RwLock<IndexesByType>,
-    live_directory: Option<PathBuf>,
+    directory: Option<PathBuf>,
+    indices: RwLock<HashMap<TypeID, PerTypeVectorIndex>>,
 }
 
 impl VectorIndex {
@@ -61,11 +55,11 @@ impl VectorIndex {
         Self::default()
     }
 
-    pub fn create(live_directory: PathBuf) -> Self {
-        Self { live_directory: Some(live_directory), ..Self::new() }
+    pub fn create(directory: PathBuf) -> Self {
+        Self { directory: Some(directory), ..Self::new() }
     }
 
-    pub fn load(checkpoint: Option<&CheckpointReader>, live_directory: PathBuf) -> Result<Self, CheckpointLoadError> {
+    pub fn load(checkpoint: Option<&CheckpointReader>, directory: PathBuf) -> Result<Self, CheckpointLoadError> {
         let index = match checkpoint {
             Some(reader) => match reader.get_additional_data::<Self>() {
                 Ok(index) => index,
@@ -75,30 +69,31 @@ impl VectorIndex {
             None => Self::new(),
         };
         // The next checkpoint writes every live file again, so whatever is left from before the restart is unused.
-        match fs::remove_dir_all(&live_directory) {
+        match fs::remove_dir_all(&directory) {
             Err(err) if err.kind() != io::ErrorKind::NotFound => {
                 return Err(CheckpointLoadError::AdditionalDataIO {
                     name: Self::NAME.to_owned(),
                     source: Arc::new(err),
                 });
             }
-            _ => Ok(Self { live_directory: Some(live_directory), ..index }),
+            _ => Ok(Self { directory: Some(directory), ..index }),
         }
     }
 
-    /// The index that a transaction opened at `opened_at` reads: the last one started at or before that.
-    fn get_index_for_type(&self, type_id: TypeID, opened_at: SequenceNumber) -> Option<Arc<PerTypeVectorIndex>> {
-        let indexes = self.indexes.read().unwrap();
-        indexes.get(&type_id)?.range(..=opened_at).next_back().map(|(_, index)| index.clone())
+    /// A type that has no index yet gets an empty one.
+    fn get_index_for_type(&self, type_id: TypeID) -> PerTypeVectorIndex {
+        // Copied, so that using the index doesn't hold the lock.
+        let indices = self.indices.read().unwrap();
+        indices.get(&type_id).cloned().unwrap_or_else(|| PerTypeVectorIndex::new(type_id))
     }
 
     pub fn get_shape_for_type(&self, type_id: TypeID, opened_at: SequenceNumber) -> Option<VectorTypeParameters> {
-        self.get_index_for_type(type_id, opened_at).map(|index| index.get_shape())
+        self.get_index_for_type(type_id).get_shape(opened_at)
     }
 
     /// Counts every vector in the type's index, including deleted ones.
     pub fn get_count_for_type(&self, type_id: TypeID, opened_at: SequenceNumber) -> usize {
-        self.get_index_for_type(type_id, opened_at).map_or(0, |index| index.get_count())
+        self.get_index_for_type(type_id).get_count(opened_at)
     }
 
     /// The results may include vectors that are deleted or too recent: the caller checks them against its snapshot.
@@ -109,9 +104,8 @@ impl VectorIndex {
         count: usize,
         opened_at: SequenceNumber,
     ) -> Vec<(Attribute, f32)> {
-        let Some(index) = self.get_index_for_type(type_id, opened_at) else { return Vec::new() };
-        index
-            .search_by_approximate_nearest_neighbour(reference_point, count)
+        self.get_index_for_type(type_id)
+            .search_by_approximate_nearest_neighbour(reference_point, count, opened_at)
             .into_iter()
             .map(|(key, distance)| {
                 let id = AttributeID::Vector(VectorAttributeID::from_type_vector_index_key(key));
@@ -126,7 +120,7 @@ impl VectorIndex {
     }
 
     pub fn get_value_by_key(&self, type_id: TypeID, key: u64, opened_at: SequenceNumber) -> Option<Vec<f32>> {
-        self.get_index_for_type(type_id, opened_at)?.get_value(key)
+        self.get_index_for_type(type_id).get_value(key, opened_at)
     }
 
     fn start_index_for_type(
@@ -135,27 +129,72 @@ impl VectorIndex {
         start: SequenceNumber,
         shape: VectorTypeParameters,
     ) -> Result<(), VectorIndexError> {
-        let mut indexes = self.indexes.write().unwrap();
-        let by_start = indexes.entry(type_id).or_default();
-        // Recovery replays commits that the checkpoint may already contain.
-        if !by_start.contains_key(&start) {
-            by_start.insert(start, Arc::new(PerTypeVectorIndex::create(shape)?));
-        }
-        Ok(())
-    }
-
-    /// The index that a commit at `sequence_number` inserts into.
-    fn get_index_for_insert(
-        &self,
-        type_id: TypeID,
-        sequence_number: SequenceNumber,
-    ) -> Result<Arc<PerTypeVectorIndex>, VectorIndexError> {
-        self.get_index_for_type(type_id, sequence_number)
-            .ok_or_else(|| VectorIndexError::IndexMissing { type_id: format!("{type_id:?}") })
+        let mut indices = self.indices.write().unwrap();
+        indices.entry(type_id).or_insert_with(|| PerTypeVectorIndex::new(type_id)).start(start, shape)
     }
 
     pub fn clear(&self) {
-        self.indexes.write().unwrap().clear();
+        self.indices.write().unwrap().clear();
+    }
+
+    fn started_indices(operations: &OperationsBuffer) -> impl Iterator<Item = (TypeID, VectorTypeParameters)> + '_ {
+        let prefix = TypeVertexProperty::build_prefix();
+        let type_properties = (Bound::Included(prefix.bytes()), Bound::Unbounded);
+        operations
+            .writes_in(prefix.keyspace_id())
+            .writes()
+            .range::<[u8], _>(type_properties)
+            .map_while(|(key, write)| Some((TypeVertexProperty::try_decode(key)?, write)))
+            .filter(|(property, _)| property.infix() == VectorIndexStart::INFIX)
+            .filter_map(|(property, write)| {
+                let VectorIndexStart(shape) = VectorIndexStart::from_key_value_bytes(&[], Self::written_value(write)?);
+                Some((property.type_vertex().type_id_(), shape))
+            })
+    }
+
+    fn inserted_vectors(
+        operations: &OperationsBuffer,
+    ) -> impl Iterator<Item = (AttributeVertex, &ByteArray<BUFFER_VALUE_INLINE>)> + '_ {
+        let keyspace = AttributeVertex::keyspace_for_category(ValueTypeCategory::Vector);
+        operations
+            .writes_in(keyspace.id())
+            .writes()
+            .iter()
+            .filter(move |(key, _)| AttributeVertex::is_vector_attribute_vertex(keyspace.id(), key))
+            .filter_map(|(key, write)| Some((AttributeVertex::decode(key), Self::written_value(write)?)))
+    }
+
+    fn written_value(write: &StorageWrite) -> Option<&ByteArray<BUFFER_VALUE_INLINE>> {
+        match write {
+            StorageWrite::Insert { value } | StorageWrite::Put { value, .. } => Some(value),
+            StorageWrite::Delete { .. } => None,
+        }
+    }
+
+    fn type_dir_name(type_id: u16) -> String {
+        format!("{type_id:#06x}")
+    }
+
+    fn parse_type_dir_name(name: &str) -> Option<u16> {
+        name.strip_prefix("0x").and_then(|hex| u16::from_str_radix(hex, 16).ok())
+    }
+
+    fn write_format_version(dir: &Path) -> io::Result<()> {
+        let mut file = File::create(dir.join(FORMAT_VERSION_FILE_NAME))?;
+        file.write_all(format!("{FORMAT_VERSION}\n").as_bytes())?;
+        file.sync_all()?;
+        durability::sync_directory(dir)
+    }
+
+    fn check_format_version(dir: &Path) -> io::Result<()> {
+        let version = fs::read_to_string(dir.join(FORMAT_VERSION_FILE_NAME))?;
+        match version.trim().parse::<u32>() {
+            Ok(FORMAT_VERSION) => Ok(()),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("unsupported vector index format version: '{}'", version.trim()),
+            )),
+        }
     }
 }
 
@@ -165,23 +204,24 @@ impl SecondaryStore for VectorIndex {
     }
 
     fn validate_commit(&self, operations: &OperationsBuffer) -> Result<(), Box<dyn Error + Send + Sync>> {
-        let started: HashMap<TypeID, VectorTypeParameters> = started_indexes(operations).collect();
+        let started: HashMap<TypeID, VectorTypeParameters> = Self::started_indices(operations).collect();
         let mut vector_counts: HashMap<TypeID, usize> = HashMap::new();
-        for (vertex, value) in inserted_vectors(operations) {
+        for (vertex, value) in Self::inserted_vectors(operations) {
             if value.is_empty() {
                 return Err(Box::new(VectorIndexError::CommittedWithoutValue { vertex: format!("{vertex:?}") }));
             }
             let type_id = vertex.type_id_();
             let shape = match started.get(&type_id) {
                 Some(&shape) => shape,
-                None => self.get_index_for_insert(type_id, SequenceNumber::MAX)?.get_shape(),
+                None => self.get_index_for_type(type_id).get_shape_for_insert(SequenceNumber::MAX)?,
             };
-            check_dimensions(shape, VectorBytes::<BUFFER_VALUE_INLINE>::new(Bytes::Reference(value)).dimensions())?;
+            let dimensions = VectorBytes::<BUFFER_VALUE_INLINE>::new(Bytes::Reference(value)).dimensions();
+            PerTypeVectorIndex::check_dimensions(shape, dimensions)?;
             *vector_counts.entry(type_id).or_default() += 1;
         }
         for (type_id, count) in vector_counts {
             if !started.contains_key(&type_id) {
-                self.get_index_for_insert(type_id, SequenceNumber::MAX)?.reserve(count)?;
+                self.get_index_for_type(type_id).reserve(SequenceNumber::MAX, count)?;
             }
         }
         Ok(())
@@ -192,53 +232,19 @@ impl SecondaryStore for VectorIndex {
         sequence_number: SequenceNumber,
         operations: &OperationsBuffer,
     ) -> Result<(), Box<dyn Error + Send + Sync>> {
-        for (type_id, shape) in started_indexes(operations) {
+        for (type_id, shape) in Self::started_indices(operations) {
             self.start_index_for_type(type_id, sequence_number, shape)?;
         }
         let mut inserts_by_type: HashMap<TypeID, Vec<(u64, Vec<f32>)>> = HashMap::new();
-        for (vertex, value) in inserted_vectors(operations) {
+        for (vertex, value) in Self::inserted_vectors(operations) {
             let key = vertex.attribute_id().unwrap_vector().as_type_vector_index_key();
             let vector = VectorBytes::new(Bytes::<BUFFER_VALUE_INLINE>::Reference(value)).as_vector();
             inserts_by_type.entry(vertex.type_id_()).or_default().push((key, vector));
         }
         for (type_id, inserts) in inserts_by_type {
-            self.get_index_for_insert(type_id, sequence_number)?.insert_all(&inserts)?;
+            self.get_index_for_type(type_id).insert_all(sequence_number, &inserts)?;
         }
         Ok(())
-    }
-}
-
-fn started_indexes(operations: &OperationsBuffer) -> impl Iterator<Item = (TypeID, VectorTypeParameters)> + '_ {
-    let prefix = TypeVertexProperty::build_prefix();
-    let type_properties = (Bound::Included(prefix.bytes()), Bound::Unbounded);
-    operations
-        .writes_in(prefix.keyspace_id())
-        .writes()
-        .range::<[u8], _>(type_properties)
-        .map_while(|(key, write)| Some((TypeVertexProperty::try_decode(key)?, write)))
-        .filter(|(property, _)| property.infix() == VectorIndexStart::INFIX)
-        .filter_map(|(property, write)| {
-            let VectorIndexStart(shape) = VectorIndexStart::from_key_value_bytes(&[], written_value(write)?);
-            Some((property.type_vertex().type_id_(), shape))
-        })
-}
-
-fn inserted_vectors(
-    operations: &OperationsBuffer,
-) -> impl Iterator<Item = (AttributeVertex, &ByteArray<BUFFER_VALUE_INLINE>)> + '_ {
-    let keyspace = AttributeVertex::keyspace_for_category(ValueTypeCategory::Vector);
-    operations
-        .writes_in(keyspace.id())
-        .writes()
-        .iter()
-        .filter(move |(key, _)| AttributeVertex::is_vector_attribute_vertex(keyspace.id(), key))
-        .filter_map(|(key, write)| Some((AttributeVertex::decode(key), written_value(write)?)))
-}
-
-fn written_value(write: &StorageWrite) -> Option<&ByteArray<BUFFER_VALUE_INLINE>> {
-    match write {
-        StorageWrite::Insert { value } | StorageWrite::Put { value, .. } => Some(value),
-        StorageWrite::Delete { .. } => None,
     }
 }
 
@@ -248,40 +254,26 @@ impl CheckpointAdditionalData for VectorIndex {
     fn save_to_path(&self, path: &Path) -> io::Result<()> {
         fs::create_dir_all(path)?;
         // Copied, so that writing the files doesn't hold the lock.
-        let indexes = self.indexes.read().unwrap().clone();
-        for (type_id, by_start) in &indexes {
-            let type_dir = PathBuf::from(type_dir_name(u16::from_be_bytes(type_id.to_bytes())));
-            for (start, index) in by_start {
-                let dir = type_dir.join(start.number().to_string());
-                let live_dir = self.live_directory.as_ref().map(|live| live.join(&dir));
-                index.checkpoint_to(live_dir.as_deref(), &path.join(&dir))?;
-            }
-            durability::sync_directory(path.join(type_dir))?;
+        let indices = self.indices.read().unwrap().clone();
+        for (type_id, index) in &indices {
+            let type_dir = Self::type_dir_name(u16::from_be_bytes(type_id.to_bytes()));
+            let directory = self.directory.as_ref().map(|directory| directory.join(&type_dir));
+            index.checkpoint_to(directory.as_deref(), &path.join(&type_dir))?;
         }
-        write_format_version(path)
+        Self::write_format_version(path)
     }
 
     fn load_from_path(dir: &Path) -> io::Result<Self> {
-        check_format_version(dir)?;
-        let mut indexes = IndexesByType::new();
+        Self::check_format_version(dir)?;
+        let mut indices = HashMap::new();
         for entry in fs::read_dir(dir)? {
             let entry = entry?;
-            let Some(type_id) = entry.file_name().to_str().and_then(parse_type_dir_name) else { continue };
-            let by_start = load_indexes_of_type(&entry.path())?;
-            indexes.insert(TypeID::decode(type_id.to_be_bytes()), by_start);
+            let Some(type_id) = entry.file_name().to_str().and_then(Self::parse_type_dir_name) else { continue };
+            let type_id = TypeID::decode(type_id.to_be_bytes());
+            indices.insert(type_id, PerTypeVectorIndex::load(type_id, &entry.path())?);
         }
-        Ok(Self { indexes: RwLock::new(indexes), live_directory: None })
+        Ok(Self { indices: RwLock::new(indices), directory: None })
     }
-}
-
-fn load_indexes_of_type(type_dir: &Path) -> io::Result<BTreeMap<SequenceNumber, Arc<PerTypeVectorIndex>>> {
-    let mut by_start = BTreeMap::new();
-    for entry in fs::read_dir(type_dir)? {
-        let entry = entry?;
-        let Some(start) = entry.file_name().to_str().and_then(|name| name.parse::<u64>().ok()) else { continue };
-        by_start.insert(SequenceNumber::new(start), Arc::new(PerTypeVectorIndex::load(&entry.path())?));
-    }
-    Ok(by_start)
 }
 
 const FORMAT_VERSION_FILE_NAME: &str = "VERSION";
@@ -289,30 +281,11 @@ const FORMAT_VERSION_FILE_NAME: &str = "VERSION";
 /// Bumped whenever the checkpoint layout changes: a checkpoint is only loaded by a TypeDB with the same version.
 const FORMAT_VERSION: u32 = 2;
 
-fn write_format_version(dir: &Path) -> io::Result<()> {
-    let mut file = File::create(dir.join(FORMAT_VERSION_FILE_NAME))?;
-    file.write_all(format!("{FORMAT_VERSION}\n").as_bytes())?;
-    file.sync_all()?;
-    durability::sync_directory(dir)
-}
-
-fn check_format_version(dir: &Path) -> io::Result<()> {
-    let version = fs::read_to_string(dir.join(FORMAT_VERSION_FILE_NAME))?;
-    match version.trim().parse::<u32>() {
-        Ok(FORMAT_VERSION) => Ok(()),
-        _ => Err(invalid_data(format!("unsupported vector index format version: '{}'", version.trim()))),
-    }
-}
-
 impl Error for VectorIndexError {}
 
 impl fmt::Debug for VectorIndex {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let indexes = self.indexes.read().unwrap();
-        let counts = indexes.iter().flat_map(|(type_id, by_start)| {
-            by_start.iter().map(move |(start, index)| ((type_id, start), index.get_count()))
-        });
-        f.debug_map().entries(counts).finish()
+        f.debug_map().entries(self.indices.read().unwrap().iter()).finish()
     }
 }
 
@@ -338,7 +311,7 @@ mod test {
     use encoding::value::value_type::VectorPrecision;
 
     use super::*;
-    use crate::index::per_type_vector_index::HOT_SHARD_FILE_NAME;
+    use crate::index::per_type_vector_index_for_sequence::HOT_SHARD_FILE_NAME;
 
     fn type_id(id: u16) -> TypeID {
         TypeID::decode(id.to_be_bytes())
@@ -359,7 +332,7 @@ mod test {
         key: u64,
         vector: Vec<f32>,
     ) -> Result<(), VectorIndexError> {
-        store.get_index_for_insert(type_id, SequenceNumber::new(at))?.insert_all(&[(key, vector)])
+        store.get_index_for_type(type_id).insert_all(SequenceNumber::new(at), &[(key, vector)])
     }
 
     const LATEST: SequenceNumber = SequenceNumber::MAX;
@@ -479,7 +452,7 @@ mod test {
 
         let loaded = VectorIndex::load_from_path(&dir).unwrap();
         assert_eq!(loaded.get_value_by_key(type_id(1), 100, at(9)), Some(vec![1.0, 0.0]));
-        assert_eq!(loaded.get_shape_for_type(type_id(1), at(10)), Some(shape(3)), "empty indexes are kept too");
+        assert_eq!(loaded.get_shape_for_type(type_id(1), at(10)), Some(shape(3)), "empty indices are kept too");
         assert_eq!(loaded.get_count_for_type(type_id(1), at(10)), 0);
         assert_eq!(search(&loaded, type_id(7), &[0.0, 1.0, 0.0, 0.0], LATEST), vec![200]);
 
@@ -487,10 +460,10 @@ mod test {
     }
 
     #[test]
-    fn checkpoint_save_reuses_live_files_for_clean_indexes_and_rewrites_dirty_ones() {
+    fn checkpoint_save_reuses_live_files_for_clean_indices_and_rewrites_dirty_ones() {
         let root = temp_root("dirty");
-        let live = root.join("live");
-        let store = VectorIndex::create(live.clone());
+        let directory = root.join("live");
+        let store = VectorIndex::create(directory.clone());
         start(&store, type_id(1), 4, 2);
         start(&store, type_id(7), 4, 2);
         insert(&store, type_id(1), 5, 100, vec![1.0, 0.0]).unwrap();
@@ -498,7 +471,7 @@ mod test {
 
         let (first, second) = (root.join("first"), root.join("second"));
         store.save_to_path(&first).unwrap();
-        let written = |type_id| fs::metadata(hot_file(&live, type_id, "4")).unwrap().modified().unwrap();
+        let written = |type_id| fs::metadata(hot_file(&directory, type_id, "4")).unwrap().modified().unwrap();
         let (clean, dirty) = (written("0x0001"), written("0x0007"));
 
         insert(&store, type_id(7), 6, 300, vec![0.0, -1.0]).unwrap();
@@ -520,7 +493,7 @@ mod test {
         let root = temp_root("empty");
         let dir = root.join("extension");
         VectorIndex::new().save_to_path(&dir).unwrap();
-        assert!(VectorIndex::load_from_path(&dir).unwrap().indexes.read().unwrap().is_empty());
+        assert!(VectorIndex::load_from_path(&dir).unwrap().indices.read().unwrap().is_empty());
         fs::remove_dir_all(&root).unwrap();
     }
 
