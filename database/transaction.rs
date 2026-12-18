@@ -87,6 +87,7 @@ impl<D: DurabilityClient> TransactionRead<D> {
             database.thing_vertex_generator.clone(),
             type_manager.clone(),
             schema.thing_statistics.clone(),
+            Arc::new(database.vector_index.open_view(snapshot.open_sequence_number())),
         ));
         let function_manager = Arc::new(FunctionManager::new(
             database.definition_key_generator.clone(),
@@ -167,6 +168,7 @@ impl<D: DurabilityClient> TransactionWrite<D> {
             database.thing_vertex_generator.clone(),
             type_manager.clone(),
             schema.thing_statistics.clone(),
+            Arc::new(database.vector_index.open_view(snapshot.open_sequence_number())),
             concept_persistence_guarantees,
         ));
         let function_manager = Arc::new(FunctionManager::new(
@@ -288,6 +290,7 @@ impl<D: DurabilityClient> TransactionSchema<D> {
                 database.thing_vertex_generator.clone(),
                 type_manager.clone(),
                 schema.thing_statistics.clone(),
+                Arc::new(database.vector_index.open_view(snapshot.open_sequence_number())),
             )
         };
         let function_manager = Arc::new(FunctionManager::new(database.definition_key_generator.clone(), None));
@@ -346,6 +349,12 @@ impl<D: DurabilityClient> TransactionSchema<D> {
             );
         };
         commit_profile.types_validated();
+        if let Err(typedb_source) =
+            self.type_manager.record_vector_index_starts(&mut snapshot, self.thing_manager.vector_index())
+        {
+            let typedb_source = Box::new(ConceptWriteError::ConceptRead { typedb_source });
+            return (profile, Err(ConceptWriteErrorsFirst { typedb_source }));
+        }
 
         let cleanup_intervals = match self.thing_manager.finalise(&mut snapshot, commit_profile.storage_counters()) {
             Ok(compaction) => compaction,

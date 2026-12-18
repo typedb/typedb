@@ -608,6 +608,9 @@ impl TypeReader {
                     Infix::PropertyAnnotationRegex => {
                         Annotation::Regex(TypeVertexPropertyEncoding::from_key_value_bytes(suffix, value))
                     }
+                    Infix::PropertyAnnotationIndex => {
+                        Annotation::Index(TypeVertexPropertyEncoding::from_key_value_bytes(suffix, value))
+                    }
                     Infix::PropertyAnnotationCascade => Annotation::Cascade(AnnotationCascade),
                     Infix::PropertyAnnotationRange => {
                         Annotation::Range(TypeVertexPropertyEncoding::from_key_value_bytes(suffix, value))
@@ -628,6 +631,7 @@ impl TypeReader {
                     | Infix::PropertyValueType
                     | Infix::PropertyOrdering
                     | Infix::PropertyRelationTypeIndependent
+                    | Infix::PropertyVectorIndexStart
                     | Infix::PropertyHasOrder
                     | Infix::PropertyLinksOrder => {
                         unreachable!("Retrieved unexpected infixes while reading annotations.")
@@ -706,6 +710,9 @@ impl TypeReader {
                     Infix::PropertyAnnotationRegex => {
                         Annotation::Regex(TypeEdgePropertyEncoding::from_key_value_bytes(suffix, value))
                     }
+                    Infix::PropertyAnnotationIndex => {
+                        unreachable!("@index is not a capability annotation")
+                    }
                     Infix::PropertyAnnotationRange => {
                         Annotation::Range(TypeEdgePropertyEncoding::from_key_value_bytes(suffix, value))
                     }
@@ -727,6 +734,7 @@ impl TypeReader {
                     | Infix::PropertyValueType
                     | Infix::PropertyOrdering
                     | Infix::PropertyRelationTypeIndependent
+                    | Infix::PropertyVectorIndexStart
                     | Infix::PropertyHasOrder
                     | Infix::PropertyLinksOrder => {
                         unreachable!("Retrieved unexpected infixes while reading annotations.")

@@ -28,6 +28,7 @@ pub enum Infix {
     PropertyValueType,
     PropertyOrdering,
     PropertyRelationTypeIndependent, // system, should not be exposed to the user
+    PropertyVectorIndexStart,        // system, should not be exposed to the user
 
     PropertyAnnotationAbstract,
     PropertyAnnotationDistinct,
@@ -41,6 +42,7 @@ pub enum Infix {
     PropertyAnnotationValues,
     PropertyAnnotationDoc,
     PropertyAnnotationMeta,
+    PropertyAnnotationIndex,
     _PropertyAnnotationLast, // marker to indicate end of reserved range for annotations
 
     // Data properties
@@ -82,6 +84,7 @@ impl Infix {
         PropertyValueType => [1];
         PropertyOrdering => [2];
         PropertyRelationTypeIndependent => [3];
+        PropertyVectorIndexStart => [4];
 
        // Reserve: range 50 - 99 to store annotations with a value type - see InfixID::<CONSTANTS>
         PropertyAnnotationAbstract => [50];
@@ -96,6 +99,7 @@ impl Infix {
         PropertyAnnotationValues => [59];
         PropertyAnnotationDoc => [60];
         PropertyAnnotationMeta => [61];
+        PropertyAnnotationIndex => [62];
         _PropertyAnnotationLast => [99];
 
         PropertyHasOrder => [100];
