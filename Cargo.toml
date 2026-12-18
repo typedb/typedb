@@ -40,9 +40,6 @@
 	[dev-dependencies.answer]
 		workspace = true
 
-	[dev-dependencies.diagnostics]
-		workspace = true
-
 	[dev-dependencies.executor]
 		workspace = true
 
