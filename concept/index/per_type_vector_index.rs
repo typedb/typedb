@@ -11,9 +11,6 @@ use storage::sequence_number::SequenceNumber;
 
 use super::{per_type_vector_index_for_sequence::PerTypeVectorIndexForSequence, vector_index::VectorIndexError};
 
-/// The indices of one type, by the sequence number of the commit that started them. A type starts a new index when it
-/// is created or its shape changes, and a transaction uses the last one started at or before its own sequence number.
-/// A clone is cheap, and later starts don't change it.
 #[derive(Clone)]
 pub(super) struct PerTypeVectorIndex {
     type_id: TypeID,
@@ -25,7 +22,6 @@ impl PerTypeVectorIndex {
         Self { type_id, indices: Arc::default() }
     }
 
-    /// Loads the indices in `type_dir`, one per directory named after its start.
     pub(super) fn load(type_id: TypeID, type_dir: &Path) -> io::Result<Self> {
         let mut indices = BTreeMap::new();
         for entry in fs::read_dir(type_dir)? {
@@ -40,7 +36,6 @@ impl PerTypeVectorIndex {
         self.indices.range(..=sequence_number).next_back().map(|(_, index)| &**index)
     }
 
-    /// The index that a commit at `sequence_number` inserts into.
     fn get_for_insert(
         &self,
         sequence_number: SequenceNumber,
@@ -49,19 +44,22 @@ impl PerTypeVectorIndex {
             .ok_or_else(|| VectorIndexError::IndexMissing { type_id: format!("{:?}", self.type_id) })
     }
 
-    pub(super) fn get_shape(&self, opened_at: SequenceNumber) -> Option<VectorTypeParameters> {
-        self.get(opened_at).map(PerTypeVectorIndexForSequence::get_shape)
+    pub(super) fn get_parameters(&self, opened_at: SequenceNumber) -> Option<VectorTypeParameters> {
+        self.get(opened_at).map(PerTypeVectorIndexForSequence::get_parameters)
     }
 
-    pub(super) fn get_shape_for_insert(
+    pub(super) fn get_parameters_for_insert(
         &self,
         sequence_number: SequenceNumber,
     ) -> Result<VectorTypeParameters, VectorIndexError> {
-        Ok(self.get_for_insert(sequence_number)?.get_shape())
+        Ok(self.get_for_insert(sequence_number)?.get_parameters())
     }
 
-    pub(super) fn check_dimensions(shape: VectorTypeParameters, dimensions: usize) -> Result<(), VectorIndexError> {
-        PerTypeVectorIndexForSequence::check_dimensions(shape, dimensions)
+    pub(super) fn check_dimensions(
+        parameters: VectorTypeParameters,
+        dimensions: usize,
+    ) -> Result<(), VectorIndexError> {
+        PerTypeVectorIndexForSequence::check_dimensions(parameters, dimensions)
     }
 
     pub(super) fn get_count(&self, opened_at: SequenceNumber) -> usize {
@@ -82,10 +80,14 @@ impl PerTypeVectorIndex {
             .map_or_else(Vec::new, |index| index.search_by_approximate_nearest_neighbour(reference_point, count))
     }
 
-    pub(super) fn start(&mut self, start: SequenceNumber, shape: VectorTypeParameters) -> Result<(), VectorIndexError> {
-        // Recovery replays commits that the checkpoint may already contain.
+    pub(super) fn start(
+        &mut self,
+        start: SequenceNumber,
+        parameters: VectorTypeParameters,
+    ) -> Result<(), VectorIndexError> {
         if !self.indices.contains_key(&start) {
-            Arc::make_mut(&mut self.indices).insert(start, Arc::new(PerTypeVectorIndexForSequence::create(shape)?));
+            Arc::make_mut(&mut self.indices)
+                .insert(start, Arc::new(PerTypeVectorIndexForSequence::create(parameters)?));
         }
         Ok(())
     }
@@ -102,7 +104,6 @@ impl PerTypeVectorIndex {
         self.get_for_insert(sequence_number)?.insert_all(vectors)
     }
 
-    /// Saves every index to `checkpoint_dir`, in a directory named after its start.
     pub(super) fn checkpoint_to(&self, directory: Option<&Path>, checkpoint_dir: &Path) -> io::Result<()> {
         for (start, index) in self.indices.iter() {
             let start_dir = start.number().to_string();

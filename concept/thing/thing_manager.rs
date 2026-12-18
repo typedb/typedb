@@ -185,16 +185,19 @@ impl ThingManager {
         &self.vector_index
     }
 
-    /// The committed index of a type, unless this transaction gave the type another shape.
+    /// The committed index of a type, unless this transaction gave the type other parameters.
     pub fn committed_vector_index(
         &self,
         snapshot: &impl ReadableSnapshot,
         attribute_type: AttributeType,
     ) -> Result<Option<&VectorIndex>, Box<ConceptReadError>> {
         let value_type = attribute_type.get_value_type_without_source(snapshot, self.type_manager())?;
-        let index_shape =
-            self.vector_index.get_shape_for_type(attribute_type.vertex().type_id_(), snapshot.open_sequence_number());
-        Ok(index_shape.is_some_and(|shape| value_type == Some(ValueType::Vector(shape))).then_some(&*self.vector_index))
+        let index_parameters = self
+            .vector_index
+            .get_parameters_for_type(attribute_type.vertex().type_id_(), snapshot.open_sequence_number());
+        Ok(index_parameters
+            .is_some_and(|parameters| value_type == Some(ValueType::Vector(parameters)))
+            .then_some(&*self.vector_index))
     }
 
     /// Return simple iterator of all Concept(Vertex) found for a specific instantiable Type

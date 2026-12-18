@@ -1510,8 +1510,8 @@ impl TypeManager {
         self.delete_type(snapshot, attribute_type)
     }
 
-    /// Records every vector type that this transaction created or gave another shape, so that its vectors go into a
-    /// new index from this commit onwards. Compares resolved shapes, because a type can inherit its value type.
+    /// Records every vector type that this transaction created or gave other parameters, so that its vectors go into
+    /// a new index from this commit onwards. Compares resolved parameters, because a type can inherit its value type.
     pub fn record_vector_index_starts(
         &self,
         snapshot: &mut impl WritableSnapshot,
@@ -1520,13 +1520,13 @@ impl TypeManager {
         let opened_at = snapshot.open_sequence_number();
         for attribute_type in self.get_attribute_types(snapshot)? {
             let value_type = attribute_type.get_value_type_without_source(snapshot, self)?;
-            let Some(ValueType::Vector(shape)) = value_type else { continue };
+            let Some(ValueType::Vector(parameters)) = value_type else { continue };
             let type_key = attribute_type.vertex().into_storage_key();
             let created =
                 matches!(snapshot.get_write(type_key.as_reference()), Some(Write::Insert { .. } | Write::Put { .. }));
-            if created || vector_index.get_shape_for_type(attribute_type.vertex().type_id_(), opened_at) != Some(shape)
-            {
-                TypeWriter::storage_put_type_vertex_property(snapshot, attribute_type, VectorIndexStart(shape));
+            let index_parameters = vector_index.get_parameters_for_type(attribute_type.vertex().type_id_(), opened_at);
+            if created || index_parameters != Some(parameters) {
+                TypeWriter::storage_put_type_vertex_property(snapshot, attribute_type, VectorIndexStart(parameters));
             }
         }
         Ok(())

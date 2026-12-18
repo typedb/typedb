@@ -20,21 +20,19 @@ use usearch::{Index, IndexOptions, MetricKind, ScalarKind};
 
 use super::vector_index::VectorIndexError;
 
-/// The vectors inserted into a type while it had one shape. Vectors are only ever added: a deleted one stays, and the
-/// transaction's snapshot decides whether it is visible.
 pub(super) struct PerTypeVectorIndexForSequence {
     hot_shard: RwLock<Index>,
     dirty: AtomicBool,
-    shape: VectorTypeParameters,
+    parameters: VectorTypeParameters,
 }
 
 impl PerTypeVectorIndexForSequence {
-    pub(super) fn create(shape: VectorTypeParameters) -> Result<Self, VectorIndexError> {
-        let dimensions = shape.length as usize;
+    pub(super) fn create(parameters: VectorTypeParameters) -> Result<Self, VectorIndexError> {
+        let dimensions = parameters.length as usize;
         let options = IndexOptions {
             dimensions,
             metric: MetricKind::Cos,
-            quantization: match shape.precision {
+            quantization: match parameters.precision {
                 VectorPrecision::Float32 => ScalarKind::F32,
             },
             connectivity: 0,
@@ -44,17 +42,16 @@ impl PerTypeVectorIndexForSequence {
         };
         let index = usearch::new_index(&options)
             .map_err(|err| VectorIndexError::IndexCreate { dimensions, reason: err.to_string() })?;
-        Ok(Self { hot_shard: RwLock::new(index), dirty: AtomicBool::new(true), shape })
+        Ok(Self { hot_shard: RwLock::new(index), dirty: AtomicBool::new(true), parameters })
     }
 
-    /// Loads the index file in `dir`; its dimensions and metric come from the file's header.
     pub(super) fn load(dir: &Path) -> io::Result<Self> {
         let path = dir.join(HOT_SHARD_FILE_NAME);
         let index = Index::restore(path.to_str().unwrap()).map_err(|err| {
             io::Error::new(io::ErrorKind::InvalidData, format!("failed to load vector index {path:?}: {err}"))
         })?;
-        let shape = VectorTypeParameters::new(index.dimensions() as u16, VectorPrecision::Float32);
-        Ok(Self { hot_shard: RwLock::new(index), dirty: AtomicBool::new(true), shape })
+        let parameters = VectorTypeParameters::new(index.dimensions() as u16, VectorPrecision::Float32);
+        Ok(Self { hot_shard: RwLock::new(index), dirty: AtomicBool::new(true), parameters })
     }
 
     pub(super) fn get_value(&self, key: u64) -> Option<Vec<f32>> {
@@ -91,7 +88,7 @@ impl PerTypeVectorIndexForSequence {
         if index.contains(key) {
             return Ok(());
         }
-        Self::check_dimensions(self.shape, vector.len())?;
+        Self::check_dimensions(self.parameters, vector.len())?;
         if index.size() >= index.capacity() {
             index
                 .reserve((index.capacity() * 2).max(1024))
@@ -119,8 +116,8 @@ impl PerTypeVectorIndexForSequence {
         Ok(())
     }
 
-    pub(super) fn get_shape(&self) -> VectorTypeParameters {
-        self.shape
+    pub(super) fn get_parameters(&self) -> VectorTypeParameters {
+        self.parameters
     }
 
     pub(super) fn checkpoint_to(&self, directory: Option<&Path>, checkpoint_dir: &Path) -> io::Result<()> {
@@ -155,8 +152,11 @@ impl PerTypeVectorIndexForSequence {
         Ok(())
     }
 
-    pub(super) fn check_dimensions(shape: VectorTypeParameters, dimensions: usize) -> Result<(), VectorIndexError> {
-        let index_dimensions = shape.length as usize;
+    pub(super) fn check_dimensions(
+        parameters: VectorTypeParameters,
+        dimensions: usize,
+    ) -> Result<(), VectorIndexError> {
+        let index_dimensions = parameters.length as usize;
         if index_dimensions != dimensions {
             return Err(VectorIndexError::DimensionMismatch { index_dimensions, vector_dimensions: dimensions });
         }
@@ -218,7 +218,7 @@ mod test {
         index.checkpoint_to(None, &root).unwrap();
 
         let loaded = PerTypeVectorIndexForSequence::load(&root).unwrap();
-        assert_eq!(loaded.get_shape(), index.get_shape());
+        assert_eq!(loaded.get_parameters(), index.get_parameters());
         assert_eq!(loaded.get_count(), 2);
         assert_eq!(loaded.get_value(200), Some(vec![0.0, 1.0]));
         assert_eq!(loaded.search_by_approximate_nearest_neighbour(&[1.0, 0.0], 1)[0].0, 100);
@@ -232,7 +232,7 @@ mod test {
         index(2).checkpoint_to(None, &root).unwrap();
 
         let loaded = PerTypeVectorIndexForSequence::load(&root).unwrap();
-        assert_eq!(loaded.get_shape(), VectorTypeParameters::new(2, VectorPrecision::Float32));
+        assert_eq!(loaded.get_parameters(), VectorTypeParameters::new(2, VectorPrecision::Float32));
         assert_eq!(loaded.get_count(), 0);
         assert_eq!(loaded.get_value(100), None);
         loaded.insert_all(&[(100, vec![1.0, 0.0])]).unwrap();
