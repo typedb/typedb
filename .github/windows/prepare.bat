@@ -29,3 +29,5 @@ if %errorlevel% neq 0 exit /b %errorlevel%
 REM permanently set variables for Bazel build
 SETX BAZEL_SH "C:\Program Files\Git\usr\bin\bash.exe"
 SETX CARGO_NET_GIT_FETCH_WITH_CLI true
+REM ring compiles with clang on Windows ARM64
+IF /I "%PROCESSOR_ARCHITECTURE%"=="ARM64" SETX CC_aarch64_pc_windows_msvc "C:\Program Files\LLVM\bin\clang.exe"
