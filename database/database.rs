@@ -179,6 +179,7 @@ pub struct Database<D> {
     pub(super) commit_deltas_queue: Arc<RwLock<BTreeMap<SequenceNumber, CommitDeltas>>>,
 
     schema_write_transaction_exclusivity: Arc<Mutex<SchemaWriteTransactionState>>,
+    checkpoint_lock: Arc<Mutex<()>>,
     background_workers: BackgroundWorkers,
 }
 
@@ -408,12 +409,14 @@ impl Database<WALClient> {
             commit_deltas_queue.clone(),
         );
 
+        let checkpoint_lock = Arc::<Mutex<()>>::default();
         let checkpoint_fn = make_checkpoint_fn(
             name.to_owned(),
             path.to_owned(),
             storage.metadata(),
             storage.clone(),
             vector_index.clone(),
+            checkpoint_lock.clone(),
         );
 
         let cleanup_queue = Arc::<RwLock<BTreeMap<SequenceNumber, CleanupIntervals>>>::default();
@@ -434,6 +437,7 @@ impl Database<WALClient> {
             _cleanup_queue: cleanup_queue,
             commit_deltas_queue,
             schema_write_transaction_exclusivity,
+            checkpoint_lock,
             background_workers: BackgroundWorkers {
                 _statistics_updater: IntervalRunner::new(update_statistics_fn, STATISTICS_UPDATE_INTERVAL),
                 _checkpointer: IntervalRunner::new(checkpoint_fn, CHECKPOINT_INTERVAL),
@@ -575,12 +579,14 @@ impl Database<WALClient> {
             query_cache.clone(),
             commit_deltas_queue.clone(),
         );
+        let checkpoint_lock = Arc::<Mutex<()>>::default();
         let checkpoint_fn = make_checkpoint_fn(
             name.to_owned(),
             path.to_owned(),
             checkpoint_metadata,
             storage.clone(),
             vector_index.clone(),
+            checkpoint_lock.clone(),
         );
 
         let earliest_uncleaned = storage.earliest_uncleaned();
@@ -614,6 +620,7 @@ impl Database<WALClient> {
             _cleanup_queue: cleanup_queue,
             commit_deltas_queue,
             schema_write_transaction_exclusivity,
+            checkpoint_lock,
             background_workers: BackgroundWorkers {
                 _statistics_updater: IntervalRunner::new(update_statistics_fn, STATISTICS_UPDATE_INTERVAL),
                 _checkpointer: IntervalRunner::new_with_initial_delay(
@@ -635,13 +642,13 @@ impl Database<WALClient> {
     }
 
     pub fn checkpoint(&self) -> Result<(), CheckpointCreateError> {
-        checkpoint_storage(&self.name, &self.path, &self.storage, &self.vector_index)
+        checkpoint_storage(&self.name, &self.path, &self.storage, &self.vector_index, &self.checkpoint_lock)
     }
 
     pub(crate) fn checkpoint_and_close(self) -> Result<(), DatabaseCloseError> {
         use DatabaseCloseError::{CheckpointCreate, StatisticsPersist};
 
-        let Self { name, path, storage, schema, background_workers, vector_index, .. } = self;
+        let Self { name, path, storage, schema, background_workers, vector_index, checkpoint_lock, .. } = self;
         drop(background_workers);
 
         let mut statistics = (*schema.read().unwrap().thing_statistics).clone();
@@ -649,7 +656,7 @@ impl Database<WALClient> {
             .synchronise_from_wal_and_persist(&storage)
             .map_err(|typedb_source| StatisticsPersist { name: name.to_string(), typedb_source })?;
 
-        checkpoint_storage(&name, &path, &storage, &vector_index)
+        checkpoint_storage(&name, &path, &storage, &vector_index, &checkpoint_lock)
             .map_err(|source| CheckpointCreate { name: name.to_string(), source })
     }
 
@@ -749,6 +756,7 @@ fn make_checkpoint_fn(
     mut prev_checkpoint_metadata: StorageMetadata,
     storage: Arc<MVCCStorage<WALClient>>,
     vector_index: Arc<VectorIndex>,
+    checkpoint_lock: Arc<Mutex<()>>,
 ) -> impl FnMut() {
     move || {
         let watermark = storage.snapshot_watermark();
@@ -756,7 +764,7 @@ fn make_checkpoint_fn(
         if prev_checkpoint_metadata.watermark < watermark
             || prev_checkpoint_metadata.cleanup_sequence_number.unwrap_or(SequenceNumber::MIN) < earliest_uncleaned
         {
-            checkpoint_storage(&database_name, &path, &storage, &vector_index).unwrap();
+            checkpoint_storage(&database_name, &path, &storage, &vector_index, &checkpoint_lock).unwrap();
             prev_checkpoint_metadata = StorageMetadata::new(watermark, earliest_uncleaned);
         }
     }
@@ -767,7 +775,10 @@ fn checkpoint_storage(
     path: &Path,
     storage: &MVCCStorage<WALClient>,
     vector_index: &VectorIndex,
+    checkpoint_lock: &Mutex<()>,
 ) -> Result<(), CheckpointCreateError> {
+    // Checkpoints write the same vector index files, and finishing one removes every other checkpoint directory.
+    let _guard = checkpoint_lock.lock().unwrap();
     debug!("Starting checkpoint for database {database_name}");
     let checkpoint = CheckpointWriter::new(path)?;
     storage.checkpoint(&checkpoint)?;
