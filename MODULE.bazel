@@ -115,14 +115,14 @@ bazel_dep(name = "typedb_bazel_distribution", version = "0.0.0")
 git_override(
     module_name = "typedb_bazel_distribution",
     remote = "https://github.com/typedb/bazel-distribution",
-    commit = "2c4ca1ecc120833323e9323b130ae4c647f8468f",
+    commit = "fc408ecc207030e3b39f69d684f09ad105a77ad3",
 )
 
 bazel_dep(name = "typedb_dependencies", version = "0.0.0")
 git_override(
     module_name = "typedb_dependencies",
     remote = "https://github.com/typedb/dependencies",
-    commit = "8e7827c7c0c10b557bb74485cba93eae635621e5",
+    commit = "6bc8f5f7f4606b11ef6efc349dd39247c4b4acc3",
 )
 
 bazel_dep(name = "typeql", version = "0.0.0")
@@ -159,13 +159,13 @@ native_artifact_files.artifact(
     group_name = "typedb-console-{platform}",
     artifact_name = "typedb-console-{platform}-{version}.{ext}",
     archive_strip_prefix = "typedb-console-{platform}-{version}",
-    tag = "3.15.0",
+    commit = "f2f9fc18ee1388bd50cd15ef82f341ff04331f1d",
 )
 native_artifact_files.artifact(
     name = "typedb_loader_artifact",
     group_name = "typedb-loader-{platform}",
     artifact_name = "typedb-loader-{platform}-{version}.{ext}",
-    tag = "3.15.0",
+    commit = "f2f9fc18ee1388bd50cd15ef82f341ff04331f1d",
 )
 use_repo(
     native_artifact_files,
@@ -174,21 +174,25 @@ use_repo(
     "typedb_console_artifact_mac-x86_64",
     "typedb_console_artifact_mac-arm64",
     "typedb_console_artifact_windows-x86_64",
+    "typedb_console_artifact_windows-arm64",
     "typedb_console_artifact_linux-x86_64-extracted",
     "typedb_console_artifact_linux-arm64-extracted",
     "typedb_console_artifact_mac-x86_64-extracted",
     "typedb_console_artifact_mac-arm64-extracted",
     "typedb_console_artifact_windows-x86_64-extracted",
+    "typedb_console_artifact_windows-arm64-extracted",
     "typedb_loader_artifact_linux-x86_64",
     "typedb_loader_artifact_linux-arm64",
     "typedb_loader_artifact_mac-x86_64",
     "typedb_loader_artifact_mac-arm64",
     "typedb_loader_artifact_windows-x86_64",
+    "typedb_loader_artifact_windows-arm64",
     "typedb_loader_artifact_linux-x86_64-extracted",
     "typedb_loader_artifact_linux-arm64-extracted",
     "typedb_loader_artifact_mac-x86_64-extracted",
     "typedb_loader_artifact_mac-arm64-extracted",
     "typedb_loader_artifact_windows-x86_64-extracted",
+    "typedb_loader_artifact_windows-arm64-extracted",
 )
 
 http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")

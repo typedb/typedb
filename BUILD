@@ -10,7 +10,7 @@ load("@typedb_bazel_distribution//artifact:rules.bzl", "deploy_artifact")
 load("@typedb_bazel_distribution//common:rules.bzl", "keychain_setup", "mac_pkg_installer", "package_version_vars")
 load("@typedb_dependencies//distribution/artifact:rules.bzl", "artifact_repackage")
 load("@typedb_bazel_distribution//platform:constraints.bzl", "constraint_linux_arm64", "constraint_linux_x86_64",
-     "constraint_mac_arm64", "constraint_mac_x86_64", "constraint_win_x86_64")
+     "constraint_mac_arm64", "constraint_mac_x86_64", "constraint_win_arm64", "constraint_win_x86_64")
 
 load("@bazel_skylib//rules:select_file.bzl", "select_file")
 load("@rules_oci//oci:defs.bzl", "oci_image", "oci_push")
@@ -66,6 +66,7 @@ alias(
         "@typedb_bazel_distribution//platform:is_mac_arm64" : "@typedb_console_artifact_mac-arm64-extracted//:all_files",
         "@typedb_bazel_distribution//platform:is_mac_x86_64" : "@typedb_console_artifact_mac-x86_64-extracted//:all_files",
         "@typedb_bazel_distribution//platform:is_windows_x86_64" : "@typedb_console_artifact_windows-x86_64-extracted//:all_files",
+        "@typedb_bazel_distribution//platform:is_windows_arm64" : "@typedb_console_artifact_windows-arm64-extracted//:all_files",
     })
 )
 
@@ -77,6 +78,7 @@ alias(
         "@typedb_bazel_distribution//platform:is_mac_arm64" : "@typedb_loader_artifact_mac-arm64-extracted//:all_files",
         "@typedb_bazel_distribution//platform:is_mac_x86_64" : "@typedb_loader_artifact_mac-x86_64-extracted//:all_files",
         "@typedb_bazel_distribution//platform:is_windows_x86_64" : "@typedb_loader_artifact_windows-x86_64-extracted//:all_files",
+        "@typedb_bazel_distribution//platform:is_windows_arm64" : "@typedb_loader_artifact_windows-arm64-extracted//:all_files",
     })
 )
 
@@ -148,6 +150,16 @@ pkg_zip(
     package_variables = ":server-version-vars",
     visibility = ["//tests/assembly:__subpackages__", "//admin:__pkg__"],
     target_compatible_with = constraint_win_x86_64,
+)
+
+pkg_zip(
+    name = "assemble-server-windows-arm64-zip",
+    srcs = [":package-typedb-server"],
+    package_dir = "typedb-server-windows-arm64-{version}",
+    out = "typedb-server-windows-arm64.zip",
+    package_variables = ":server-version-vars",
+    visibility = ["//tests/assembly:__subpackages__", "//admin:__pkg__"],
+    target_compatible_with = constraint_win_arm64,
 )
 
 # package with console included.
@@ -239,6 +251,16 @@ pkg_zip(
     target_compatible_with = constraint_win_x86_64,
 )
 
+pkg_zip(
+    name = "assemble-all-windows-arm64-zip",
+    srcs = [":package-typedb-all"],
+    package_dir = "typedb-all-windows-arm64-{version}",
+    out = "typedb-all-windows-arm64.zip",
+    package_variables = ":server-version-vars",
+    visibility = ["//tests/assembly:__subpackages__", "//admin:__pkg__"],
+    target_compatible_with = constraint_win_arm64,
+)
+
 deploy_artifact(
     name = "deploy-mac-x86_64-zip",
     artifact_group = "typedb-all-mac-x86_64",
@@ -284,6 +306,15 @@ deploy_artifact(
     target = ":assemble-all-windows-x86_64-zip",
 )
 
+deploy_artifact(
+    name = "deploy-windows-arm64-zip",
+    artifact_group = "typedb-all-windows-arm64",
+    artifact_name = "typedb-all-windows-arm64-{version}.zip",
+    release = deployment["artifact"]["release"]["upload"],
+    snapshot = deployment["artifact"]["snapshot"]["upload"],
+    target = ":assemble-all-windows-arm64-zip",
+)
+
 # Convenience
 alias(
     name = "assemble-typedb-all",
@@ -292,7 +323,8 @@ alias(
         "@typedb_bazel_distribution//platform:is_linux_x86_64" : ":assemble-all-linux-x86_64-targz",
         "@typedb_bazel_distribution//platform:is_mac_arm64" : ":assemble-all-mac-arm64-zip",
         "@typedb_bazel_distribution//platform:is_mac_x86_64" : ":assemble-all-mac-x86_64-zip",
-        "@typedb_bazel_distribution//platform:is_windows_x86_64" : ":assemble-all-windows-x86_64-zip"
+        "@typedb_bazel_distribution//platform:is_windows_x86_64" : ":assemble-all-windows-x86_64-zip",
+        "@typedb_bazel_distribution//platform:is_windows_arm64" : ":assemble-all-windows-arm64-zip",
     }),
     visibility = ["//tests/assembly:__subpackages__", "//admin:__pkg__"],
 )
@@ -303,7 +335,8 @@ alias(
         "@typedb_bazel_distribution//platform:is_linux_x86_64" : ":deploy-linux-x86_64-targz",
         "@typedb_bazel_distribution//platform:is_mac_arm64" : ":deploy-mac-arm64-zip",
         "@typedb_bazel_distribution//platform:is_mac_x86_64" : ":deploy-mac-x86_64-zip",
-        "@typedb_bazel_distribution//platform:is_windows_x86_64" : ":deploy-windows-x86_64-zip"
+        "@typedb_bazel_distribution//platform:is_windows_x86_64" : ":deploy-windows-x86_64-zip",
+        "@typedb_bazel_distribution//platform:is_windows_arm64" : ":deploy-windows-arm64-zip",
     })
 )
 

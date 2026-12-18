@@ -134,6 +134,7 @@ Or check our [Installation documentation](https://typedb.com/docs/home/install/c
       $ bazel build //:assemble-all-linux-x86_64-targz
       $ bazel build //:assemble-all-linux-arm64-targz
       $ bazel build //:assemble-all-windows-x86_64-zip
+      $ bazel build //:assemble-all-windows-arm64-zip
       ```
    
    To build only TypeDB server, use for your corresponding platform:
@@ -144,6 +145,7 @@ Or check our [Installation documentation](https://typedb.com/docs/home/install/c
       $ bazel build //:assemble-server-linux-x86_64-targz
       $ bazel build //:assemble-server-linux-arm64-targz
       $ bazel build //:assemble-server-windows-x86_64-zip
+      $ bazel build //:assemble-server-windows-arm64-zip
       ```
    
    The commands above output to: `bazel-bin/`.

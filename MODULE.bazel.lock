@@ -8430,8 +8430,8 @@
     },
     "@@typedb_dependencies+//distribution/artifact:rules.bzl%native_artifact_files": {
       "general": {
-        "bzlTransitiveDigest": "Kb5QWQrUc0s27j+2UawgVDIuZeaZUkqrRVUHDu0Ao8s=",
-        "usagesDigest": "+UkqLtnPTIvjgsBx2m1r1kI5fvgcYQHvm2mqBcCOf64=",
+        "bzlTransitiveDigest": "WaNPPJEiopO4mWG65VCpqhy14J1uoIT9AzzFtPwbxNQ=",
+        "usagesDigest": "ez0IXG2729L+BUiSNAcDWuSAnR5rp3MNgVMicJtnx/4=",
         "recordedFileInputs": {},
         "recordedDirentsInputs": {},
         "envVariables": {},
@@ -8440,18 +8440,18 @@
             "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_file",
             "attributes": {
               "urls": [
-                "https://repo.typedb.com/public/public-release/raw/names/typedb-console-linux-arm64/versions/3.15.0/typedb-console-linux-arm64-3.15.0.tar.gz"
+                "https://repo.typedb.com/public/public-snapshot/raw/names/typedb-console-linux-arm64/versions/f2f9fc18ee1388bd50cd15ef82f341ff04331f1d/typedb-console-linux-arm64-f2f9fc18ee1388bd50cd15ef82f341ff04331f1d.tar.gz"
               ],
-              "downloaded_file_path": "typedb-console-linux-arm64-3.15.0.tar.gz"
+              "downloaded_file_path": "typedb-console-linux-arm64-f2f9fc18ee1388bd50cd15ef82f341ff04331f1d.tar.gz"
             }
           },
           "typedb_console_artifact_linux-arm64-extracted": {
             "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_archive",
             "attributes": {
               "urls": [
-                "https://repo.typedb.com/public/public-release/raw/names/typedb-console-linux-arm64/versions/3.15.0/typedb-console-linux-arm64-3.15.0.tar.gz"
+                "https://repo.typedb.com/public/public-snapshot/raw/names/typedb-console-linux-arm64/versions/f2f9fc18ee1388bd50cd15ef82f341ff04331f1d/typedb-console-linux-arm64-f2f9fc18ee1388bd50cd15ef82f341ff04331f1d.tar.gz"
               ],
-              "strip_prefix": "typedb-console-linux-arm64-3.15.0",
+              "strip_prefix": "typedb-console-linux-arm64-f2f9fc18ee1388bd50cd15ef82f341ff04331f1d",
               "build_file_content": "\nfilegroup(\n    name = \"all_files\",\n    srcs = glob([\"**/*\"]),\n    visibility = [\"//visibility:public\"],\n)\n                        "
             }
           },
@@ -8459,18 +8459,18 @@
             "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_file",
             "attributes": {
               "urls": [
-                "https://repo.typedb.com/public/public-release/raw/names/typedb-console-linux-x86_64/versions/3.15.0/typedb-console-linux-x86_64-3.15.0.tar.gz"
+                "https://repo.typedb.com/public/public-snapshot/raw/names/typedb-console-linux-x86_64/versions/f2f9fc18ee1388bd50cd15ef82f341ff04331f1d/typedb-console-linux-x86_64-f2f9fc18ee1388bd50cd15ef82f341ff04331f1d.tar.gz"
               ],
-              "downloaded_file_path": "typedb-console-linux-x86_64-3.15.0.tar.gz"
+              "downloaded_file_path": "typedb-console-linux-x86_64-f2f9fc18ee1388bd50cd15ef82f341ff04331f1d.tar.gz"
             }
           },
           "typedb_console_artifact_linux-x86_64-extracted": {
             "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_archive",
             "attributes": {
               "urls": [
-                "https://repo.typedb.com/public/public-release/raw/names/typedb-console-linux-x86_64/versions/3.15.0/typedb-console-linux-x86_64-3.15.0.tar.gz"
+                "https://repo.typedb.com/public/public-snapshot/raw/names/typedb-console-linux-x86_64/versions/f2f9fc18ee1388bd50cd15ef82f341ff04331f1d/typedb-console-linux-x86_64-f2f9fc18ee1388bd50cd15ef82f341ff04331f1d.tar.gz"
               ],
-              "strip_prefix": "typedb-console-linux-x86_64-3.15.0",
+              "strip_prefix": "typedb-console-linux-x86_64-f2f9fc18ee1388bd50cd15ef82f341ff04331f1d",
               "build_file_content": "\nfilegroup(\n    name = \"all_files\",\n    srcs = glob([\"**/*\"]),\n    visibility = [\"//visibility:public\"],\n)\n                        "
             }
           },
@@ -8478,18 +8478,18 @@
             "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_file",
             "attributes": {
               "urls": [
-                "https://repo.typedb.com/public/public-release/raw/names/typedb-console-mac-arm64/versions/3.15.0/typedb-console-mac-arm64-3.15.0.zip"
+                "https://repo.typedb.com/public/public-snapshot/raw/names/typedb-console-mac-arm64/versions/f2f9fc18ee1388bd50cd15ef82f341ff04331f1d/typedb-console-mac-arm64-f2f9fc18ee1388bd50cd15ef82f341ff04331f1d.zip"
               ],
-              "downloaded_file_path": "typedb-console-mac-arm64-3.15.0.zip"
+              "downloaded_file_path": "typedb-console-mac-arm64-f2f9fc18ee1388bd50cd15ef82f341ff04331f1d.zip"
             }
           },
           "typedb_console_artifact_mac-arm64-extracted": {
             "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_archive",
             "attributes": {
               "urls": [
-                "https://repo.typedb.com/public/public-release/raw/names/typedb-console-mac-arm64/versions/3.15.0/typedb-console-mac-arm64-3.15.0.zip"
+                "https://repo.typedb.com/public/public-snapshot/raw/names/typedb-console-mac-arm64/versions/f2f9fc18ee1388bd50cd15ef82f341ff04331f1d/typedb-console-mac-arm64-f2f9fc18ee1388bd50cd15ef82f341ff04331f1d.zip"
               ],
-              "strip_prefix": "typedb-console-mac-arm64-3.15.0",
+              "strip_prefix": "typedb-console-mac-arm64-f2f9fc18ee1388bd50cd15ef82f341ff04331f1d",
               "build_file_content": "\nfilegroup(\n    name = \"all_files\",\n    srcs = glob([\"**/*\"]),\n    visibility = [\"//visibility:public\"],\n)\n                        "
             }
           },
@@ -8497,18 +8497,37 @@
             "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_file",
             "attributes": {
               "urls": [
-                "https://repo.typedb.com/public/public-release/raw/names/typedb-console-mac-x86_64/versions/3.15.0/typedb-console-mac-x86_64-3.15.0.zip"
+                "https://repo.typedb.com/public/public-snapshot/raw/names/typedb-console-mac-x86_64/versions/f2f9fc18ee1388bd50cd15ef82f341ff04331f1d/typedb-console-mac-x86_64-f2f9fc18ee1388bd50cd15ef82f341ff04331f1d.zip"
               ],
-              "downloaded_file_path": "typedb-console-mac-x86_64-3.15.0.zip"
+              "downloaded_file_path": "typedb-console-mac-x86_64-f2f9fc18ee1388bd50cd15ef82f341ff04331f1d.zip"
             }
           },
           "typedb_console_artifact_mac-x86_64-extracted": {
             "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_archive",
             "attributes": {
               "urls": [
-                "https://repo.typedb.com/public/public-release/raw/names/typedb-console-mac-x86_64/versions/3.15.0/typedb-console-mac-x86_64-3.15.0.zip"
+                "https://repo.typedb.com/public/public-snapshot/raw/names/typedb-console-mac-x86_64/versions/f2f9fc18ee1388bd50cd15ef82f341ff04331f1d/typedb-console-mac-x86_64-f2f9fc18ee1388bd50cd15ef82f341ff04331f1d.zip"
               ],
-              "strip_prefix": "typedb-console-mac-x86_64-3.15.0",
+              "strip_prefix": "typedb-console-mac-x86_64-f2f9fc18ee1388bd50cd15ef82f341ff04331f1d",
+              "build_file_content": "\nfilegroup(\n    name = \"all_files\",\n    srcs = glob([\"**/*\"]),\n    visibility = [\"//visibility:public\"],\n)\n                        "
+            }
+          },
+          "typedb_console_artifact_windows-arm64": {
+            "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_file",
+            "attributes": {
+              "urls": [
+                "https://repo.typedb.com/public/public-snapshot/raw/names/typedb-console-windows-arm64/versions/f2f9fc18ee1388bd50cd15ef82f341ff04331f1d/typedb-console-windows-arm64-f2f9fc18ee1388bd50cd15ef82f341ff04331f1d.zip"
+              ],
+              "downloaded_file_path": "typedb-console-windows-arm64-f2f9fc18ee1388bd50cd15ef82f341ff04331f1d.zip"
+            }
+          },
+          "typedb_console_artifact_windows-arm64-extracted": {
+            "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_archive",
+            "attributes": {
+              "urls": [
+                "https://repo.typedb.com/public/public-snapshot/raw/names/typedb-console-windows-arm64/versions/f2f9fc18ee1388bd50cd15ef82f341ff04331f1d/typedb-console-windows-arm64-f2f9fc18ee1388bd50cd15ef82f341ff04331f1d.zip"
+              ],
+              "strip_prefix": "typedb-console-windows-arm64-f2f9fc18ee1388bd50cd15ef82f341ff04331f1d",
               "build_file_content": "\nfilegroup(\n    name = \"all_files\",\n    srcs = glob([\"**/*\"]),\n    visibility = [\"//visibility:public\"],\n)\n                        "
             }
           },
@@ -8516,18 +8535,18 @@
             "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_file",
             "attributes": {
               "urls": [
-                "https://repo.typedb.com/public/public-release/raw/names/typedb-console-windows-x86_64/versions/3.15.0/typedb-console-windows-x86_64-3.15.0.zip"
+                "https://repo.typedb.com/public/public-snapshot/raw/names/typedb-console-windows-x86_64/versions/f2f9fc18ee1388bd50cd15ef82f341ff04331f1d/typedb-console-windows-x86_64-f2f9fc18ee1388bd50cd15ef82f341ff04331f1d.zip"
               ],
-              "downloaded_file_path": "typedb-console-windows-x86_64-3.15.0.zip"
+              "downloaded_file_path": "typedb-console-windows-x86_64-f2f9fc18ee1388bd50cd15ef82f341ff04331f1d.zip"
             }
           },
           "typedb_console_artifact_windows-x86_64-extracted": {
             "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_archive",
             "attributes": {
               "urls": [
-                "https://repo.typedb.com/public/public-release/raw/names/typedb-console-windows-x86_64/versions/3.15.0/typedb-console-windows-x86_64-3.15.0.zip"
+                "https://repo.typedb.com/public/public-snapshot/raw/names/typedb-console-windows-x86_64/versions/f2f9fc18ee1388bd50cd15ef82f341ff04331f1d/typedb-console-windows-x86_64-f2f9fc18ee1388bd50cd15ef82f341ff04331f1d.zip"
               ],
-              "strip_prefix": "typedb-console-windows-x86_64-3.15.0",
+              "strip_prefix": "typedb-console-windows-x86_64-f2f9fc18ee1388bd50cd15ef82f341ff04331f1d",
               "build_file_content": "\nfilegroup(\n    name = \"all_files\",\n    srcs = glob([\"**/*\"]),\n    visibility = [\"//visibility:public\"],\n)\n                        "
             }
           },
@@ -8535,16 +8554,16 @@
             "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_file",
             "attributes": {
               "urls": [
-                "https://repo.typedb.com/public/public-release/raw/names/typedb-loader-linux-arm64/versions/3.15.0/typedb-loader-linux-arm64-3.15.0.tar.gz"
+                "https://repo.typedb.com/public/public-snapshot/raw/names/typedb-loader-linux-arm64/versions/f2f9fc18ee1388bd50cd15ef82f341ff04331f1d/typedb-loader-linux-arm64-f2f9fc18ee1388bd50cd15ef82f341ff04331f1d.tar.gz"
               ],
-              "downloaded_file_path": "typedb-loader-linux-arm64-3.15.0.tar.gz"
+              "downloaded_file_path": "typedb-loader-linux-arm64-f2f9fc18ee1388bd50cd15ef82f341ff04331f1d.tar.gz"
             }
           },
           "typedb_loader_artifact_linux-arm64-extracted": {
             "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_archive",
             "attributes": {
               "urls": [
-                "https://repo.typedb.com/public/public-release/raw/names/typedb-loader-linux-arm64/versions/3.15.0/typedb-loader-linux-arm64-3.15.0.tar.gz"
+                "https://repo.typedb.com/public/public-snapshot/raw/names/typedb-loader-linux-arm64/versions/f2f9fc18ee1388bd50cd15ef82f341ff04331f1d/typedb-loader-linux-arm64-f2f9fc18ee1388bd50cd15ef82f341ff04331f1d.tar.gz"
               ],
               "strip_prefix": "",
               "build_file_content": "\nfilegroup(\n    name = \"all_files\",\n    srcs = glob([\"**/*\"]),\n    visibility = [\"//visibility:public\"],\n)\n                        "
@@ -8554,16 +8573,16 @@
             "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_file",
             "attributes": {
               "urls": [
-                "https://repo.typedb.com/public/public-release/raw/names/typedb-loader-linux-x86_64/versions/3.15.0/typedb-loader-linux-x86_64-3.15.0.tar.gz"
+                "https://repo.typedb.com/public/public-snapshot/raw/names/typedb-loader-linux-x86_64/versions/f2f9fc18ee1388bd50cd15ef82f341ff04331f1d/typedb-loader-linux-x86_64-f2f9fc18ee1388bd50cd15ef82f341ff04331f1d.tar.gz"
               ],
-              "downloaded_file_path": "typedb-loader-linux-x86_64-3.15.0.tar.gz"
+              "downloaded_file_path": "typedb-loader-linux-x86_64-f2f9fc18ee1388bd50cd15ef82f341ff04331f1d.tar.gz"
             }
           },
           "typedb_loader_artifact_linux-x86_64-extracted": {
             "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_archive",
             "attributes": {
               "urls": [
-                "https://repo.typedb.com/public/public-release/raw/names/typedb-loader-linux-x86_64/versions/3.15.0/typedb-loader-linux-x86_64-3.15.0.tar.gz"
+                "https://repo.typedb.com/public/public-snapshot/raw/names/typedb-loader-linux-x86_64/versions/f2f9fc18ee1388bd50cd15ef82f341ff04331f1d/typedb-loader-linux-x86_64-f2f9fc18ee1388bd50cd15ef82f341ff04331f1d.tar.gz"
               ],
               "strip_prefix": "",
               "build_file_content": "\nfilegroup(\n    name = \"all_files\",\n    srcs = glob([\"**/*\"]),\n    visibility = [\"//visibility:public\"],\n)\n                        "
@@ -8573,16 +8592,16 @@
             "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_file",
             "attributes": {
               "urls": [
-                "https://repo.typedb.com/public/public-release/raw/names/typedb-loader-mac-arm64/versions/3.15.0/typedb-loader-mac-arm64-3.15.0.zip"
+                "https://repo.typedb.com/public/public-snapshot/raw/names/typedb-loader-mac-arm64/versions/f2f9fc18ee1388bd50cd15ef82f341ff04331f1d/typedb-loader-mac-arm64-f2f9fc18ee1388bd50cd15ef82f341ff04331f1d.zip"
               ],
-              "downloaded_file_path": "typedb-loader-mac-arm64-3.15.0.zip"
+              "downloaded_file_path": "typedb-loader-mac-arm64-f2f9fc18ee1388bd50cd15ef82f341ff04331f1d.zip"
             }
           },
           "typedb_loader_artifact_mac-arm64-extracted": {
             "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_archive",
             "attributes": {
               "urls": [
-                "https://repo.typedb.com/public/public-release/raw/names/typedb-loader-mac-arm64/versions/3.15.0/typedb-loader-mac-arm64-3.15.0.zip"
+                "https://repo.typedb.com/public/public-snapshot/raw/names/typedb-loader-mac-arm64/versions/f2f9fc18ee1388bd50cd15ef82f341ff04331f1d/typedb-loader-mac-arm64-f2f9fc18ee1388bd50cd15ef82f341ff04331f1d.zip"
               ],
               "strip_prefix": "",
               "build_file_content": "\nfilegroup(\n    name = \"all_files\",\n    srcs = glob([\"**/*\"]),\n    visibility = [\"//visibility:public\"],\n)\n                        "
@@ -8592,16 +8611,35 @@
             "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_file",
             "attributes": {
               "urls": [
-                "https://repo.typedb.com/public/public-release/raw/names/typedb-loader-mac-x86_64/versions/3.15.0/typedb-loader-mac-x86_64-3.15.0.zip"
+                "https://repo.typedb.com/public/public-snapshot/raw/names/typedb-loader-mac-x86_64/versions/f2f9fc18ee1388bd50cd15ef82f341ff04331f1d/typedb-loader-mac-x86_64-f2f9fc18ee1388bd50cd15ef82f341ff04331f1d.zip"
               ],
-              "downloaded_file_path": "typedb-loader-mac-x86_64-3.15.0.zip"
+              "downloaded_file_path": "typedb-loader-mac-x86_64-f2f9fc18ee1388bd50cd15ef82f341ff04331f1d.zip"
             }
           },
           "typedb_loader_artifact_mac-x86_64-extracted": {
             "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_archive",
             "attributes": {
               "urls": [
-                "https://repo.typedb.com/public/public-release/raw/names/typedb-loader-mac-x86_64/versions/3.15.0/typedb-loader-mac-x86_64-3.15.0.zip"
+                "https://repo.typedb.com/public/public-snapshot/raw/names/typedb-loader-mac-x86_64/versions/f2f9fc18ee1388bd50cd15ef82f341ff04331f1d/typedb-loader-mac-x86_64-f2f9fc18ee1388bd50cd15ef82f341ff04331f1d.zip"
+              ],
+              "strip_prefix": "",
+              "build_file_content": "\nfilegroup(\n    name = \"all_files\",\n    srcs = glob([\"**/*\"]),\n    visibility = [\"//visibility:public\"],\n)\n                        "
+            }
+          },
+          "typedb_loader_artifact_windows-arm64": {
+            "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_file",
+            "attributes": {
+              "urls": [
+                "https://repo.typedb.com/public/public-snapshot/raw/names/typedb-loader-windows-arm64/versions/f2f9fc18ee1388bd50cd15ef82f341ff04331f1d/typedb-loader-windows-arm64-f2f9fc18ee1388bd50cd15ef82f341ff04331f1d.zip"
+              ],
+              "downloaded_file_path": "typedb-loader-windows-arm64-f2f9fc18ee1388bd50cd15ef82f341ff04331f1d.zip"
+            }
+          },
+          "typedb_loader_artifact_windows-arm64-extracted": {
+            "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_archive",
+            "attributes": {
+              "urls": [
+                "https://repo.typedb.com/public/public-snapshot/raw/names/typedb-loader-windows-arm64/versions/f2f9fc18ee1388bd50cd15ef82f341ff04331f1d/typedb-loader-windows-arm64-f2f9fc18ee1388bd50cd15ef82f341ff04331f1d.zip"
               ],
               "strip_prefix": "",
               "build_file_content": "\nfilegroup(\n    name = \"all_files\",\n    srcs = glob([\"**/*\"]),\n    visibility = [\"//visibility:public\"],\n)\n                        "
@@ -8611,16 +8649,16 @@
             "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_file",
             "attributes": {
               "urls": [
-                "https://repo.typedb.com/public/public-release/raw/names/typedb-loader-windows-x86_64/versions/3.15.0/typedb-loader-windows-x86_64-3.15.0.zip"
+                "https://repo.typedb.com/public/public-snapshot/raw/names/typedb-loader-windows-x86_64/versions/f2f9fc18ee1388bd50cd15ef82f341ff04331f1d/typedb-loader-windows-x86_64-f2f9fc18ee1388bd50cd15ef82f341ff04331f1d.zip"
               ],
-              "downloaded_file_path": "typedb-loader-windows-x86_64-3.15.0.zip"
+              "downloaded_file_path": "typedb-loader-windows-x86_64-f2f9fc18ee1388bd50cd15ef82f341ff04331f1d.zip"
             }
           },
           "typedb_loader_artifact_windows-x86_64-extracted": {
             "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_archive",
             "attributes": {
               "urls": [
-                "https://repo.typedb.com/public/public-release/raw/names/typedb-loader-windows-x86_64/versions/3.15.0/typedb-loader-windows-x86_64-3.15.0.zip"
+                "https://repo.typedb.com/public/public-snapshot/raw/names/typedb-loader-windows-x86_64/versions/f2f9fc18ee1388bd50cd15ef82f341ff04331f1d/typedb-loader-windows-x86_64-f2f9fc18ee1388bd50cd15ef82f341ff04331f1d.zip"
               ],
               "strip_prefix": "",
               "build_file_content": "\nfilegroup(\n    name = \"all_files\",\n    srcs = glob([\"**/*\"]),\n    visibility = [\"//visibility:public\"],\n)\n                        "
