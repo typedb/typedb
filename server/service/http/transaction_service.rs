@@ -52,6 +52,7 @@ use typeql::query::{Pipeline as TypeQLPipeline, SchemaQuery};
 use uuid::Uuid;
 
 use crate::{
+    authentication::DatabaseAccessorProfile,
     event_logging::ForcedActionReason,
     service::{
         QueryType, TransactionType,
@@ -304,7 +305,7 @@ impl TransactionService {
     pub(crate) async fn open(
         &mut self,
         type_: TransactionType,
-        owner: String,
+        accessor: &DatabaseAccessorProfile,
         database_name: Arc<str>,
         options: TransactionOptions,
     ) -> Result<u64, TransactionServiceError> {
@@ -314,7 +315,7 @@ impl TransactionService {
         let transaction = self
             .server_state
             .transactions()
-            .open(&database_name, owner, type_, options, self.close_sender.clone())
+            .open(accessor, &database_name, type_, options, self.close_sender.clone())
             .await
             .map_err(|typedb_source| TransactionServiceError::CannotOpen { typedb_source })?;
 

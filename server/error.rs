@@ -4,7 +4,13 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 
-use std::{fmt::Debug, io, net::SocketAddr, sync::Arc};
+use std::{
+    fmt,
+    fmt::{Debug, Formatter},
+    io,
+    net::SocketAddr,
+    sync::Arc,
+};
 
 use concept::{
     error::{ConceptReadError, ConceptWriteError},
@@ -20,10 +26,14 @@ use error::{TypeDBError, typedb_error};
 use function::FunctionError;
 use ir::pipeline::FunctionReadError;
 use storage::{StorageCommitError, snapshot::SnapshotError};
+use system::concepts::{DatabasePermission, Grantee, SystemPermission};
 use tokio_rustls::rustls::{
     pki_types::pem::Error as RustlsCertError, server::VerifierBuilderError as RustlsVerifierError,
 };
-use user::errors::{UserCreateError, UserDeleteError, UserGetError, UserUpdateError};
+use user::errors::{
+    PermissionManagementError, UserCreateError, UserDeleteError, UserGetError, UserGroupCreateError,
+    UserGroupDeleteError, UserGroupMemberError, UserUpdateError,
+};
 
 use crate::{
     authentication::{AuthenticationError, token_manager::TokenManagerError},
@@ -141,6 +151,27 @@ typedb_error! {
         DatabaseImportFinaliseFailed(24, "Unable to finalise database import.", typedb_source: DatabaseCreateError),
         DatabaseImportDiscardFailed(25, "Unable to discard database import.", typedb_source: DatabaseDeleteError),
         ConcurrentImportLimitReached(27, "Too many concurrent imports (limit {limit}). Retry later.", limit: usize),
+
+        SystemPermissionsCannotBeListed(28, "Unable to list system permissions of '{grantee}'.", typedb_source: PermissionManagementError, grantee: Grantee),
+        SystemPermissionCannotBeGranted(29, "Unable to grant the system permission '{permission}' to '{grantee}'.", typedb_source: PermissionManagementError, grantee: Grantee, permission: SystemPermission),
+        SystemPermissionCannotBeRevoked(30, "Unable to revoke system permission '{permission}' from '{grantee}'.", typedb_source: PermissionManagementError, grantee: Grantee, permission: SystemPermission),
+        DatabasePermissionsCannotBeListed(31, "Unable to list database permissions of '{grantee}' on database '{database}'.", typedb_source: PermissionManagementError, grantee: Grantee, database: String),
+        DatabasePermissionCannotBeGranted(32, "Unable to grant database permission '{permission}' on database '{database}' to '{grantee}'.", typedb_source: PermissionManagementError, grantee: Grantee, database: String, permission: DatabasePermission),
+        DatabasePermissionCannotBeRevoked(33, "Unable to revoke database permission '{permission}' on database '{database}' from '{grantee}'.", typedb_source: PermissionManagementError, grantee: Grantee, database: String, permission: DatabasePermission),
+        RolesCannotBeListed(34, "Unable to list roles of '{grantee}' on database '{database}'.", typedb_source: PermissionManagementError, grantee: Grantee, database: String),
+        RoleCannotBeGranted(35, "Unable to grant role '{role}' on database '{database}' to '{grantee}'.", typedb_source: PermissionManagementError, grantee: Grantee, database: String, role: String),
+        RoleCannotBeRevoked(36, "Unable to revoke role '{role}' on database '{database}' from '{grantee}'.", typedb_source: PermissionManagementError, grantee: Grantee, database: String, role: String),
+
+        UserGroupNotFound(37, "User group not found."),
+        UserGroupCannotBeCreated(38, "Unable to create user group '{group_name}'.", typedb_source: UserGroupCreateError, group_name: String),
+        UserGroupCannotBeDeleted(39, "Unable to delete user group '{group_name}'.", typedb_source: UserGroupDeleteError, group_name: String),
+        UserGroupMemberCannotBeAdded(40, "Unable to add member '{member}' to user group '{group_name}'.", typedb_source: UserGroupMemberError, group_name: String, member: String),
+        UserGroupMemberCannotBeRemoved(41, "Unable to remove member '{member}' from user group '{group_name}'.", typedb_source: UserGroupMemberError, group_name: String, member: String),
+        UserGroupMembersCannotBeListed(42, "Unable to list members of user group '{group_name}'.", typedb_source: UserGroupMemberError, group_name: String),
+        UserGroupMembershipCannotBeListed(43, "Unable to list group membership of '{username}'.", typedb_source: UserGroupMemberError, username: String),
+
+        PermissionReadError(100, "An error occurred while reading checking permissions.", typedb_source: PermissionManagementError),
+        PermissionDenied(101, "The user '{accessor}' does not have the required permission '{permission}' to perform this operation. You may need to re-authenticate for changes to take effect.", accessor: String, permission: PermissionRequirement),
     }
 }
 
@@ -157,14 +188,16 @@ impl ServerStateError for LocalServerStateError {
                 _ => Unauthenticated,
             },
 
-            Self::OperationNotPermitted { .. } => Forbidden,
+            Self::OperationNotPermitted { .. } | Self::PermissionDenied { .. } => Forbidden,
 
-            Self::DatabaseNotFound { .. } | Self::UserNotFound { .. } => NotFound,
+            Self::DatabaseNotFound { .. } | Self::UserNotFound { .. } | Self::UserGroupNotFound { .. } => NotFound,
 
             Self::UserCannotBeUpdated { typedb_source: UserUpdateError::UserNotFound { .. } }
             | Self::UserCannotBeDeleted { typedb_source: UserDeleteError::UserNotFound { .. } } => NotFound,
 
-            Self::ConceptReadError { .. } | Self::FunctionReadError { .. } => Internal,
+            Self::ConceptReadError { .. } | Self::FunctionReadError { .. } | Self::PermissionReadError { .. } => {
+                Internal
+            }
 
             Self::DatabaseSchemaCommitFailed { .. }
             | Self::DatabaseDataCommitFailed { .. }
@@ -175,13 +208,28 @@ impl ServerStateError for LocalServerStateError {
             | Self::UserCannotBeCreated { .. }
             | Self::UserCannotBeUpdated { .. }
             | Self::UserCannotBeDeleted { .. }
+            | Self::UserGroupCannotBeCreated { .. }
+            | Self::UserGroupCannotBeDeleted { .. }
+            | Self::UserGroupMemberCannotBeAdded { .. }
+            | Self::UserGroupMemberCannotBeRemoved { .. }
+            | Self::UserGroupMembersCannotBeListed { .. }
+            | Self::UserGroupMembershipCannotBeListed { .. }
             | Self::DatabaseCannotBeCreated { .. }
             | Self::DatabaseCannotBeDeleted { .. }
             | Self::DatabaseExport { .. }
             | Self::DatabaseImport { .. }
             | Self::DatabaseImportPrepareFailed { .. }
             | Self::DatabaseImportFinaliseFailed { .. }
-            | Self::DatabaseImportDiscardFailed { .. } => InvalidRequest,
+            | Self::DatabaseImportDiscardFailed { .. }
+            | Self::SystemPermissionCannotBeGranted { .. }
+            | Self::SystemPermissionsCannotBeListed { .. }
+            | Self::SystemPermissionCannotBeRevoked { .. }
+            | Self::DatabasePermissionCannotBeGranted { .. }
+            | Self::DatabasePermissionsCannotBeListed { .. }
+            | Self::DatabasePermissionCannotBeRevoked { .. }
+            | Self::RoleCannotBeGranted { .. }
+            | Self::RolesCannotBeListed { .. }
+            | Self::RoleCannotBeRevoked { .. } => InvalidRequest,
             Self::NotInitialised { .. } | Self::ConcurrentImportLimitReached { .. } => Unavailable,
         }
     }
@@ -195,6 +243,7 @@ impl ServerStateError for LocalServerStateError {
             Self::Unimplemented { .. }
             | Self::NotSupportedByDistribution { .. }
             | Self::OperationNotPermitted { .. }
+            | Self::PermissionDenied { .. }
             | Self::DatabaseNotFound { .. }
             | Self::UserNotFound { .. } => Request,
             Self::AuthenticationError { typedb_source } => match typedb_source {
@@ -224,6 +273,27 @@ impl ServerStateError for LocalServerStateError {
                 | UserDeleteError::UserNotFound { .. } => Request,
                 UserDeleteError::GetFailed { typedb_source } => user_get_origin(typedb_source),
                 UserDeleteError::Unexpected { .. } => Internal,
+            },
+            Self::UserGroupNotFound { .. } => Request,
+            Self::UserGroupCannotBeCreated { typedb_source, .. } => match typedb_source {
+                UserGroupCreateError::IllegalName { .. } | UserGroupCreateError::GroupAlreadyExists { .. } => Request,
+                UserGroupCreateError::GetFailed { typedb_source } => user_group_get_origin(typedb_source),
+                UserGroupCreateError::Unexpected { .. } => Internal,
+            },
+            Self::UserGroupCannotBeDeleted { typedb_source, .. } => match typedb_source {
+                UserGroupDeleteError::IllegalName { .. } | UserGroupDeleteError::GroupNotFound { .. } => Request,
+                UserGroupDeleteError::GetFailed { typedb_source } => user_group_get_origin(typedb_source),
+                UserGroupDeleteError::Unexpected { .. } => Internal,
+            },
+            Self::UserGroupMemberCannotBeAdded { typedb_source, .. }
+            | Self::UserGroupMemberCannotBeRemoved { typedb_source, .. }
+            | Self::UserGroupMembersCannotBeListed { typedb_source, .. }
+            | Self::UserGroupMembershipCannotBeListed { typedb_source, .. } => match typedb_source {
+                UserGroupMemberError::IllegalName { .. }
+                | UserGroupMemberError::GroupNotFound { .. }
+                | UserGroupMemberError::UserNotFound { .. }
+                | UserGroupMemberError::NotAMember { .. } => Request,
+                UserGroupMemberError::Unexpected { .. } => Internal,
             },
             Self::DatabaseCannotBeCreated { typedb_source } => database_create_origin(typedb_source),
             Self::DatabaseCannotBeDeleted { typedb_source } => database_delete_origin(typedb_source),
@@ -273,6 +343,7 @@ impl ServerStateError for LocalServerStateError {
             },
             Self::ConceptReadError { typedb_source } => concept_read_origin(typedb_source),
             Self::FunctionReadError { typedb_source } => function_read_origin(typedb_source),
+            Self::PermissionReadError { .. } => System,
             Self::DatabaseExport { typedb_source } => match typedb_source {
                 DatabaseExportError::ClientChannelIsClosed { .. } => Request,
                 DatabaseExportError::ConceptRead { typedb_source } => concept_read_origin(typedb_source),
@@ -280,6 +351,15 @@ impl ServerStateError for LocalServerStateError {
                 DatabaseExportError::ShutdownInterrupt { .. }
                 | DatabaseExportError::TransactionCloseInterrupt { .. } => System,
             },
+            Self::SystemPermissionCannotBeGranted { typedb_source, .. }
+            | Self::SystemPermissionsCannotBeListed { typedb_source, .. }
+            | Self::SystemPermissionCannotBeRevoked { typedb_source, .. }
+            | Self::DatabasePermissionCannotBeGranted { typedb_source, .. }
+            | Self::DatabasePermissionsCannotBeListed { typedb_source, .. }
+            | Self::DatabasePermissionCannotBeRevoked { typedb_source, .. }
+            | Self::RoleCannotBeGranted { typedb_source, .. }
+            | Self::RolesCannotBeListed { typedb_source, .. }
+            | Self::RoleCannotBeRevoked { typedb_source, .. } => permission_management_origin(typedb_source),
             Self::NotInitialised { .. }
             | Self::FailedToOpenPrerequisiteTransaction { .. }
             | Self::TransactionOpenFailed { .. }
@@ -293,6 +373,13 @@ fn user_get_origin(error: &UserGetError) -> ErrorOrigin {
     match error {
         UserGetError::IllegalUsername { .. } => ErrorOrigin::Request,
         UserGetError::Unexpected { .. } => ErrorOrigin::Internal,
+    }
+}
+
+fn user_group_get_origin(error: &user::errors::UserGroupGetError) -> ErrorOrigin {
+    match error {
+        user::errors::UserGroupGetError::IllegalName { .. } => ErrorOrigin::Request,
+        user::errors::UserGroupGetError::Unexpected { .. } => ErrorOrigin::Internal,
     }
 }
 
@@ -429,6 +516,20 @@ fn function_read_origin(error: &FunctionReadError) -> ErrorOrigin {
     }
 }
 
+fn permission_management_origin(error: &PermissionManagementError) -> ErrorOrigin {
+    match error {
+        PermissionManagementError::UnexpectedSystemDB { .. }
+        | PermissionManagementError::UnexpectedDataCommit { .. }
+        | PermissionManagementError::UnexpectedNoRowsUpdated { .. } => ErrorOrigin::System,
+        PermissionManagementError::DatabaseNotFound { .. }
+        | PermissionManagementError::RoleNotFound { .. }
+        | PermissionManagementError::GranteeNotFound { .. }
+        | PermissionManagementError::GranteeDidNotHaveRevokedSystemPermission { .. }
+        | PermissionManagementError::GranteeDidNotHaveRevokedDatabasePermission { .. }
+        | PermissionManagementError::GranteeDidNotHaveRevokedRole { .. } => ErrorOrigin::Request,
+    }
+}
+
 fn snapshot_commit_origin(error: &SnapshotError) -> ErrorOrigin {
     match error {
         SnapshotError::Commit { typedb_source, .. } => match typedb_source {
@@ -451,4 +552,19 @@ impl From<LocalServerStateError> for ArcServerStateError {
 #[inline]
 pub fn arc_server_state_err<E: ServerStateError + Send + Sync + 'static>(e: E) -> ArcServerStateError {
     Arc::new(e)
+}
+
+#[derive(Debug, Clone)]
+pub enum PermissionRequirement {
+    System(SystemPermission),
+    Database(DatabasePermission),
+}
+
+impl fmt::Display for PermissionRequirement {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            PermissionRequirement::System(inner) => fmt::Display::fmt(inner, f),
+            PermissionRequirement::Database(inner) => fmt::Display::fmt(inner, f),
+        }
+    }
 }

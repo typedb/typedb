@@ -7,6 +7,7 @@
 use std::{convert::Infallible, fmt, str::FromStr};
 
 use cucumber::Parameter;
+use server::service::http::message::permission::PermissionPayload;
 
 use crate::message::ConceptResponse;
 
@@ -327,6 +328,38 @@ impl FromStr for VariableList {
     type Err = String;
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         Ok(Self(s.split(",").map(|s| s.replace("$", "").replace(" ", "")).collect()))
+    }
+}
+
+/// Parses a permission string of the form `manage-users`, `manage-databases`, `manage-permissions`,
+/// or `<permission>:<database>` (e.g. `transaction-read:mydb`).
+#[derive(Debug, Clone, Parameter)]
+#[param(name = "permission", regex = r"[a-z0-9_\-\:]+")]
+pub struct BDDPermission(pub PermissionPayload);
+
+impl FromStr for BDDPermission {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let payload = match s.split_once(':') {
+            None => match s {
+                "manage-users" => PermissionPayload::ManageUsers,
+                "manage-databases" => PermissionPayload::ManageDatabases,
+                "manage-permissions" => PermissionPayload::ManagePermissions,
+                other => return Err(format!("Unknown system permission: {other}")),
+            },
+            Some((kind, database)) => {
+                let database = database.to_owned();
+                match kind {
+                    "transaction-read" => PermissionPayload::TxRead { database },
+                    "transaction-write" => PermissionPayload::TxWrite { database },
+                    "schema-types" => PermissionPayload::ModifyTypes { database },
+                    "schema-roles" => PermissionPayload::ModifyRoles { database },
+                    "manage-roles" => PermissionPayload::ManageRoles { database },
+                    other => return Err(format!("Unknown database permission: {other}")),
+                }
+            }
+        };
+        Ok(Self(payload))
     }
 }
 

@@ -24,6 +24,9 @@
 	[dependencies.database]
 		workspace = true
 
+	[dependencies.encoding]
+		workspace = true
+
 	[dependencies.error]
 		workspace = true
 
@@ -49,6 +52,9 @@
 		workspace = true
 
 	[dependencies.storage]
+		workspace = true
+
+	[dependencies.tracing]
 		workspace = true
 
 	[dependencies.typeql]

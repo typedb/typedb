@@ -3,8 +3,12 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
-
+use database::transaction::DataCommitError;
 use error::typedb_error;
+use system::{
+    concepts::{DatabasePermission, Grantee, SchemaDefinedRole, SystemPermission},
+    repositories::SystemDBError,
+};
 
 typedb_error! {
     pub UserGetError(component = "User get", prefix = "USG") {
@@ -40,6 +44,57 @@ typedb_error! {
         UserNotFound(3, "User not found."),
         Unexpected(4, "An unexpected error has occurred in the process of deleting a user."),
         GetFailed(5, "Failed to check user existence.", typedb_source: UserGetError),
+    }
+}
+
+typedb_error! {
+    pub UserGroupGetError(component = "User group get", prefix = "UGG") {
+        IllegalName(1, "Invalid group name supplied."),
+        Unexpected(2, "An unexpected error has occurred in the process of getting a user group."),
+    }
+}
+
+typedb_error! {
+    pub UserGroupCreateError(component = "User group create", prefix = "UGC") {
+        IllegalName(1, "Invalid group name supplied."),
+        GroupAlreadyExists(2, "User group already exists."),
+        Unexpected(3, "An unexpected error has occurred in the process of creating a user group."),
+        GetFailed(4, "Failed to check user group existence.", typedb_source: UserGroupGetError),
+    }
+}
+
+typedb_error! {
+    pub UserGroupDeleteError(component = "User group delete", prefix = "UGD") {
+        IllegalName(1, "Invalid group name supplied."),
+        GroupNotFound(2, "User group not found."),
+        Unexpected(3, "An unexpected error has occurred in the process of deleting a user group."),
+        GetFailed(4, "Failed to check user group existence.", typedb_source: UserGroupGetError),
+    }
+}
+
+typedb_error! {
+    pub UserGroupMemberError(component = "User group member", prefix = "UGM") {
+        IllegalName(1, "Invalid name supplied."),
+        GroupNotFound(2, "User group not found."),
+        UserNotFound(3, "User not found."),
+        Unexpected(4, "An unexpected error has occurred in a user group member operation."),
+        NotAMember(5, "User is not a member of the group."),
+    }
+}
+
+typedb_error! {
+    pub PermissionManagementError(component = "Permission management", prefix = "UPM") {
+        UnexpectedSystemDB(1, "An unexpected error occurred during permission management.", typedb_source: SystemDBError),
+        UnexpectedDataCommit(2, "An unexpected error occurred during permission management.", typedb_source: DataCommitError),
+        UnexpectedNoRowsUpdated(3, "Unexpected: the write-query modified no rows."),
+
+        DatabaseNotFound(4, "The referenced database '{database}' was not found.", database: String),
+        RoleNotFound(5, "The referenced role '{role}' was not found in the database '{database}'.", database: String, role: String),
+        GranteeNotFound(6, "The grantee '{grantee}' was not found'.", grantee: Grantee),
+
+        GranteeDidNotHaveRevokedSystemPermission(7, "Grantee did not have the revoked system permission.", grantee: Grantee, permission: SystemPermission),
+        GranteeDidNotHaveRevokedDatabasePermission(8, "Grantee did not have the revoked database permission.", grantee: Grantee, permission: DatabasePermission),
+        GranteeDidNotHaveRevokedRole(9, "Grantee did not have the revoked role.", grantee: Grantee, role: SchemaDefinedRole),
     }
 }
 

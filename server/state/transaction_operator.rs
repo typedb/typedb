@@ -15,9 +15,11 @@ use concurrency::TokioTaskSpawner;
 use database::{database_manager::DatabaseManager, transaction::TransactionId};
 use futures::future::join_all;
 use options::TransactionOptions;
+use system::concepts::DatabasePermission;
 use tokio::sync::{RwLock, mpsc::Sender};
 
 use crate::{
+    authentication::DatabaseAccessorProfile,
     error::{ArcServerStateError, LocalServerStateError, arc_server_state_err},
     service::TransactionType,
     transaction::{Transaction, open_transaction_blocking},
@@ -35,8 +37,8 @@ pub(crate) struct TransactionInfo {
 pub trait TransactionOperator: Debug + Send + Sync {
     async fn open(
         &self,
+        accessor: &DatabaseAccessorProfile,
         database_name: &str,
-        owner: String,
         transaction_type: TransactionType,
         options: TransactionOptions,
         close_sender: Sender<()>,
@@ -101,8 +103,8 @@ impl LocalTransactionOperator {
 impl TransactionOperator for LocalTransactionOperator {
     async fn open(
         &self,
+        accessor: &DatabaseAccessorProfile,
         database_name: &str,
-        owner: String,
         transaction_type: TransactionType,
         options: TransactionOptions,
         close_sender: Sender<()>,
@@ -110,11 +112,24 @@ impl TransactionOperator for LocalTransactionOperator {
         let database = self.database_manager.database(database_name).ok_or_else(|| {
             arc_server_state_err(LocalServerStateError::DatabaseNotFound { name: database_name.to_string() })
         })?;
+        let required_permission = match transaction_type {
+            TransactionType::Read => DatabasePermission::TransactionRead,
+            TransactionType::Write => DatabasePermission::TransactionWrite,
+            TransactionType::Schema => DatabasePermission::SchemaTypes,
+        };
+        accessor.validate_has_permission(&required_permission)?;
         let transaction =
             open_transaction_blocking(database, transaction_type, options).await.map_err(|typedb_source| {
                 arc_server_state_err(LocalServerStateError::TransactionOpenFailed { typedb_source })
             })?;
-        self.record(transaction.id(), database_name.to_owned(), owner, transaction_type, close_sender).await;
+        self.record(
+            transaction.id(),
+            database_name.to_owned(),
+            accessor.username().to_owned(),
+            transaction_type,
+            close_sender,
+        )
+        .await;
         Ok(transaction)
     }
 

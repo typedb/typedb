@@ -16,6 +16,7 @@ rust_library(
         "//encoding:encoding",
         "//ir:ir",
         "//storage:storage",
+        "//system:system",
         "//util/test:test_utils",
 
         "@typeql//rust:typeql",

@@ -13,6 +13,7 @@ use database::{migration::database_exporter::DatabaseExporter, transaction::Tran
 use options::TransactionOptions;
 use resource::{constants::common::SECONDS_IN_DAY, distribution_info::DistributionInfo};
 use storage::durability_client::WALClient;
+use system::concepts::SystemPermission;
 use tokio::sync::{
     mpsc::{Receiver, Sender, error::TrySendError},
     watch,
@@ -25,6 +26,7 @@ use typedb_protocol::{
 };
 
 use crate::{
+    authentication::{Accessor, DatabaseAccessorProfile},
     error::LocalServerStateError,
     service::{
         TransactionType,
@@ -52,7 +54,7 @@ pub(crate) struct DatabaseExportService {
     distribution_info: DistributionInfo,
     server_state: Arc<ServerState>,
     database_name: String,
-    owner: String,
+    accessor: Accessor,
     response_sender: ResponseSender,
     shutdown_receiver: watch::Receiver<()>,
     close_receiver: Receiver<()>,
@@ -72,7 +74,7 @@ impl DatabaseExportService {
         distribution_info: DistributionInfo,
         server_state: Arc<ServerState>,
         database_name: String,
-        owner: String,
+        accessor: Accessor,
         response_sender: ResponseSender,
         shutdown_receiver: watch::Receiver<()>,
     ) -> Self {
@@ -81,7 +83,7 @@ impl DatabaseExportService {
             distribution_info,
             server_state,
             database_name,
-            owner,
+            accessor,
             response_sender,
             shutdown_receiver,
             close_receiver,
@@ -195,12 +197,16 @@ impl DatabaseExportService {
     }
 
     async fn open_transaction(&self) -> Result<TransactionRead<WALClient>, Status> {
+        // Verify we have ManageDatabases, then run as Default
+        let system_accessor =
+            self.server_state.users().as_system_accessor(&self.accessor).await.map_err(|err| err.into_status())?;
+        system_accessor.validate_has_permission(&SystemPermission::ManageDatabases).map_err(|err| err.into_status())?;
         let opened = self
             .server_state
             .transactions()
             .open(
+                &DatabaseAccessorProfile::Default,
                 &self.database_name,
-                self.owner.clone(),
                 TransactionType::Read,
                 Self::transaction_options(),
                 self.close_sender.clone(),

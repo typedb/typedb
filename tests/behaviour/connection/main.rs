@@ -5,4 +5,5 @@
  */
 
 mod database;
+mod permissions;
 mod transaction;
