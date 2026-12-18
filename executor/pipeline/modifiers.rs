@@ -376,11 +376,13 @@ where
                 Some(Ok(row)) => {
                     if self.require.required.iter().all(|&pos| !row.get(pos).is_none()) {
                         break;
+                    } else {
+                        // A required variable is empty: drop the row,
+                        // or it is peeked again forever.
+                        self.input.next();
                     }
                 }
             }
-            // A required variable is empty: drop the row, or it is peeked again forever.
-            self.input.next();
         }
         self.input.next()
     }
