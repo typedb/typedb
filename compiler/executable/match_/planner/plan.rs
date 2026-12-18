@@ -1567,7 +1567,6 @@ impl ConjunctionPlan<'_> {
                 let lhs_var = lhs.as_variable();
                 let rhs_var = rhs.as_variable();
                 let num_input_variables = [lhs_var, rhs_var].into_iter().flatten().dedup().count();
-                assert!(num_input_variables > 0);
 
                 let order = self.element_to_order[&VertexId::Pattern(pattern)];
                 let inputs = self.graph.pattern_to_variable[&pattern]
@@ -1850,13 +1849,6 @@ impl ConjunctionPlan<'_> {
             ($((with $with:ident))? $lhs:ident $con:ident $rhs:ident, $fw:ident($fwi:ident), $bw:ident($bwi:ident)) => {{
                 let lhs = $con.$lhs();
                 let rhs = $con.$rhs();
-
-                let lhs_var = lhs.as_variable();
-                let rhs_var = rhs.as_variable();
-
-                let num_input_variables = [lhs_var, rhs_var].into_iter().filter(|x| x.is_some()).count();
-
-                assert!(num_input_variables > 0);
 
                 let lhs_pos = lhs.clone().map(conjunction_builder.position_mapping());
                 let rhs_pos = rhs.clone().map(conjunction_builder.position_mapping());
