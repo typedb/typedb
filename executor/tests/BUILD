@@ -112,6 +112,16 @@ rust_test(
 )
 
 rust_test(
+    name = "test_execute_subpatterns",
+    crate_root = "execute_subpatterns.rs",
+    srcs = ["execute_subpatterns.rs"],
+    deps = deps + [
+        "//function",
+        "//query:query",
+    ],
+)
+
+rust_test(
     name = "test_efficiency",
     crate_root = "efficiency.rs",
     srcs = ["efficiency.rs"],
@@ -128,6 +138,7 @@ rustfmt_test(
         ":test_execute_isa",
         ":test_execute_links",
         ":test_execute_relation_index",
+        ":test_execute_subpatterns",
         ":test_functions",
         ":test_pipelines",
         ":test_select",
