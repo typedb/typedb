@@ -307,7 +307,7 @@ impl<T: Ord> ExtendMappedOperations<T> for BTreeSet<T> {}
 impl<T> FromIteratorMappedOperations<T> for Vec<T> {}
 impl<T> ExtendMappedOperations<T> for Vec<T> {}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum VertexTypeAnnotationsEntry {
     Concept(answer::Type),
     Value(ValueType),
@@ -401,18 +401,15 @@ impl VertexTypeAnnotationsTrait for ValueVertexTypes {
     }
 }
 
-impl VertexTypeAnnotationsTrait for BTreeMap<answer::Type, BTreeSet<answer::Type>> {
-    type NativeItem = answer::Type;
+impl VertexTypeAnnotationsTrait for BTreeMap<VertexTypeAnnotationsEntry, BTreeSet<VertexTypeAnnotationsEntry>> {
+    type NativeItem = VertexTypeAnnotationsEntry;
 
     fn contains_type<T: Into<VertexTypeAnnotationsEntry> + Copy>(&self, type_: &T) -> bool {
-        match (*type_).into() {
-            VertexTypeAnnotationsEntry::Concept(type_) => self.contains_key(&type_),
-            VertexTypeAnnotationsEntry::Value(_) => false,
-        }
+        self.contains_key(&(*type_).into())
     }
 
     fn iter_types(&self) -> impl Iterator<Item = VertexTypeAnnotationsEntry> {
-        self.keys().map(|type_| VertexTypeAnnotationsEntry::Concept(*type_))
+        self.keys().copied()
     }
 
     fn retain_intersection<OTHER: VertexTypeAnnotationsTrait>(&mut self, other: &OTHER) -> bool {
