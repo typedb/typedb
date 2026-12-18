@@ -152,16 +152,14 @@ pub fn build_pipeline_annotations(
         | AnnotatedStage::Insert { block, annotations: block_annotations, .. }
         | AnnotatedStage::Update { block, annotations: block_annotations, .. }
         | AnnotatedStage::Delete { block, annotations: block_annotations, .. } => {
-            block_annotations.type_annotations().iter().for_each(|(_scope_id, _annotations)| {
-                insert_pipeline_annotations_recursive(
-                    variable_registry,
-                    structure,
-                    StageIndex(index),
-                    block_annotations,
-                    block.conjunction(),
-                    &mut pipeline_annotations,
-                )
-            })
+            insert_pipeline_annotations_recursive(
+                variable_registry,
+                structure,
+                StageIndex(index),
+                block_annotations,
+                block.conjunction(),
+                &mut pipeline_annotations,
+            )
         }
         AnnotatedStage::Select(_)
         | AnnotatedStage::Sort(_)
