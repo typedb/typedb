@@ -48,13 +48,13 @@ define
     user plays abstract-permission:grantee;
     user-group plays abstract-permission:grantee;
 
-    ## system permissions
-    relation system-permission @abstract,
+    ## server permissions
+    relation server-permission @abstract,
         sub abstract-permission;
 
-    relation manage-databases sub system-permission;
-    relation manage-users sub system-permission;
-    relation manage-permissions sub system-permission;
+    relation manage-databases sub server-permission;
+    relation manage-users sub server-permission;
+    relation manage-permissions sub server-permission;
 
     ## database permissions
     relation database-permission @abstract,

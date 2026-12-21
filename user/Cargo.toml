@@ -30,6 +30,9 @@
 	[dependencies.query]
 		workspace = true
 
+	[dependencies.rand]
+		workspace = true
+
 	[dependencies.resource]
 		workspace = true
 

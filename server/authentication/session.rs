@@ -6,64 +6,59 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, OnceLock, RwLock},
+    sync::{Arc, RwLock},
 };
 
 use database::database::DatabaseId;
 use system::concepts::{DatabasePermission, DatabaseRBACRole, SystemPermission};
+use user::permission_manager::PermissionStalenessChecker;
 
 use crate::error::ArcServerStateError;
 
 #[derive(Debug)]
-pub(crate) struct UserSystemPermissions {
+pub(crate) struct UserServerPermissions {
+    pub(crate) cached_at_version: u64,
+    pub(crate) staleness_checker: Arc<PermissionStalenessChecker>,
     pub(crate) permissions: HashSet<SystemPermission>,
 }
 
 #[derive(Debug)]
 pub(crate) struct UserDatabasePermissions {
+    pub(crate) cached_at_version: u64,
+    pub(crate) staleness_checker: Arc<PermissionStalenessChecker>,
     pub(crate) permissions: HashSet<DatabasePermission>,
     pub(crate) roles: HashSet<DatabaseRBACRole>,
 }
 
 #[derive(Debug)]
 pub(crate) struct UserPermissionCache {
-    server_permissions: OnceLock<Arc<UserSystemPermissions>>,
+    server_permissions: RwLock<Option<Arc<UserServerPermissions>>>,
     database_permissions: RwLock<HashMap<DatabaseId, Arc<UserDatabasePermissions>>>,
 }
 
 impl UserPermissionCache {
-    fn new() -> Self {
-        Self { server_permissions: OnceLock::new(), database_permissions: RwLock::new(HashMap::new()) }
-    }
-}
-
-#[derive(Debug)]
-pub struct UserSession {
-    username: String,
-    permission_cache: UserPermissionCache,
-}
-
-impl UserSession {
-    pub fn new(username: String) -> UserSession {
-        Self { username, permission_cache: UserPermissionCache::new() }
-    }
-
-    pub fn username(&self) -> &str {
-        self.username.as_str()
+    pub(crate) fn new() -> Self {
+        Self { server_permissions: RwLock::new(None), database_permissions: RwLock::new(HashMap::new()) }
     }
 
     pub(crate) fn get_server_permissions(
         &self,
-        or_else: impl FnOnce() -> Result<UserSystemPermissions, ArcServerStateError>,
-    ) -> Result<Arc<UserSystemPermissions>, ArcServerStateError> {
-        if let Some(cached_permissions) = self.permission_cache.server_permissions.get() {
-            Ok(cached_permissions.clone())
-        } else {
-            let arced_permissions = Arc::new(or_else()?);
-            // Not a big deal. Another thread won the initialisation race.
-            let _ = self.permission_cache.server_permissions.set(arced_permissions.clone());
-            Ok(arced_permissions)
+        or_else: impl FnOnce() -> Result<UserServerPermissions, ArcServerStateError>,
+    ) -> Result<Arc<UserServerPermissions>, ArcServerStateError> {
+        let read_guard = self.server_permissions.read().expect("ServerPermissions lock was poisoned");
+        if let Some(cached_permissions) = &*read_guard {
+            if cached_permissions.staleness_checker.is_not_stale(cached_permissions.cached_at_version) {
+                return Ok(cached_permissions.clone());
+            }
         }
+        drop(read_guard);
+        let arced_permissions = Arc::new(or_else()?);
+        let _ = self
+            .server_permissions
+            .write()
+            .expect("ServerPermissions lock was poisoned")
+            .insert(arced_permissions.clone());
+        Ok(arced_permissions)
     }
 
     pub(crate) fn get_database_permissions(
@@ -71,15 +66,16 @@ impl UserSession {
         database: &DatabaseId,
         or_else: impl FnOnce() -> Result<UserDatabasePermissions, ArcServerStateError>,
     ) -> Result<Arc<UserDatabasePermissions>, ArcServerStateError> {
-        let read_guard = self.permission_cache.database_permissions.read().expect("DatabasePermissions lock was poisoned");
+        let read_guard = self.database_permissions.read().expect("DatabasePermissions lock was poisoned");
         if let Some(cached_permissions) = read_guard.get(database) {
-            return Ok(cached_permissions.clone());
+            if cached_permissions.staleness_checker.is_not_stale(cached_permissions.cached_at_version) {
+                return Ok(cached_permissions.clone());
+            }
         }
         drop(read_guard);
 
         let arced_permissions = Arc::new(or_else()?);
-        self.permission_cache
-            .database_permissions
+        self.database_permissions
             .write()
             .expect("DatabasePermissions lock was poisoned")
             .insert(database.clone(), arced_permissions.clone());

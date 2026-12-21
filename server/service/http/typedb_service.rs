@@ -44,7 +44,7 @@ use crate::{
                 permission::{
                     PermissionPayload, PermissionsResponse, RolePayload, RolesResponse, UserGroupPath,
                     encode_database_permission, encode_permissions, encode_role_entry, encode_roles,
-                    encode_system_permission,
+                    encode_server_permission,
                 },
                 query::{GivenRowsHttp, QueryOptionsPayload, QueryPayload, TransactionQueryPayload},
                 server::encode_servers,
@@ -1036,17 +1036,17 @@ impl HTTPTypeDBService {
                 match payload {
                     PermissionPayload::ManageUsers => {
                         user_manager
-                            .grant_system_permission(&system_accessor, grantee, SystemPermission::ManageUsers)
+                            .grant_server_permission(&system_accessor, grantee, SystemPermission::ManageUsers)
                             .await
                     }
                     PermissionPayload::ManageDatabases => {
                         user_manager
-                            .grant_system_permission(&system_accessor, grantee, SystemPermission::ManageDatabases)
+                            .grant_server_permission(&system_accessor, grantee, SystemPermission::ManageDatabases)
                             .await
                     }
                     PermissionPayload::ManagePermissions => {
                         user_manager
-                            .grant_system_permission(&system_accessor, grantee, SystemPermission::ManagePermissions)
+                            .grant_server_permission(&system_accessor, grantee, SystemPermission::ManagePermissions)
                             .await
                     }
                     PermissionPayload::TxRead { database } => {
@@ -1110,9 +1110,9 @@ impl HTTPTypeDBService {
                 let user_manager = service.server_state.users();
                 let mut granted = Vec::new();
 
-                let system_permissions =
-                    user_manager.list_system_permissions(&system_accessor, &grantee).await.map_err(to_http_error)?;
-                granted.extend(system_permissions.into_iter().map(encode_system_permission));
+                let server_permissions =
+                    user_manager.list_server_permissions(&system_accessor, &grantee).await.map_err(to_http_error)?;
+                granted.extend(server_permissions.into_iter().map(encode_server_permission));
 
                 let database_names = service.server_state.databases().all().await.map_err(to_http_error)?;
                 for database_name in &database_names {
@@ -1152,17 +1152,17 @@ impl HTTPTypeDBService {
                 match payload {
                     PermissionPayload::ManageUsers => {
                         user_manager
-                            .revoke_system_permission(&system_accessor, grantee, SystemPermission::ManageUsers)
+                            .revoke_server_permission(&system_accessor, grantee, SystemPermission::ManageUsers)
                             .await
                     }
                     PermissionPayload::ManageDatabases => {
                         user_manager
-                            .revoke_system_permission(&system_accessor, grantee, SystemPermission::ManageDatabases)
+                            .revoke_server_permission(&system_accessor, grantee, SystemPermission::ManageDatabases)
                             .await
                     }
                     PermissionPayload::ManagePermissions => {
                         user_manager
-                            .revoke_system_permission(&system_accessor, grantee, SystemPermission::ManagePermissions)
+                            .revoke_server_permission(&system_accessor, grantee, SystemPermission::ManagePermissions)
                             .await
                     }
                     PermissionPayload::TxRead { database } => {

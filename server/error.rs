@@ -152,7 +152,7 @@ typedb_error! {
         DatabaseImportDiscardFailed(25, "Unable to discard database import.", typedb_source: DatabaseDeleteError),
         ConcurrentImportLimitReached(27, "Too many concurrent imports (limit {limit}). Retry later.", limit: usize),
 
-        SystemPermissionsCannotBeListed(28, "Unable to list system permissions of '{grantee}'.", typedb_source: PermissionManagementError, grantee: Grantee),
+        ServerPermissionsCannotBeListed(28, "Unable to list server permissions of '{grantee}'.", typedb_source: PermissionManagementError, grantee: Grantee),
         SystemPermissionCannotBeGranted(29, "Unable to grant the system permission '{permission}' to '{grantee}'.", typedb_source: PermissionManagementError, grantee: Grantee, permission: SystemPermission),
         SystemPermissionCannotBeRevoked(30, "Unable to revoke system permission '{permission}' from '{grantee}'.", typedb_source: PermissionManagementError, grantee: Grantee, permission: SystemPermission),
         DatabasePermissionsCannotBeListed(31, "Unable to list database permissions of '{grantee}' on database '{database}'.", typedb_source: PermissionManagementError, grantee: Grantee, database: String),
@@ -224,7 +224,7 @@ impl ServerStateError for LocalServerStateError {
             | Self::DatabaseImportFinaliseFailed { .. }
             | Self::DatabaseImportDiscardFailed { .. }
             | Self::SystemPermissionCannotBeGranted { .. }
-            | Self::SystemPermissionsCannotBeListed { .. }
+            | Self::ServerPermissionsCannotBeListed { .. }
             | Self::SystemPermissionCannotBeRevoked { .. }
             | Self::DatabasePermissionCannotBeGranted { .. }
             | Self::DatabasePermissionsCannotBeListed { .. }
@@ -355,7 +355,7 @@ impl ServerStateError for LocalServerStateError {
                 | DatabaseExportError::TransactionCloseInterrupt { .. } => System,
             },
             Self::SystemPermissionCannotBeGranted { typedb_source, .. }
-            | Self::SystemPermissionsCannotBeListed { typedb_source, .. }
+            | Self::ServerPermissionsCannotBeListed { typedb_source, .. }
             | Self::SystemPermissionCannotBeRevoked { typedb_source, .. }
             | Self::DatabasePermissionCannotBeGranted { typedb_source, .. }
             | Self::DatabasePermissionsCannotBeListed { typedb_source, .. }

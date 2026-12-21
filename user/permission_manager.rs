@@ -3,7 +3,13 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{
+        Arc, RwLock,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 
 use database::{Database, database::DatabaseId, transaction::DataCommitError};
 use storage::durability_client::WALClient;
@@ -18,11 +24,44 @@ use crate::errors::PermissionManagementError;
 #[derive(Debug)]
 pub struct PermissionManager {
     transaction_util: TransactionUtil,
+    server_staleness: Arc<PermissionStalenessChecker>,
+    database_staleness: RwLock<HashMap<DatabaseId, Arc<PermissionStalenessChecker>>>,
 }
 
 impl PermissionManager {
     pub fn new(system_db: Arc<Database<WALClient>>) -> Self {
-        Self { transaction_util: TransactionUtil::new(system_db.clone()) }
+        let transaction_util = TransactionUtil::new(system_db.clone());
+        let server_staleness = Arc::new(PermissionStalenessChecker::new());
+        let database_staleness = RwLock::new(HashMap::new());
+        Self { transaction_util, server_staleness, database_staleness }
+    }
+
+    pub fn server_permissions_staleness_checker(&self) -> Arc<PermissionStalenessChecker> {
+        self.server_staleness.clone()
+    }
+
+    pub fn database_permissions_staleness_checker(&self, database: &DatabaseId) -> Arc<PermissionStalenessChecker> {
+        let read_guard = self.database_staleness.read().expect("Database staleness checker lock was poisoned");
+        if let Some(staleness_checker) = read_guard.get(database) {
+            return staleness_checker.clone();
+        }
+        drop(read_guard);
+
+        let mut write_guard = self.database_staleness.write().expect("Database staleness checker lock was poisoned");
+        // Re-check for races. It's important everyone has the same checker.
+        write_guard.entry(*database).or_insert_with(|| Arc::new(PermissionStalenessChecker::new())).clone()
+    }
+
+    fn invalidate_server_permissions(&self) {
+        self.server_staleness.record_new_version();
+    }
+
+    fn invalidate_database_permissions(&self, database: &DatabaseId) {
+        // If no checker exists yet, nothing can have cached permissions for this database.
+        let read_guard = self.database_staleness.read().expect("Database staleness checker lock was poisoned");
+        if let Some(staleness_checker) = read_guard.get(database) {
+            staleness_checker.record_new_version();
+        }
     }
 
     fn validate_grantee_exists(&self, grantee: &Grantee) -> Result<(), PermissionManagementError> {
@@ -36,13 +75,13 @@ impl PermissionManager {
         }
     }
 
-    pub fn list_system_permissions(
+    pub fn list_server_permissions(
         &self,
         grantee: &Grantee,
     ) -> Result<HashSet<SystemPermission>, PermissionManagementError> {
         self.validate_grantee_exists(grantee)?;
         self.transaction_util
-            .read_transaction(move |tx| rbac_repository::list_system_permissions(tx, grantee))
+            .read_transaction(move |tx| rbac_repository::list_server_permissions(tx, grantee))
             .map_err(|typedb_source| PermissionManagementError::UnexpectedSystemDB { typedb_source })
     }
 
@@ -68,7 +107,7 @@ impl PermissionManager {
             .map_err(|typedb_source| PermissionManagementError::UnexpectedSystemDB { typedb_source })
     }
 
-    pub fn grant_system_permission(
+    pub fn grant_server_permission(
         &self,
         grantee: &Grantee,
         granted_permission: &SystemPermission,
@@ -77,9 +116,10 @@ impl PermissionManager {
         let grant_result = self
             .transaction_util
             .write_transaction(move |snapshot, txn_managers| {
-                rbac_repository::grant_system_permission(snapshot, &txn_managers, grantee, granted_permission)
+                rbac_repository::grant_server_permission(snapshot, &txn_managers, grantee, granted_permission)
             })
             .1;
+        self.invalidate_server_permissions();
         map_write_error_diagnose_if_empty(grant_result, || PermissionManagementError::UnexpectedNoRowsUpdated {})
     }
 
@@ -102,6 +142,7 @@ impl PermissionManager {
                 )
             })
             .1;
+        self.invalidate_database_permissions(database);
         map_write_error_diagnose_if_empty(grant_result, || PermissionManagementError::UnexpectedNoRowsUpdated {})
     }
 
@@ -117,10 +158,11 @@ impl PermissionManager {
                 rbac_repository::grant_role(snapshot, &txn_managers, grantee, granted_role)
             })
             .1;
+        self.invalidate_database_permissions(&granted_role.database);
         map_write_error_diagnose_if_empty(grant_result, || PermissionManagementError::UnexpectedNoRowsUpdated {})
     }
 
-    pub fn revoke_system_permission(
+    pub fn revoke_server_permission(
         &self,
         grantee: &Grantee,
         permission: &SystemPermission,
@@ -129,9 +171,10 @@ impl PermissionManager {
         let revoke_result = self
             .transaction_util
             .write_transaction(move |snapshot, txn_managers| {
-                rbac_repository::revoke_system_permission(snapshot, &txn_managers, grantee, permission)
+                rbac_repository::revoke_server_permission(snapshot, &txn_managers, grantee, permission)
             })
             .1;
+        self.invalidate_server_permissions();
         map_write_error_diagnose_if_empty(revoke_result, || {
             PermissionManagementError::GranteeDidNotHaveRevokedSystemPermission {
                 grantee: grantee.clone(),
@@ -153,6 +196,7 @@ impl PermissionManager {
                 rbac_repository::revoke_database_permission(snapshot, &txn_managers, grantee, database, permission)
             })
             .1;
+        self.invalidate_database_permissions(database);
         map_write_error_diagnose_if_empty(revoke_result, || {
             PermissionManagementError::GranteeDidNotHaveRevokedDatabasePermission {
                 grantee: grantee.clone(),
@@ -168,6 +212,7 @@ impl PermissionManager {
                 rbac_repository::revoke_role(snapshot, &txn_managers, grantee, role)
             })
             .1;
+        self.invalidate_database_permissions(&role.database);
         map_write_error_diagnose_if_empty(revoke_result, || PermissionManagementError::GranteeDidNotHaveRevokedRole {
             grantee: grantee.clone(),
             role: role.clone(),
@@ -187,5 +232,32 @@ fn map_write_error_diagnose_if_empty(
         }
         Ok(Err(typedb_source)) => Err(PermissionManagementError::UnexpectedSystemDB { typedb_source }),
         Err(typedb_source) => Err(PermissionManagementError::UnexpectedDataCommit { typedb_source }),
+    }
+}
+
+#[derive(Debug)]
+pub struct PermissionStalenessChecker {
+    version: AtomicU64,
+}
+
+impl PermissionStalenessChecker {
+    fn new() -> Self {
+        Self { version: AtomicU64::new(0) }
+    }
+
+    // Callers must read the version *before* reading permissions from the system DB,
+    // so a concurrent grant/revoke committed in between makes the cached entry stale rather than lost.
+    pub fn current_version(&self) -> u64 {
+        self.version.load(Ordering::Acquire)
+    }
+
+    fn record_new_version(&self) {
+        self.version.fetch_add(1, Ordering::Release);
+    }
+
+    pub fn is_not_stale(&self, cache_version: u64) -> bool {
+        let current = self.current_version();
+        debug_assert!(cache_version <= current);
+        cache_version == current
     }
 }

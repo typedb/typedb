@@ -69,7 +69,7 @@ pub mod user_repository {
 
     use crate::{
         concepts::{Credential, PasswordHash, User},
-        repositories::{SystemDBError, given_rows_from, is_valid_typeql_value, string_entry},
+        repositories::{SystemDBError, WrittenRowCount, given_rows_from, is_valid_typeql_value, string_entry},
         util::{
             answer_util::get_string,
             query_util::{execute_read_pipeline, execute_read_pipeline_with_given, execute_write_pipeline_with_given},
@@ -222,6 +222,41 @@ pub mod user_repository {
         }
     }
 
+    /// Deletes the user's permissions, role-assignments & group memberships, so that the user itself can be deleted.
+    pub fn delete_all_user_relations(
+        snapshot: WriteSnapshot<WALClient>,
+        txn_managers: &TxnManagers,
+        username: &str,
+    ) -> (Result<WrittenRowCount, SystemDBError>, Arc<WriteSnapshot<WALClient>>) {
+        if !is_valid_username(username) {
+            return (Err(SystemDBError::IllegalQueryInput {}), Arc::new(snapshot));
+        }
+        let given_rows = given_rows_from([(V_USER_NAME, string_entry(username.to_owned()))]);
+        let query_string = format!(
+            r#"
+            given ${V_USER_NAME}: string;
+            match
+                ${I_USER} isa user, has name == ${V_USER_NAME};
+                {{ $relation isa abstract-permission, links (grantee: ${I_USER}); }} or
+                {{ $relation isa role-assignment, links (grantee: ${I_USER}); }} or
+                {{ $relation isa group-membership, links (user: ${I_USER}); }};
+            delete $relation;
+            "#
+        );
+        let query = parse_query(&query_string).expect("Unexpected parse error in user relations delete");
+        let (result, snapshot) = execute_write_pipeline_with_given(
+            snapshot,
+            txn_managers,
+            query.into_structure().into_pipeline(),
+            &query_string,
+            Some(given_rows),
+        );
+        match result {
+            Ok(rows) => (Ok(WrittenRowCount(rows.len())), snapshot),
+            Err(typedb_source) => (Err(SystemDBError::QueryFailed { typedb_source }), snapshot),
+        }
+    }
+
     pub fn delete(
         snapshot: WriteSnapshot<WALClient>,
         txn_managers: &TxnManagers,
@@ -322,7 +357,7 @@ pub mod rbac_repository {
         Ok(row_count > 0)
     }
 
-    pub fn list_system_permissions(
+    pub fn list_server_permissions(
         tx: TransactionRead<WALClient>,
         grantee: &Grantee,
     ) -> Result<HashSet<SystemPermission>, SystemDBError> {
@@ -334,7 +369,7 @@ pub mod rbac_repository {
             given ${V_GRANTEE_NAME}: string;
             match
                 {match_extended_grantee_pattern}
-                ${I_GRANTED_PERMISSION} isa system-permission,
+                ${I_GRANTED_PERMISSION} isa server-permission,
                     links (grantee: ${I_EXTENDED_GRANTEE});
             match
                 ${I_GRANTED_PERMISSION} isa! ${T_PERMISSION_TYPE};
@@ -343,7 +378,7 @@ pub mod rbac_repository {
         "#
         );
         let rows = execute_read_permission_query(tx, query_string, given_rows)?;
-        Ok(rows.into_iter().filter_map(try_system_permission_from_row).collect())
+        Ok(rows.into_iter().filter_map(try_server_permission_from_row).collect())
     }
 
     pub fn list_database_permissions(
@@ -404,7 +439,7 @@ pub mod rbac_repository {
         Ok(rows.into_iter().map(granted_role_from_row).collect())
     }
 
-    pub fn grant_system_permission(
+    pub fn grant_server_permission(
         snapshot: WriteSnapshot<WALClient>,
         txn_managers: &TxnManagers,
         grantee: &Grantee,
@@ -484,7 +519,7 @@ pub mod rbac_repository {
         execute_write_permission_query(snapshot, txn_managers, query_string, given_rows)
     }
 
-    pub fn revoke_system_permission(
+    pub fn revoke_server_permission(
         snapshot: WriteSnapshot<WALClient>,
         txn_managers: &TxnManagers,
         grantee: &Grantee,
@@ -606,7 +641,7 @@ pub mod rbac_repository {
         }
     }
 
-    fn try_system_permission_from_row(row: HashMap<String, VariableValue>) -> Option<SystemPermission> {
+    fn try_server_permission_from_row(row: HashMap<String, VariableValue>) -> Option<SystemPermission> {
         let entry = row.get(V_PERMISSION_LABEL).expect("Expected permission label value");
         SystemPermission::try_from_typeql_label(entry.as_value().unwrap_string_ref())
     }
@@ -729,7 +764,8 @@ pub mod user_group_repository {
         }
     }
 
-    pub fn delete_memberships(
+    /// Deletes the group's permissions, role-assignments & memberships, so that the group itself can be deleted.
+    pub fn delete_all_group_relations(
         snapshot: WriteSnapshot<WALClient>,
         txn_managers: &TxnManagers,
         group_name: &str,
@@ -744,8 +780,10 @@ pub mod user_group_repository {
             given ${V_GROUP_NAME}: string;
             match
                 ${I_GROUP} isa user-group, has name == ${V_GROUP_NAME};
-                ${I_MEMBERSHIP} isa group-membership, links (group: ${I_GROUP});
-            delete ${I_MEMBERSHIP};
+                {{ $relation isa abstract-permission, links (grantee: ${I_GROUP}); }} or
+                {{ $relation isa role-assignment, links (grantee: ${I_GROUP}); }} or
+                {{ $relation isa group-membership, links (group: ${I_GROUP}); }};
+            delete $relation;
             "#
         );
         execute_write_group_query(snapshot, txn_managers, query_string, given_rows)

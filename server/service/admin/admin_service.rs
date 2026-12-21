@@ -82,7 +82,7 @@ impl admin_proto::type_db_admin_server::TypeDbAdmin for AdminService {
             .with_target_username(username.as_str())
             .run(|| async {
                 let credential = Credential::new_password(&password);
-                let accessor = &AccessorServerPermissions::Default;
+                let accessor = &AccessorServerPermissions::System;
                 self.server_state
                     .users()
                     .update(accessor, &username, None, Some(credential))

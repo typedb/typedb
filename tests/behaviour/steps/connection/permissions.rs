@@ -26,16 +26,16 @@ async fn user_has_permission(
             let permissions = context
                 .server_state()
                 .users()
-                .list_system_permissions(&AccessorServerPermissions::Default, &grantee)
+                .list_server_permissions(&AccessorServerPermissions::System, &grantee)
                 .await
-                .expect("Failed to list system permissions");
+                .expect("Failed to list server permissions");
             has_or_doesnt.check_contains(&permissions, expected);
         }
         BDDPermission::Database { database, permission: expected } => {
             let permissions = context
                 .server_state()
                 .users()
-                .list_database_permissions(&AccessorServerPermissions::Default, &grantee, database)
+                .list_database_permissions(&AccessorServerPermissions::System, &grantee, database)
                 .await
                 .expect("Failed to list database permissions");
             has_or_doesnt.check_contains(&permissions, expected);
@@ -58,7 +58,7 @@ async fn grant_user_permission(
         server_state.users().accessor_server_permissions(&accessor).await.expect("Failed to get system accessor");
     let result = match permission {
         BDDPermission::System(perm) => {
-            server_state.users().grant_system_permission(&system_accessor, grantee, perm).await
+            server_state.users().grant_server_permission(&system_accessor, grantee, perm).await
         }
         BDDPermission::Database { database, permission: perm } => {
             server_state.users().grant_database_permission(&system_accessor, grantee, &database, perm).await
@@ -82,7 +82,7 @@ async fn ungrant_user_permission(
         server_state.users().accessor_server_permissions(&accessor).await.expect("Failed to get system accessor");
     let result = match permission {
         BDDPermission::System(perm) => {
-            server_state.users().revoke_system_permission(&system_accessor, grantee, perm).await
+            server_state.users().revoke_server_permission(&system_accessor, grantee, perm).await
         }
         BDDPermission::Database { database, permission: perm } => {
             server_state.users().revoke_database_permission(&system_accessor, grantee, &database, perm).await
@@ -176,7 +176,7 @@ async fn all_user_groups_contains(context: &mut Context, group_name: String) {
     let groups = context
         .server_state()
         .users()
-        .all_groups(&AccessorServerPermissions::Default)
+        .all_groups(&AccessorServerPermissions::System)
         .await
         .expect("Failed to list groups");
     assert!(
@@ -191,7 +191,7 @@ async fn all_user_groups_does_not_contain(context: &mut Context, group_name: Str
     let groups = context
         .server_state()
         .users()
-        .all_groups(&AccessorServerPermissions::Default)
+        .all_groups(&AccessorServerPermissions::System)
         .await
         .expect("Failed to list groups");
     assert!(
@@ -226,7 +226,7 @@ async fn group_members_contains(context: &mut Context, group_name: String, usern
     let members = context
         .server_state()
         .users()
-        .list_group_members(&AccessorServerPermissions::Default, &group_name)
+        .list_group_members(&AccessorServerPermissions::System, &group_name)
         .await
         .expect("Failed to list group members");
     assert!(
@@ -241,7 +241,7 @@ async fn group_members_does_not_contain(context: &mut Context, group_name: Strin
     let members = context
         .server_state()
         .users()
-        .list_group_members(&AccessorServerPermissions::Default, &group_name)
+        .list_group_members(&AccessorServerPermissions::System, &group_name)
         .await
         .expect("Failed to list group members");
     assert!(
@@ -256,7 +256,7 @@ async fn user_groups_contains(context: &mut Context, username: String, group_nam
     let groups = context
         .server_state()
         .users()
-        .list_group_membership(&AccessorServerPermissions::Default, &username)
+        .list_group_membership(&AccessorServerPermissions::System, &username)
         .await
         .expect("Failed to list group membership");
     assert!(
@@ -271,7 +271,7 @@ async fn user_groups_does_not_contain(context: &mut Context, username: String, g
     let groups = context
         .server_state()
         .users()
-        .list_group_membership(&AccessorServerPermissions::Default, &username)
+        .list_group_membership(&AccessorServerPermissions::System, &username)
         .await
         .expect("Failed to list group membership");
     assert!(
@@ -295,7 +295,7 @@ async fn grant_user_group_permission(
         server_state.users().accessor_server_permissions(&accessor).await.expect("Failed to get system accessor");
     let result = match permission {
         BDDPermission::System(perm) => {
-            server_state.users().grant_system_permission(&system_accessor, grantee, perm).await
+            server_state.users().grant_server_permission(&system_accessor, grantee, perm).await
         }
         BDDPermission::Database { database, permission: perm } => {
             server_state.users().grant_database_permission(&system_accessor, grantee, &database, perm).await

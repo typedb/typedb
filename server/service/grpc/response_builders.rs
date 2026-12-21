@@ -425,7 +425,7 @@ pub(crate) mod permissions {
         typedb_protocol::Database { name }
     }
 
-    pub(crate) fn system_permission_to_proto(perm: SystemPermission) -> permissions::Permission {
+    pub(crate) fn server_permission_to_proto(perm: SystemPermission) -> permissions::Permission {
         let p = match perm {
             SystemPermission::ManageUsers => permission::Permission::ManageUsers(permission::ManageUsers {}),
             SystemPermission::ManageDatabases => {

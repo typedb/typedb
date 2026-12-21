@@ -198,14 +198,24 @@ impl DatabaseExportService {
 
     async fn open_transaction(&self) -> Result<TransactionRead<WALClient>, Status> {
         // Verify we have ManageDatabases, then run as Default
-        let system_accessor =
-            self.server_state.users().accessor_server_permissions(&self.accessor).await.map_err(|err| err.into_status())?;
+        let system_accessor = self
+            .server_state
+            .users()
+            .accessor_server_permissions(&self.accessor)
+            .await
+            .map_err(|err| err.into_status())?;
+        let database_accessor = self
+            .server_state
+            .users()
+            .accessor_database_permissions(&self.accessor, self.database_name.as_str())
+            .await
+            .map_err(|err| err.into_status())?;
         system_accessor.validate_has_permission(&SystemPermission::ManageDatabases).map_err(|err| err.into_status())?;
         let opened = self
             .server_state
             .transactions()
             .open(
-                &AccessorDatabasePermissions::Default,
+                &database_accessor,
                 &self.database_name,
                 TransactionType::Read,
                 Self::transaction_options(),

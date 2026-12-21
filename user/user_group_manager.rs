@@ -66,24 +66,16 @@ impl UserGroupManager {
         if !self.contains(group_name).map_err(|e| UserGroupDeleteError::GetFailed { typedb_source: e })? {
             return Err(UserGroupDeleteError::GroupNotFound {});
         }
-        // Delete all memberships first (there may be 0, which is fine).
-        let memberships_result = self
-            .transaction_util
-            .write_transaction(|snapshot, txn_managers| {
-                user_group_repository::delete_memberships(snapshot, &txn_managers, group_name)
-            })
-            .1;
-        match memberships_result {
-            Ok(Ok(_)) => {}
-            Ok(Err(SystemDBError::IllegalQueryInput { .. })) => return Err(UserGroupDeleteError::IllegalName {}),
-            Ok(Err(_)) | Err(_) => return Err(UserGroupDeleteError::Unexpected {}),
-        }
-        // TODO: Clean up group permissions & role-assignments
-
-        // Then delete the group entity.
         let group_result = self
             .transaction_util
             .write_transaction(|snapshot, txn_managers| {
+                let (result, snapshot) =
+                    user_group_repository::delete_all_group_relations(snapshot, &txn_managers, group_name);
+                let snapshot =
+                    Arc::try_unwrap(snapshot).unwrap_or_else(|_| panic!("Expected unique ownership of snapshot"));
+                if let Err(err) = result {
+                    return (Err(err), Arc::new(snapshot));
+                }
                 user_group_repository::delete_group(snapshot, &txn_managers, group_name)
             })
             .1;

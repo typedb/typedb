@@ -27,11 +27,7 @@ use storage::durability_client::WALClient;
 use test_utils::assert_matches;
 use tokio::sync::mpsc::channel;
 
-use crate::{
-    ActiveTransaction, Context,
-    connection::{BehaviourConnectionTestExecutionError, admin_accessor},
-    generic_step, util,
-};
+use crate::{ActiveTransaction, Context, connection::BehaviourConnectionTestExecutionError, generic_step, util};
 
 async fn server_open_transaction_for_database(
     state: &'_ ServerState,
@@ -199,18 +195,18 @@ async fn test_schema_export(context: &mut Context, types_syntax: &str) {
     let state = context.server_state();
     if !types_syntax.trim().is_empty() {
         const REIMPORT_DB: &str = "schema_reimport_from_test_tmp";
-        state.databases().create(&AccessorServerPermissions::Default, REIMPORT_DB).await.unwrap();
+        state.databases().create(&AccessorServerPermissions::System, REIMPORT_DB).await.unwrap();
         let reimport = state.databases().get(REIMPORT_DB).await.unwrap().unwrap();
         match execute_schema_transaction(reimport.clone(), types_syntax) {
             Ok(_) => {
                 let re_exported_syntax = get_types_syntax(reimport.clone());
                 assert_eq!(re_exported_syntax, types_syntax);
                 drop(reimport);
-                state.databases().delete(&AccessorServerPermissions::Default, REIMPORT_DB).await.unwrap();
+                state.databases().delete(&AccessorServerPermissions::System, REIMPORT_DB).await.unwrap();
             }
             Err(err) => {
                 drop(reimport);
-                state.databases().delete(&AccessorServerPermissions::Default, REIMPORT_DB).await.unwrap();
+                state.databases().delete(&AccessorServerPermissions::System, REIMPORT_DB).await.unwrap();
                 panic!("Failed to execute schema re-import: {}", err);
             }
         }

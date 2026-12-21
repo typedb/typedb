@@ -12,12 +12,11 @@ use axum_extra::{
 };
 use error::typedb_error;
 use http::Extensions;
-use resource::constants::server::DEFAULT_USER_NAME;
 use system::concepts::{DatabasePermission, Grantee, SystemPermission};
 use tonic::metadata::MetadataMap;
 
 use crate::{
-    authentication::session::{UserDatabasePermissions, UserSession, UserSystemPermissions},
+    authentication::session::{UserDatabasePermissions, UserPermissionCache, UserServerPermissions},
     error::{ArcServerStateError, LocalServerStateError, PermissionRequirement, arc_server_state_err},
     state::ServerState,
 };
@@ -71,10 +70,12 @@ pub(crate) async fn authenticate<T>(
     }
 }
 
+const SYSTEM_ACCESSOR_NAME: &str = "_SYSTEM_ACCESSOR";
 #[derive(Debug, Clone)]
 pub enum Accessor {
-    Default,
-    Session(Arc<UserSession>),
+    System,
+    SuperAdmin { username: String },
+    Permissioned { username: String, permissions: Arc<UserPermissionCache> },
 }
 
 impl Accessor {
@@ -84,23 +85,36 @@ impl Accessor {
 
     pub fn username(&self) -> &str {
         match self {
-            Accessor::Default => DEFAULT_USER_NAME,
-            Accessor::Session(session) => session.username(),
+            Self::System => SYSTEM_ACCESSOR_NAME,
+            Self::SuperAdmin { username } => username.as_str(),
+            Self::Permissioned { username, .. } => username.as_str(),
         }
+    }
+}
+
+// CAREFUL: Do not reorder these errors as we depend on errors codes in drivers.
+typedb_error! {
+    pub AuthenticationError(component = "Authentication", prefix = "AUT") {
+        InvalidCredential(1, "Invalid credential supplied."),
+        MissingToken(2, "Missing token (expected as the authorization bearer)."),
+        InvalidToken(3, "Invalid token supplied."),
+        CorruptedAccessor(4, "Could not identify the mandatory request's accessor. This might be an authentication bug."),
     }
 }
 
 #[derive(Debug)]
 pub enum AccessorServerPermissions {
-    Default,
-    Session { username: String, permissions: Arc<UserSystemPermissions> },
+    System,
+    SuperAdmin { username: String },
+    Permissioned { username: String, permissions: Arc<UserServerPermissions> },
 }
 
 impl AccessorServerPermissions {
     fn username(&self) -> &str {
         match self {
-            Self::Default => DEFAULT_USER_NAME,
-            Self::Session { username, .. } => username.as_str(),
+            Self::System => SYSTEM_ACCESSOR_NAME,
+            Self::SuperAdmin { username } => username.as_str(),
+            Self::Permissioned { username, .. } => username.as_str(),
         }
     }
 
@@ -113,8 +127,9 @@ impl AccessorServerPermissions {
 
     fn is_super_admin(&self) -> bool {
         match self {
-            AccessorServerPermissions::Default => true,
-            AccessorServerPermissions::Session { .. } => false,
+            Self::System => true,
+            Self::SuperAdmin { .. } => true,
+            Self::Permissioned { .. } => false,
         }
     }
 
@@ -142,8 +157,9 @@ impl AccessorServerPermissions {
 
     pub fn validate_has_permission(&self, permission: &SystemPermission) -> Result<(), ArcServerStateError> {
         let has_permission = match self {
-            Self::Default => true,
-            Self::Session { permissions, .. } => permissions.permissions.contains(&permission),
+            Self::System => true,
+            Self::SuperAdmin { .. } => true,
+            Self::Permissioned { permissions, .. } => permissions.permissions.contains(&permission),
         };
         if has_permission {
             Ok(())
@@ -158,22 +174,39 @@ impl AccessorServerPermissions {
 
 #[derive(Debug)]
 pub enum AccessorDatabasePermissions {
-    Default,
-    Session { username: String, permissions: Arc<UserDatabasePermissions> },
+    System,
+    SuperAdmin { username: String },
+    Permissioned { username: String, permissions: Arc<UserDatabasePermissions> },
 }
 
 impl AccessorDatabasePermissions {
     pub(crate) fn username(&self) -> &str {
         match self {
-            Self::Default => DEFAULT_USER_NAME,
-            Self::Session { username, .. } => username.as_str(),
+            Self::System => SYSTEM_ACCESSOR_NAME,
+            Self::SuperAdmin { username } => username.as_str(),
+            Self::Permissioned { username, .. } => username.as_str(),
         }
     }
 
     pub fn validate_has_permission(&self, permission: &DatabasePermission) -> Result<(), ArcServerStateError> {
         let has_permission = match self {
-            Self::Default => true,
-            Self::Session { permissions, .. } => permissions.permissions.contains(&permission),
+            Self::System => true,
+            Self::SuperAdmin { .. } => true,
+            Self::Permissioned { permissions, .. } => match permission {
+                DatabasePermission::TransactionRead => {
+                    permissions.permissions.contains(&DatabasePermission::TransactionRead)
+                        || permissions.permissions.contains(&DatabasePermission::TransactionWrite)
+                        || permissions.permissions.contains(&DatabasePermission::TransactionSchema)
+                }
+                DatabasePermission::TransactionWrite => {
+                    permissions.permissions.contains(&DatabasePermission::TransactionWrite)
+                        || permissions.permissions.contains(&DatabasePermission::TransactionSchema)
+                }
+                DatabasePermission::TransactionSchema => {
+                    permissions.permissions.contains(&DatabasePermission::TransactionSchema)
+                }
+                DatabasePermission::ManageRoles => permissions.permissions.contains(&permission),
+            },
         };
         if has_permission {
             Ok(())
@@ -183,15 +216,5 @@ impl AccessorDatabasePermissions {
                 permission: PermissionRequirement::Database(permission.clone()),
             }))
         }
-    }
-}
-
-// CAREFUL: Do not reorder these errors as we depend on errors codes in drivers.
-typedb_error! {
-    pub AuthenticationError(component = "Authentication", prefix = "AUT") {
-        InvalidCredential(1, "Invalid credential supplied."),
-        MissingToken(2, "Missing token (expected as the authorization bearer)."),
-        InvalidToken(3, "Invalid token supplied."),
-        CorruptedAccessor(4, "Could not identify the mandatory request's accessor. This might be an authentication bug."),
     }
 }

@@ -59,7 +59,7 @@ pub async fn initialise_system_database_schema(server_state: &ServerState) -> Re
 }
 
 pub async fn initialise_default_user(server_state: &ServerState) -> Result<(), ArcServerStateError> {
-    let accessor = AccessorServerPermissions::Default;
+    let accessor = AccessorServerPermissions::System;
     let exists = server_state.users().contains(&accessor, DEFAULT_USER_NAME).await?;
     if !exists {
         server_state

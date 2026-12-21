@@ -6313,6 +6313,7 @@ dependencies = [
  "executor",
  "lending_iterator",
  "query",
+ "rand 0.8.8",
  "resource",
  "storage",
  "system",

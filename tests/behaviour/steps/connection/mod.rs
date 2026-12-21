@@ -9,6 +9,7 @@ use std::{error::Error, fmt};
 use itertools::Either;
 use macro_rules_attribute::apply;
 use params::MayError;
+use resource::constants::server::DEFAULT_USER_NAME;
 use server::authentication::Accessor;
 use system::concepts::{Credential, User};
 
@@ -17,10 +18,6 @@ use crate::{Context, generic_step};
 mod database;
 mod permissions;
 mod transaction;
-
-pub(crate) fn admin_accessor() -> Accessor {
-    Accessor::Default
-}
 
 #[apply(generic_step)]
 #[step("typedb starts")]
@@ -32,7 +29,7 @@ pub async fn typedb_starts(context: &mut Context) {
 #[apply(generic_step)]
 #[step("connection opens with default authentication")]
 async fn connection_opens_with_default_authentication(context: &mut Context) {
-    context.active_connection = Some(Accessor::Default);
+    context.active_connection = Some(Accessor::SuperAdmin { username: DEFAULT_USER_NAME.to_owned() });
 }
 
 #[apply(generic_step)]

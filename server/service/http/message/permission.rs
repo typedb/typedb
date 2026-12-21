@@ -39,7 +39,7 @@ pub struct PermissionsResponse {
     pub permissions: Vec<PermissionPayload>,
 }
 
-pub(crate) fn encode_system_permission(permission: SystemPermission) -> PermissionPayload {
+pub(crate) fn encode_server_permission(permission: SystemPermission) -> PermissionPayload {
     match permission {
         SystemPermission::ManageUsers => PermissionPayload::ManageUsers,
         SystemPermission::ManageDatabases => PermissionPayload::ManageDatabases,

@@ -17,7 +17,7 @@ use resource::constants::server::{MAX_AUTHENTICATION_TOKEN_EXPIRATION, MIN_AUTHE
 use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
 
-use crate::authentication::Accessor;
+use crate::authentication::{Accessor, session::UserPermissionCache};
 
 #[derive(Clone, Debug)]
 pub struct TokenManager {
@@ -88,6 +88,18 @@ impl TokenManager {
     pub async fn invalidate_user(&self, username: &str) {
         let mut write_guard = self.token_accessors.write().await;
         write_guard.retain(|_, accessor| accessor.username() != username);
+    }
+
+    pub async fn invalidate_user_permission_cache(&self, username: &str) {
+        let mut write_guard = self.token_accessors.write().await;
+        for (_, accessor) in &mut *write_guard {
+            match accessor {
+                Accessor::Permissioned { username: accessor_name, permissions } if accessor_name == username => {
+                    *permissions = Arc::new(UserPermissionCache::new())
+                }
+                Accessor::System | Accessor::SuperAdmin { .. } | Accessor::Permissioned { .. } => (),
+            }
+        }
     }
 
     async fn cleanup_expired_tokens(secret_key: &[u8], token_accessors: Arc<RwLock<HashMap<String, Accessor>>>) {

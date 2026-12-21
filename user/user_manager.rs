@@ -99,10 +99,17 @@ impl UserManager {
         if !self.contains(username)? {
             return Err(UserDeleteError::UserNotFound {});
         }
-        // TODO: Clean up memberships, permissions & role-assignments
         let delete_result = self
             .transaction_util
-            .write_transaction(|snapshot, txn_managers| user_repository::delete(snapshot, &txn_managers, username))
+            .write_transaction(|snapshot, txn_managers| {
+                let (result, snapshot) = user_repository::delete_all_user_relations(snapshot, &txn_managers, username);
+                let snapshot =
+                    Arc::try_unwrap(snapshot).unwrap_or_else(|_| panic!("Expected unique ownership of snapshot"));
+                if let Err(err) = result {
+                    return (Err(err), Arc::new(snapshot));
+                }
+                user_repository::delete(snapshot, &txn_managers, username)
+            })
             .1;
         match delete_result {
             Ok(Ok(())) => Ok(()),

@@ -121,7 +121,7 @@ impl SystemPermission {
             "manage-users" => Some(SystemPermission::ManageUsers),
             "manage-permissions" => Some(SystemPermission::ManagePermissions),
             other => {
-                tracing::warn!("Unrecognised label for system-permission: {other}");
+                tracing::warn!("Unrecognised label for server-permission: {other}");
                 None
             }
         }
