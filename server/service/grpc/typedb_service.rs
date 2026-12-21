@@ -1264,7 +1264,7 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
                     .map_err(|e| e.into_status())?;
                 self.server_state
                     .databases()
-                    .delete(&system_accessor, &name)
+                    .delete(&system_accessor, &name, self.server_state.users())
                     .await
                     .map(|_| Response::new(database_delete_res()))
                     .map_err(|err| err.into_status())

@@ -15,6 +15,7 @@ use database::{database::DatabaseId, database_manager::DatabaseManager};
 use resource::constants::server::DEFAULT_USER_NAME;
 use system::concepts::{Credential, DatabasePermission, DatabaseRBACRole, Grantee, SystemPermission, User, UserGroup};
 use user::{permission_manager::PermissionManager, user_group_manager::UserGroupManager, user_manager::UserManager};
+use tracing::{Level, event};
 use uuid::Uuid;
 
 use super::TransactionOperator;
@@ -118,6 +119,9 @@ pub trait UserOperator: Debug + Send + Sync {
         database: &str,
         permission: DatabasePermission,
     ) -> Result<(), ArcServerStateError>;
+
+    /// Best-effort removal of all permissions & roles on a deleted database. Failures are logged, not returned.
+    async fn clean_up_database_permissions(&self, database_id: DatabaseId);
 
     async fn list_database_roles_for(
         &self,
@@ -560,6 +564,16 @@ impl UserOperator for LocalUserOperator {
                 permission,
             })
         })
+    }
+
+    async fn clean_up_database_permissions(&self, database_id: DatabaseId) {
+        let result = match self.get_permission_manager() {
+            Ok(permission_manager) => permission_manager.delete_all_database_permissions(&database_id).map_err(|e| format!("{e:?}")),
+            Err(e) => Err(format!("{e:?}")),
+        };
+        if let Err(err) = result {
+            event!(Level::WARN, "Failed to clean up permissions for deleted database {database_id:?}: {err}");
+        }
     }
 
     async fn list_database_roles_for(

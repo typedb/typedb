@@ -40,6 +40,7 @@ use tokio::{
 
 use crate::{
     authentication::{AccessorDatabasePermissions, AccessorServerPermissions},
+    state::user_operator::UserOperator,
     error::{ArcServerStateError, LocalServerStateError, arc_server_state_err},
     service::grpc::migration::import_service::DatabaseImportService,
 };
@@ -59,7 +60,13 @@ pub trait DatabaseOperator: Debug + Send + Sync {
 
     async fn create_unrestricted(&self, name: &str) -> Result<(), ArcServerStateError>;
 
-    async fn delete(&self, accessor: &AccessorServerPermissions, name: &str) -> Result<(), ArcServerStateError>;
+    /// Deletes the database, then cleans up (best-effort) the permissions & roles on it via the user operator.
+    async fn delete(
+        &self,
+        accessor: &AccessorServerPermissions,
+        name: &str,
+        user_operator: &dyn UserOperator,
+    ) -> Result<(), ArcServerStateError>;
 
     async fn spawn_import_service(&self, service: DatabaseImportService)
     -> Result<JoinHandle<()>, ArcServerStateError>;
@@ -293,11 +300,21 @@ impl DatabaseOperator for LocalDatabaseOperator {
             .map_err(|err| arc_server_state_err(LocalServerStateError::DatabaseCannotBeCreated { typedb_source: *err }))
     }
 
-    async fn delete(&self, accessor: &AccessorServerPermissions, name: &str) -> Result<(), ArcServerStateError> {
+    async fn delete(
+        &self,
+        accessor: &AccessorServerPermissions,
+        name: &str,
+        user_operator: &dyn UserOperator,
+    ) -> Result<(), ArcServerStateError> {
         accessor.validate_has_permission(&SystemPermission::ManageDatabases)?;
+        let database_id = self.database_manager.database(name).map(|db| db.database_id());
         self.database_manager
             .delete_database(name)
-            .map_err(|err| arc_server_state_err(LocalServerStateError::DatabaseCannotBeDeleted { typedb_source: err }))
+            .map_err(|err| arc_server_state_err(LocalServerStateError::DatabaseCannotBeDeleted { typedb_source: err }))?;
+        if let Some(database_id) = database_id {
+            user_operator.clean_up_database_permissions(database_id).await;
+        }
+        Ok(())
     }
 
     async fn spawn_import_service(

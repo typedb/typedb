@@ -218,6 +218,23 @@ impl PermissionManager {
             role: role.clone(),
         })
     }
+
+    /// Removes all permissions & role-assignments on the (deleted) database.
+    /// Since database IDs are derived from the name, a recreated database would otherwise inherit them.
+    pub fn delete_all_database_permissions(&self, database: &DatabaseId) -> Result<(), PermissionManagementError> {
+        let delete_result = self
+            .transaction_util
+            .write_transaction(move |snapshot, txn_managers| {
+                rbac_repository::delete_all_database_relations(snapshot, &txn_managers, database)
+            })
+            .1;
+        self.invalidate_database_permissions(database);
+        match delete_result {
+            Ok(Ok(_)) => Ok(()),
+            Ok(Err(typedb_source)) => Err(PermissionManagementError::UnexpectedSystemDB { typedb_source }),
+            Err(typedb_source) => Err(PermissionManagementError::UnexpectedDataCommit { typedb_source }),
+        }
+    }
 }
 
 fn map_write_error_diagnose_if_empty(

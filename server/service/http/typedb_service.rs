@@ -483,7 +483,7 @@ impl HTTPTypeDBService {
                 service
                     .server_state
                     .databases()
-                    .delete(&system_accessor, &database_path.database_name)
+                    .delete(&system_accessor, &database_path.database_name, service.server_state.users())
                     .await
                     .map_err(|typedb_source| HttpServiceError::State { typedb_source })
             })

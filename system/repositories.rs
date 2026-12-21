@@ -519,6 +519,26 @@ pub mod rbac_repository {
         execute_write_permission_query(snapshot, txn_managers, query_string, given_rows)
     }
 
+    /// Deletes every permission & role-assignment on the database, e.g. after the database has been deleted.
+    pub fn delete_all_database_relations(
+        snapshot: WriteSnapshot<WALClient>,
+        txn_managers: &TxnManagers,
+        database: &DatabaseId,
+    ) -> (Result<WrittenRowCount, SystemDBError>, Arc<WriteSnapshot<WALClient>>) {
+        let given_rows = given_rows_from([(V_DATABASE_ID, integer_entry(database.as_u64() as i64))]);
+        let query_string = format!(
+            r#"
+            given ${V_DATABASE_ID}: integer;
+            match
+                {{ ${I_GRANTED_PERMISSION} isa database-permission, has database-id == ${V_DATABASE_ID}; }} or
+                {{ ${I_GRANTED_PERMISSION} isa role-assignment, has database-id == ${V_DATABASE_ID}; }};
+            delete
+                ${I_GRANTED_PERMISSION};
+        "#
+        );
+        execute_write_permission_query(snapshot, txn_managers, query_string, given_rows)
+    }
+
     pub fn revoke_server_permission(
         snapshot: WriteSnapshot<WALClient>,
         txn_managers: &TxnManagers,
