@@ -342,7 +342,9 @@ pub mod rbac_repository {
 
     fn grantee_entry(grantee: &ResolvedGrantee) -> GivenRowEntry {
         match grantee {
-            ResolvedGrantee::User(entity) | ResolvedGrantee::Group(entity) => GivenRowEntry::Thing(Thing::Entity(*entity)),
+            ResolvedGrantee::User(entity) | ResolvedGrantee::Group(entity) => {
+                GivenRowEntry::Thing(Thing::Entity(*entity))
+            }
         }
     }
 
@@ -388,8 +390,12 @@ pub mod rbac_repository {
             Ok(query) => query,
             Err(typedb_source) => return (tx, Err(SystemDBError::UnexpectedParseFailed { typedb_source })),
         };
-        let (tx, result) =
-            execute_read_pipeline_with_given(tx, query.into_structure().into_pipeline(), &query_string, Some(given_rows));
+        let (tx, result) = execute_read_pipeline_with_given(
+            tx,
+            query.into_structure().into_pipeline(),
+            &query_string,
+            Some(given_rows),
+        );
         let result = result
             .map(|rows| resolved_grantee_from_rows(grantee, rows))
             .map_err(|typedb_source| SystemDBError::QueryFailed { typedb_source });
