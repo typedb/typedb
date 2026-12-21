@@ -7,7 +7,7 @@
 use std::{
     collections::HashSet,
     fmt::Debug,
-    sync::{Arc, RwLock as StdRwLock},
+    sync::{Arc, OnceLock},
 };
 
 use async_trait::async_trait;
@@ -212,13 +212,18 @@ pub trait UserOperator: Debug + Send + Sync {
 }
 
 #[derive(Debug)]
+struct LateInitSystemManagers {
+    user_manager: Arc<UserManager>,
+    user_group_manager: Arc<UserGroupManager>,
+    permission_manager: Arc<PermissionManager>,
+    credential_verifier: Arc<CredentialVerifier>,
+}
+
+#[derive(Debug)]
 pub struct LocalUserOperator {
     database_manager: Arc<DatabaseManager>,
     token_manager: Arc<TokenManager>,
-    user_manager: StdRwLock<Option<Arc<UserManager>>>,
-    credential_verifier: StdRwLock<Option<Arc<CredentialVerifier>>>,
-    permission_manager: StdRwLock<Option<Arc<PermissionManager>>>,
-    user_group_manager: StdRwLock<Option<Arc<UserGroupManager>>>,
+    system_managers: OnceLock<LateInitSystemManagers>,
     transaction_operator: Arc<dyn TransactionOperator>,
 }
 
@@ -228,60 +233,40 @@ impl LocalUserOperator {
         token_manager: Arc<TokenManager>,
         transaction_operator: Arc<dyn TransactionOperator>,
     ) -> Self {
-        Self {
-            database_manager,
-            token_manager,
-            user_manager: StdRwLock::new(None),
-            credential_verifier: StdRwLock::new(None),
-            permission_manager: StdRwLock::new(None),
-            user_group_manager: StdRwLock::new(None),
-            transaction_operator,
-        }
+        Self { database_manager, token_manager, system_managers: OnceLock::new(), transaction_operator }
     }
 
-    fn try_load_system_managers(&self) {
-        if let Some(system_db) = self.database_manager.database_unrestricted(SYSTEM_DB) {
-            let user_manager = Arc::new(UserManager::new(system_db.clone()));
-            let credential_verifier = Arc::new(CredentialVerifier::new(user_manager.clone()));
-            let permission_manager = Arc::new(PermissionManager::new(system_db.clone()));
-            let user_group_manager = Arc::new(UserGroupManager::new(system_db));
-            *self.user_manager.write().unwrap() = Some(user_manager);
-            *self.credential_verifier.write().unwrap() = Some(credential_verifier);
-            *self.permission_manager.write().unwrap() = Some(permission_manager);
-            *self.user_group_manager.write().unwrap() = Some(user_group_manager);
+    fn system_managers(&self) -> Result<&LateInitSystemManagers, LocalServerStateError> {
+        if let Some(managers) = self.system_managers.get() {
+            return Ok(managers);
         }
+        let system_db =
+            self.database_manager.database_unrestricted(SYSTEM_DB).ok_or(LocalServerStateError::NotInitialised {})?;
+        Ok(self.system_managers.get_or_init(|| {
+            let user_manager = Arc::new(UserManager::new(system_db.clone()));
+            LateInitSystemManagers {
+                credential_verifier: Arc::new(CredentialVerifier::new(user_manager.clone())),
+                permission_manager: Arc::new(PermissionManager::new(system_db.clone())),
+                user_group_manager: Arc::new(UserGroupManager::new(system_db)),
+                user_manager,
+            }
+        }))
     }
 
     fn get_user_group_manager(&self) -> Result<Arc<UserGroupManager>, LocalServerStateError> {
-        if let Some(gm) = self.user_group_manager.read().unwrap().clone() {
-            return Ok(gm);
-        }
-        self.try_load_system_managers();
-        self.user_group_manager.read().unwrap().clone().ok_or(LocalServerStateError::NotInitialised {})
+        self.system_managers().map(|managers| managers.user_group_manager.clone())
     }
 
     fn get_user_manager(&self) -> Result<Arc<UserManager>, LocalServerStateError> {
-        if let Some(um) = self.user_manager.read().unwrap().clone() {
-            return Ok(um);
-        }
-        self.try_load_system_managers();
-        self.user_manager.read().unwrap().clone().ok_or(LocalServerStateError::NotInitialised {})
+        self.system_managers().map(|managers| managers.user_manager.clone())
     }
 
     fn get_credential_verifier(&self) -> Result<Arc<CredentialVerifier>, LocalServerStateError> {
-        if let Some(cv) = self.credential_verifier.read().unwrap().clone() {
-            return Ok(cv);
-        }
-        self.try_load_system_managers();
-        self.credential_verifier.read().unwrap().clone().ok_or(LocalServerStateError::NotInitialised {})
+        self.system_managers().map(|managers| managers.credential_verifier.clone())
     }
 
     fn get_permission_manager(&self) -> Result<Arc<PermissionManager>, LocalServerStateError> {
-        if let Some(pm) = self.permission_manager.read().unwrap().clone() {
-            return Ok(pm);
-        }
-        self.try_load_system_managers();
-        self.permission_manager.read().unwrap().clone().ok_or(LocalServerStateError::NotInitialised {})
+        self.system_managers().map(|managers| managers.permission_manager.clone())
     }
 
     fn resolve_database_for_permissions(&self, database: &str) -> Result<DatabaseId, ArcServerStateError> {
