@@ -206,6 +206,7 @@ impl PermissionManager {
     }
 
     pub fn revoke_role(&self, grantee: &Grantee, role: &DatabaseRBACRole) -> Result<(), PermissionManagementError> {
+        self.validate_grantee_exists(grantee)?;
         let revoke_result = self
             .transaction_util
             .write_transaction(move |snapshot, txn_managers| {
