@@ -40,9 +40,9 @@ use tokio::{
 
 use crate::{
     authentication::{AccessorDatabasePermissions, AccessorServerPermissions},
-    state::user_operator::UserOperator,
     error::{ArcServerStateError, LocalServerStateError, arc_server_state_err},
     service::grpc::migration::import_service::DatabaseImportService,
+    state::user_operator::UserOperator,
 };
 const IMPORT_MESSAGE_BUFFER_SIZE: usize = 16;
 
@@ -308,9 +308,9 @@ impl DatabaseOperator for LocalDatabaseOperator {
     ) -> Result<(), ArcServerStateError> {
         accessor.validate_has_permission(&SystemPermission::ManageDatabases)?;
         let database_id = self.database_manager.database(name).map(|db| db.database_id());
-        self.database_manager
-            .delete_database(name)
-            .map_err(|err| arc_server_state_err(LocalServerStateError::DatabaseCannotBeDeleted { typedb_source: err }))?;
+        self.database_manager.delete_database(name).map_err(|err| {
+            arc_server_state_err(LocalServerStateError::DatabaseCannotBeDeleted { typedb_source: err })
+        })?;
         if let Some(database_id) = database_id {
             user_operator.clean_up_database_permissions(database_id).await;
         }

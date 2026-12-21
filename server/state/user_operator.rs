@@ -14,8 +14,8 @@ use async_trait::async_trait;
 use database::{database::DatabaseId, database_manager::DatabaseManager};
 use resource::constants::server::DEFAULT_USER_NAME;
 use system::concepts::{Credential, DatabasePermission, DatabaseRBACRole, Grantee, SystemPermission, User, UserGroup};
-use user::{permission_manager::PermissionManager, user_group_manager::UserGroupManager, user_manager::UserManager};
 use tracing::{Level, event};
+use user::{permission_manager::PermissionManager, user_group_manager::UserGroupManager, user_manager::UserManager};
 use uuid::Uuid;
 
 use super::TransactionOperator;
@@ -568,7 +568,9 @@ impl UserOperator for LocalUserOperator {
 
     async fn clean_up_database_permissions(&self, database_id: DatabaseId) {
         let result = match self.get_permission_manager() {
-            Ok(permission_manager) => permission_manager.delete_all_database_permissions(&database_id).map_err(|e| format!("{e:?}")),
+            Ok(permission_manager) => {
+                permission_manager.delete_all_database_permissions(&database_id).map_err(|e| format!("{e:?}"))
+            }
             Err(e) => Err(format!("{e:?}")),
         };
         if let Err(err) = result {
