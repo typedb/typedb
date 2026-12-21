@@ -11,12 +11,16 @@ use std::{
     },
 };
 
-use database::{Database, database::DatabaseId, transaction::DataCommitError};
-use storage::durability_client::WALClient;
+use database::{
+    Database,
+    database::DatabaseId,
+    transaction::{DataCommitError, TransactionRead},
+};
+use storage::{durability_client::WALClient, snapshot::WriteSnapshot};
 use system::{
     concepts::{DatabasePermission, DatabaseRBACRole, Grantee, SystemPermission},
     repositories::{SystemDBError, WrittenRowCount, rbac_repository},
-    util::transaction_util::TransactionUtil,
+    util::transaction_util::{TransactionUtil, TxnManagers},
 };
 
 use crate::errors::PermissionManagementError;
@@ -64,25 +68,56 @@ impl PermissionManager {
         }
     }
 
-    fn validate_grantee_exists(&self, grantee: &Grantee) -> Result<(), PermissionManagementError> {
-        let exists = self
-            .transaction_util
-            .read_transaction(|tx| rbac_repository::grantee_exists(tx, grantee))
-            .map_err(|typedb_source| PermissionManagementError::UnexpectedSystemDB { typedb_source })?;
-        match exists {
-            true => Ok(()),
-            false => Err(PermissionManagementError::GranteeNotFound { grantee: grantee.clone() }),
-        }
+    /// Runs the operation in the same read transaction as the check that the grantee exists.
+    fn read_with_existing_grantee<T>(
+        &self,
+        grantee: &Grantee,
+        operation: impl Fn(TransactionRead<WALClient>) -> Result<T, SystemDBError>,
+    ) -> Result<T, PermissionManagementError> {
+        self.transaction_util.read_transaction(|tx| {
+            let (tx, exists) = rbac_repository::grantee_exists(tx, grantee);
+            match exists {
+                Ok(true) => operation(tx)
+                    .map_err(|typedb_source| PermissionManagementError::UnexpectedSystemDB { typedb_source }),
+                Ok(false) => Err(PermissionManagementError::GranteeNotFound { grantee: grantee.clone() }),
+                Err(typedb_source) => Err(PermissionManagementError::UnexpectedSystemDB { typedb_source }),
+            }
+        })
+    }
+
+    /// Runs the operation in the same write transaction as the check that the grantee exists.
+    fn write_with_existing_grantee(
+        &self,
+        grantee: &Grantee,
+        operation: impl FnOnce(
+            WriteSnapshot<WALClient>,
+            &TxnManagers,
+        ) -> (Result<WrittenRowCount, SystemDBError>, Arc<WriteSnapshot<WALClient>>),
+    ) -> Result<Result<WrittenRowCount, PermissionManagementError>, DataCommitError> {
+        self.transaction_util
+            .write_transaction(|snapshot, txn_managers| {
+                let (exists, snapshot) = rbac_repository::grantee_exists_in_write(snapshot, &txn_managers, grantee);
+                match exists {
+                    Ok(true) => {
+                        let snapshot = Arc::try_unwrap(snapshot)
+                            .unwrap_or_else(|_| panic!("Expected unique ownership of snapshot"));
+                        let (result, snapshot) = operation(snapshot, &txn_managers);
+                        let result = result
+                            .map_err(|typedb_source| PermissionManagementError::UnexpectedSystemDB { typedb_source });
+                        (result, snapshot)
+                    }
+                    Ok(false) => (Err(PermissionManagementError::GranteeNotFound { grantee: grantee.clone() }), snapshot),
+                    Err(typedb_source) => (Err(PermissionManagementError::UnexpectedSystemDB { typedb_source }), snapshot),
+                }
+            })
+            .1
     }
 
     pub fn list_server_permissions(
         &self,
         grantee: &Grantee,
     ) -> Result<HashSet<SystemPermission>, PermissionManagementError> {
-        self.validate_grantee_exists(grantee)?;
-        self.transaction_util
-            .read_transaction(move |tx| rbac_repository::list_server_permissions(tx, grantee))
-            .map_err(|typedb_source| PermissionManagementError::UnexpectedSystemDB { typedb_source })
+        self.read_with_existing_grantee(grantee, move |tx| rbac_repository::list_server_permissions(tx, grantee))
     }
 
     pub fn list_database_permissions(
@@ -90,10 +125,7 @@ impl PermissionManager {
         grantee: &Grantee,
         database_id: &DatabaseId,
     ) -> Result<HashSet<DatabasePermission>, PermissionManagementError> {
-        self.validate_grantee_exists(grantee)?;
-        self.transaction_util
-            .read_transaction(move |tx| rbac_repository::list_database_permissions(tx, grantee, database_id))
-            .map_err(|typedb_source| PermissionManagementError::UnexpectedSystemDB { typedb_source })
+        self.read_with_existing_grantee(grantee, move |tx| rbac_repository::list_database_permissions(tx, grantee, database_id))
     }
 
     pub fn list_database_roles(
@@ -101,10 +133,7 @@ impl PermissionManager {
         grantee: &Grantee,
         database: &DatabaseId,
     ) -> Result<HashSet<DatabaseRBACRole>, PermissionManagementError> {
-        self.validate_grantee_exists(grantee)?;
-        self.transaction_util
-            .read_transaction(move |tx| rbac_repository::list_database_roles(tx, grantee, database))
-            .map_err(|typedb_source| PermissionManagementError::UnexpectedSystemDB { typedb_source })
+        self.read_with_existing_grantee(grantee, move |tx| rbac_repository::list_database_roles(tx, grantee, database))
     }
 
     pub fn grant_server_permission(
@@ -112,13 +141,9 @@ impl PermissionManager {
         grantee: &Grantee,
         granted_permission: &SystemPermission,
     ) -> Result<(), PermissionManagementError> {
-        self.validate_grantee_exists(grantee)?;
-        let grant_result = self
-            .transaction_util
-            .write_transaction(move |snapshot, txn_managers| {
-                rbac_repository::grant_server_permission(snapshot, &txn_managers, grantee, granted_permission)
-            })
-            .1;
+        let grant_result = self.write_with_existing_grantee(grantee, move |snapshot, txn_managers| {
+            rbac_repository::grant_server_permission(snapshot, txn_managers, grantee, granted_permission)
+        });
         self.invalidate_server_permissions();
         map_write_error_diagnose_if_empty(grant_result, || PermissionManagementError::UnexpectedNoRowsUpdated {})
     }
@@ -129,19 +154,15 @@ impl PermissionManager {
         database: &DatabaseId,
         granted_permission: &DatabasePermission,
     ) -> Result<(), PermissionManagementError> {
-        self.validate_grantee_exists(grantee)?;
-        let grant_result = self
-            .transaction_util
-            .write_transaction(move |snapshot, txn_managers| {
-                rbac_repository::grant_database_permission(
-                    snapshot,
-                    &txn_managers,
-                    grantee,
-                    database,
-                    granted_permission,
-                )
-            })
-            .1;
+        let grant_result = self.write_with_existing_grantee(grantee, move |snapshot, txn_managers| {
+            rbac_repository::grant_database_permission(
+                snapshot,
+                txn_managers,
+                grantee,
+                database,
+                granted_permission,
+            )
+        });
         self.invalidate_database_permissions(database);
         map_write_error_diagnose_if_empty(grant_result, || PermissionManagementError::UnexpectedNoRowsUpdated {})
     }
@@ -151,13 +172,9 @@ impl PermissionManager {
         grantee: &Grantee,
         granted_role: &DatabaseRBACRole,
     ) -> Result<(), PermissionManagementError> {
-        self.validate_grantee_exists(grantee)?;
-        let grant_result = self
-            .transaction_util
-            .write_transaction(move |snapshot, txn_managers| {
-                rbac_repository::grant_role(snapshot, &txn_managers, grantee, granted_role)
-            })
-            .1;
+        let grant_result = self.write_with_existing_grantee(grantee, move |snapshot, txn_managers| {
+            rbac_repository::grant_role(snapshot, txn_managers, grantee, granted_role)
+        });
         self.invalidate_database_permissions(&granted_role.database);
         map_write_error_diagnose_if_empty(grant_result, || PermissionManagementError::UnexpectedNoRowsUpdated {})
     }
@@ -167,13 +184,9 @@ impl PermissionManager {
         grantee: &Grantee,
         permission: &SystemPermission,
     ) -> Result<(), PermissionManagementError> {
-        self.validate_grantee_exists(grantee)?;
-        let revoke_result = self
-            .transaction_util
-            .write_transaction(move |snapshot, txn_managers| {
-                rbac_repository::revoke_server_permission(snapshot, &txn_managers, grantee, permission)
-            })
-            .1;
+        let revoke_result = self.write_with_existing_grantee(grantee, move |snapshot, txn_managers| {
+            rbac_repository::revoke_server_permission(snapshot, txn_managers, grantee, permission)
+        });
         self.invalidate_server_permissions();
         map_write_error_diagnose_if_empty(revoke_result, || {
             PermissionManagementError::GranteeDidNotHaveRevokedSystemPermission {
@@ -189,13 +202,9 @@ impl PermissionManager {
         database: &DatabaseId,
         permission: &DatabasePermission,
     ) -> Result<(), PermissionManagementError> {
-        self.validate_grantee_exists(grantee)?;
-        let revoke_result = self
-            .transaction_util
-            .write_transaction(move |snapshot, txn_managers| {
-                rbac_repository::revoke_database_permission(snapshot, &txn_managers, grantee, database, permission)
-            })
-            .1;
+        let revoke_result = self.write_with_existing_grantee(grantee, move |snapshot, txn_managers| {
+            rbac_repository::revoke_database_permission(snapshot, txn_managers, grantee, database, permission)
+        });
         self.invalidate_database_permissions(database);
         map_write_error_diagnose_if_empty(revoke_result, || {
             PermissionManagementError::GranteeDidNotHaveRevokedDatabasePermission {
@@ -206,13 +215,9 @@ impl PermissionManager {
     }
 
     pub fn revoke_role(&self, grantee: &Grantee, role: &DatabaseRBACRole) -> Result<(), PermissionManagementError> {
-        self.validate_grantee_exists(grantee)?;
-        let revoke_result = self
-            .transaction_util
-            .write_transaction(move |snapshot, txn_managers| {
-                rbac_repository::revoke_role(snapshot, &txn_managers, grantee, role)
-            })
-            .1;
+        let revoke_result = self.write_with_existing_grantee(grantee, move |snapshot, txn_managers| {
+            rbac_repository::revoke_role(snapshot, txn_managers, grantee, role)
+        });
         self.invalidate_database_permissions(&role.database);
         map_write_error_diagnose_if_empty(revoke_result, || PermissionManagementError::GranteeDidNotHaveRevokedRole {
             grantee: grantee.clone(),
@@ -239,7 +244,7 @@ impl PermissionManager {
 }
 
 fn map_write_error_diagnose_if_empty(
-    write_result: Result<Result<WrittenRowCount, SystemDBError>, DataCommitError>,
+    write_result: Result<Result<WrittenRowCount, PermissionManagementError>, DataCommitError>,
     zero_count_err: impl Fn() -> PermissionManagementError,
 ) -> Result<(), PermissionManagementError> {
     match write_result {
@@ -248,7 +253,7 @@ fn map_write_error_diagnose_if_empty(
             debug_assert!(*row_count == 0);
             Err(zero_count_err())
         }
-        Ok(Err(typedb_source)) => Err(PermissionManagementError::UnexpectedSystemDB { typedb_source }),
+        Ok(Err(err)) => Err(err),
         Err(typedb_source) => Err(PermissionManagementError::UnexpectedDataCommit { typedb_source }),
     }
 }

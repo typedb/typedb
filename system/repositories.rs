@@ -340,7 +340,7 @@ pub mod rbac_repository {
         };
     }
 
-    pub fn grantee_exists(tx: TransactionRead<WALClient>, grantee: &Grantee) -> Result<bool, SystemDBError> {
+    fn grantee_exists_query(grantee: &Grantee) -> Result<(String, GivenRowsSimple), SystemDBError> {
         let grantee_type = check_valid_value(grantee.type_to_typeql_value_string())?;
         let grantee_name = check_valid_value(grantee.name_to_typeql_value_string())?;
         let query_string = format!(
@@ -352,9 +352,35 @@ pub mod rbac_repository {
             limit 1;
             "#,
         );
-        let given_rows = given_rows_from([(V_GRANTEE_NAME, string_entry(grantee_name))]);
-        let row_count = execute_read_permission_query(tx, query_string, given_rows)?.len();
-        Ok(row_count > 0)
+        Ok((query_string, given_rows_from([(V_GRANTEE_NAME, string_entry(grantee_name))])))
+    }
+
+    /// Returns the transaction so that the main operation can reuse it.
+    pub fn grantee_exists(
+        tx: TransactionRead<WALClient>,
+        grantee: &Grantee,
+    ) -> (TransactionRead<WALClient>, Result<bool, SystemDBError>) {
+        let (query_string, given_rows) = match grantee_exists_query(grantee) {
+            Ok(query) => query,
+            Err(err) => return (tx, Err(err)),
+        };
+        let query = match parse_query(query_string.as_str()) {
+            Ok(query) => query,
+            Err(typedb_source) => return (tx, Err(SystemDBError::UnexpectedParseFailed { typedb_source })),
+        };
+        let (tx, result) =
+            execute_read_pipeline_with_given(tx, query.into_structure().into_pipeline(), &query_string, Some(given_rows));
+        (tx, result.map(|rows| !rows.is_empty()).map_err(|typedb_source| SystemDBError::QueryFailed { typedb_source }))
+    }
+
+    pub fn grantee_exists_in_write(
+        snapshot: WriteSnapshot<WALClient>,
+        txn_managers: &TxnManagers,
+        grantee: &Grantee,
+    ) -> (Result<bool, SystemDBError>, Arc<WriteSnapshot<WALClient>>) {
+        let (query_string, given_rows) = return_packed_on_err!(grantee_exists_query(grantee), snapshot);
+        let (result, snapshot) = execute_write_permission_query(snapshot, txn_managers, query_string, given_rows);
+        (result.map(|row_count| *row_count > 0), snapshot)
     }
 
     pub fn list_server_permissions(
