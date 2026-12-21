@@ -34,9 +34,9 @@ impl UserGroupManager {
         self.transaction_util.read_transaction(|tx| {
             user_group_repository::get(tx, group_name).map_err(|query_error| match query_error {
                 SystemDBError::IllegalQueryInput { .. } => UserGroupGetError::IllegalName {},
-                SystemDBError::EmptyUpdate { .. }
-                | SystemDBError::QueryFailed { .. }
-                | SystemDBError::UnexpectedParseFailed { .. } => UserGroupGetError::Unexpected {},
+                SystemDBError::EmptyUpdate { .. } | SystemDBError::QueryFailed { .. } => {
+                    UserGroupGetError::Unexpected {}
+                }
             })
         })
     }
