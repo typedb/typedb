@@ -164,9 +164,7 @@ impl Default for QueryCache {
 }
 
 fn is_pipeline_type_populations_outdated(statistics: &Statistics, pipeline: &ExecutablePipeline) -> bool {
-    let mut total_increase = 1.0;
-    let mut total_decrease = 1.0;
-    for (&ty, &pop) in &pipeline.type_populations {
+    (&pipeline.type_populations).into_iter().any(|(&ty, &pop)| {
         let type_count = match ty {
             Type::Entity(ty) => statistics.entity_counts.get(&ty).copied().unwrap_or_default(),
             Type::Relation(ty) => statistics.relation_counts.get(&ty).copied().unwrap_or_default(),
@@ -174,14 +172,9 @@ fn is_pipeline_type_populations_outdated(statistics: &Statistics, pipeline: &Exe
             Type::RoleType(ty) => statistics.role_counts.get(&ty).copied().unwrap_or_default(),
         };
         let smoothing = smoothstep(type_count, 1, QUERY_PLAN_CACHE_FLUSH_STATIC_SMOOTH_THRESHOLD);
-        match u64::max(type_count, 1) as f64 / u64::max(pop, 1) as f64 {
-            increase @ 1.0.. => total_increase *= increase.powf(smoothing),
-            decrease @ ..1.0 => total_decrease /= decrease.powf(smoothing),
-            _ => panic!("NaN?!"),
-        }
-    }
-    total_increase >= QUERY_PLAN_CACHE_FLUSH_ANY_STATISTIC_CHANGE_FRACTION
-        || total_decrease >= QUERY_PLAN_CACHE_FLUSH_ANY_STATISTIC_CHANGE_FRACTION
+        let ratio = u64::max(type_count, 1) as f64 / u64::max(pop, 1) as f64;
+        ratio.max(ratio.recip()).powf(smoothing) >= QUERY_PLAN_CACHE_FLUSH_ANY_STATISTIC_CHANGE_FRACTION
+    })
 }
 
 fn smoothstep(pop: u64, min: u64, max: u64) -> f64 {
