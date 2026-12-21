@@ -6,6 +6,7 @@
 
 use std::fmt;
 
+use concept::thing::entity::Entity;
 use database::database::DatabaseId;
 use encoding::graph::rbac::RBACRoleId;
 use pwhash::bcrypt;
@@ -162,6 +163,22 @@ impl DatabasePermission {
             DatabasePermission::TransactionWrite => "transaction-write",
             DatabasePermission::TransactionSchema => "transaction-schema",
             DatabasePermission::ManageRoles => "manage-roles",
+        }
+    }
+}
+
+/// A grantee that has been looked up in the system database, so queries can use its instance directly.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ResolvedGrantee {
+    User(Entity),
+    Group(Entity),
+}
+
+impl ResolvedGrantee {
+    pub(crate) fn type_to_typeql_value_string(&self) -> &'static str {
+        match self {
+            Self::User(_) => "user",
+            Self::Group(_) => "user-group",
         }
     }
 }

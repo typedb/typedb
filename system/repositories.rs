@@ -300,15 +300,15 @@ pub mod rbac_repository {
         sync::Arc,
     };
 
-    use answer::variable_value::VariableValue;
+    use answer::{Thing, variable_value::VariableValue};
     use database::{database::DatabaseId, transaction::TransactionRead};
     use encoding::graph::rbac::RBACRoleId;
-    use query::given_rows::GivenRowsSimple;
+    use query::given_rows::{GivenRowEntry, GivenRowsSimple};
     use storage::{durability_client::WALClient, snapshot::WriteSnapshot};
     use typeql::parse_query;
 
     use crate::{
-        concepts::{DatabasePermission, DatabaseRBACRole, Grantee, SystemPermission},
+        concepts::{DatabasePermission, DatabaseRBACRole, Grantee, ResolvedGrantee, SystemPermission},
         repositories::{
             SystemDBError, WrittenRowCount, check_valid_value, given_rows_from, integer_entry, string_entry,
         },
@@ -340,7 +340,13 @@ pub mod rbac_repository {
         };
     }
 
-    fn grantee_exists_query(grantee: &Grantee) -> Result<(String, GivenRowsSimple), SystemDBError> {
+    fn grantee_entry(grantee: &ResolvedGrantee) -> GivenRowEntry {
+        match grantee {
+            ResolvedGrantee::User(entity) | ResolvedGrantee::Group(entity) => GivenRowEntry::Thing(Thing::Entity(*entity)),
+        }
+    }
+
+    fn resolve_grantee_query(grantee: &Grantee) -> Result<(String, GivenRowsSimple), SystemDBError> {
         let grantee_type = check_valid_value(grantee.type_to_typeql_value_string())?;
         let grantee_name = check_valid_value(grantee.name_to_typeql_value_string())?;
         let query_string = format!(
@@ -355,12 +361,26 @@ pub mod rbac_repository {
         Ok((query_string, given_rows_from([(V_GRANTEE_NAME, string_entry(grantee_name))])))
     }
 
+    fn resolved_grantee_from_rows(
+        grantee: &Grantee,
+        rows: Vec<HashMap<String, VariableValue<'static>>>,
+    ) -> Option<ResolvedGrantee> {
+        let row = rows.into_iter().next()?;
+        let Some(Thing::Entity(entity)) = row.get(I_EXACT_GRANTEE).and_then(|value| value.get_thing()).cloned() else {
+            unreachable!("Expected the grantee to be an entity");
+        };
+        Some(match grantee {
+            Grantee::User(_) => ResolvedGrantee::User(entity),
+            Grantee::UserGroup(_) => ResolvedGrantee::Group(entity),
+        })
+    }
+
     /// Returns the transaction so that the main operation can reuse it.
-    pub fn grantee_exists(
+    pub fn resolve_grantee(
         tx: TransactionRead<WALClient>,
         grantee: &Grantee,
-    ) -> (TransactionRead<WALClient>, Result<bool, SystemDBError>) {
-        let (query_string, given_rows) = match grantee_exists_query(grantee) {
+    ) -> (TransactionRead<WALClient>, Result<Option<ResolvedGrantee>, SystemDBError>) {
+        let (query_string, given_rows) = match resolve_grantee_query(grantee) {
             Ok(query) => query,
             Err(err) => return (tx, Err(err)),
         };
@@ -370,29 +390,47 @@ pub mod rbac_repository {
         };
         let (tx, result) =
             execute_read_pipeline_with_given(tx, query.into_structure().into_pipeline(), &query_string, Some(given_rows));
-        (tx, result.map(|rows| !rows.is_empty()).map_err(|typedb_source| SystemDBError::QueryFailed { typedb_source }))
+        let result = result
+            .map(|rows| resolved_grantee_from_rows(grantee, rows))
+            .map_err(|typedb_source| SystemDBError::QueryFailed { typedb_source });
+        (tx, result)
     }
 
-    pub fn grantee_exists_in_write(
+    pub fn resolve_grantee_in_write(
         snapshot: WriteSnapshot<WALClient>,
         txn_managers: &TxnManagers,
         grantee: &Grantee,
-    ) -> (Result<bool, SystemDBError>, Arc<WriteSnapshot<WALClient>>) {
-        let (query_string, given_rows) = return_packed_on_err!(grantee_exists_query(grantee), snapshot);
-        let (result, snapshot) = execute_write_permission_query(snapshot, txn_managers, query_string, given_rows);
-        (result.map(|row_count| *row_count > 0), snapshot)
+    ) -> (Result<Option<ResolvedGrantee>, SystemDBError>, Arc<WriteSnapshot<WALClient>>) {
+        let (query_string, given_rows) = return_packed_on_err!(resolve_grantee_query(grantee), snapshot);
+        let query = match parse_query(query_string.as_str()) {
+            Ok(query) => query,
+            Err(typedb_source) => {
+                return (Err(SystemDBError::UnexpectedParseFailed { typedb_source }), Arc::new(snapshot));
+            }
+        };
+        let (result, snapshot) = execute_write_pipeline_with_given(
+            snapshot,
+            txn_managers,
+            query.into_structure().into_pipeline(),
+            &query_string,
+            Some(given_rows),
+        );
+        let result = result
+            .map(|rows| resolved_grantee_from_rows(grantee, rows))
+            .map_err(|typedb_source| SystemDBError::QueryFailed { typedb_source });
+        (result, snapshot)
     }
 
     pub fn list_server_permissions(
         tx: TransactionRead<WALClient>,
-        grantee: &Grantee,
+        grantee: &ResolvedGrantee,
     ) -> Result<HashSet<SystemPermission>, SystemDBError> {
-        let grantee_name = check_valid_value(grantee.name_to_typeql_value_string())?;
-        let given_rows = given_rows_from([(V_GRANTEE_NAME, string_entry(grantee_name.clone()))]);
+        let grantee_type = grantee.type_to_typeql_value_string();
+        let given_rows = given_rows_from([(I_EXACT_GRANTEE, grantee_entry(grantee))]);
         let match_extended_grantee_pattern = match_extended_grantee(grantee);
         let query_string = format!(
             r#"
-            given ${V_GRANTEE_NAME}: string;
+            given ${I_EXACT_GRANTEE}: {grantee_type};
             match
                 {match_extended_grantee_pattern}
                 ${I_GRANTED_PERMISSION} isa server-permission,
@@ -409,18 +447,18 @@ pub mod rbac_repository {
 
     pub fn list_database_permissions(
         tx: TransactionRead<WALClient>,
-        grantee: &Grantee,
+        grantee: &ResolvedGrantee,
         database_id: &DatabaseId,
     ) -> Result<HashSet<DatabasePermission>, SystemDBError> {
-        let grantee_name = check_valid_value(grantee.name_to_typeql_value_string())?;
+        let grantee_type = grantee.type_to_typeql_value_string();
         let given_rows = given_rows_from([
-            (V_GRANTEE_NAME, string_entry(grantee_name.clone())),
+            (I_EXACT_GRANTEE, grantee_entry(grantee)),
             (V_DATABASE_ID, integer_entry(database_id.as_u64() as i64)),
         ]);
         let match_extended_grantee_pattern = match_extended_grantee(grantee);
         let query_string = format!(
             r#"
-            given ${V_GRANTEE_NAME}: string, ${V_DATABASE_ID}: integer;
+            given ${I_EXACT_GRANTEE}: {grantee_type}, ${V_DATABASE_ID}: integer;
             match
                 {match_extended_grantee_pattern}
                 ${I_GRANTED_PERMISSION} isa database-permission,
@@ -438,18 +476,18 @@ pub mod rbac_repository {
 
     pub fn list_database_roles(
         tx: TransactionRead<WALClient>,
-        grantee: &Grantee,
+        grantee: &ResolvedGrantee,
         database: &DatabaseId,
     ) -> Result<HashSet<DatabaseRBACRole>, SystemDBError> {
-        let grantee_name = check_valid_value(grantee.name_to_typeql_value_string())?;
+        let grantee_type = grantee.type_to_typeql_value_string();
         let given_rows = given_rows_from([
-            (V_GRANTEE_NAME, string_entry(grantee_name.clone())),
+            (I_EXACT_GRANTEE, grantee_entry(grantee)),
             (V_DATABASE_ID, integer_entry(database.as_u64() as i64)),
         ]);
         let match_extended_grantee_pattern = match_extended_grantee(grantee);
         let query_string = format!(
             r#"
-            given ${V_GRANTEE_NAME}: string, ${V_DATABASE_ID}: integer;
+            given ${I_EXACT_GRANTEE}: {grantee_type}, ${V_DATABASE_ID}: integer;
             match
                 {match_extended_grantee_pattern}
                 ${I_GRANTED_ROLE} isa! role-assignment,
@@ -468,18 +506,15 @@ pub mod rbac_repository {
     pub fn grant_server_permission(
         snapshot: WriteSnapshot<WALClient>,
         txn_managers: &TxnManagers,
-        grantee: &Grantee,
+        grantee: &ResolvedGrantee,
         granted_permission: &SystemPermission,
     ) -> (Result<WrittenRowCount, SystemDBError>, Arc<WriteSnapshot<WALClient>>) {
         let permission_type = granted_permission.to_typeql_label();
         let grantee_type = grantee.type_to_typeql_value_string();
-        let grantee_name = return_packed_on_err!(check_valid_value(grantee.name_to_typeql_value_string()), snapshot);
-        let given_rows = given_rows_from([(V_GRANTEE_NAME, string_entry(grantee_name.clone()))]);
+        let given_rows = given_rows_from([(I_EXACT_GRANTEE, grantee_entry(grantee))]);
         let query_string = format!(
             r#"
-            given ${V_GRANTEE_NAME}: string;
-            match
-                ${I_EXACT_GRANTEE} isa! {grantee_type}, has name == ${V_GRANTEE_NAME};
+            given ${I_EXACT_GRANTEE}: {grantee_type};
             put
                 ${I_GRANTED_PERMISSION} isa! {permission_type}, links (grantee: ${I_EXACT_GRANTEE});
         "#
@@ -490,22 +525,19 @@ pub mod rbac_repository {
     pub fn grant_database_permission(
         snapshot: WriteSnapshot<WALClient>,
         txn_managers: &TxnManagers,
-        grantee: &Grantee,
+        grantee: &ResolvedGrantee,
         database: &DatabaseId,
         granted_permission: &DatabasePermission,
     ) -> (Result<WrittenRowCount, SystemDBError>, Arc<WriteSnapshot<WALClient>>) {
         let permission_type = granted_permission.to_typeql_label();
         let grantee_type = grantee.type_to_typeql_value_string();
-        let grantee_name = return_packed_on_err!(check_valid_value(grantee.name_to_typeql_value_string()), snapshot);
         let given_rows = given_rows_from([
-            (V_GRANTEE_NAME, string_entry(grantee_name.clone())),
+            (I_EXACT_GRANTEE, grantee_entry(grantee)),
             (V_DATABASE_ID, integer_entry(database.as_u64() as i64)),
         ]);
         let query_string = format!(
             r#"
-            given ${V_GRANTEE_NAME}: string, ${V_DATABASE_ID}: integer;
-            match
-                ${I_EXACT_GRANTEE} isa! {grantee_type}, has name == ${V_GRANTEE_NAME};
+            given ${I_EXACT_GRANTEE}: {grantee_type}, ${V_DATABASE_ID}: integer;
             put
                 ${I_GRANTED_PERMISSION} isa! {permission_type}, links (grantee: ${I_EXACT_GRANTEE});
                 ${I_GRANTED_PERMISSION} has database-id == ${V_DATABASE_ID};
@@ -517,24 +549,21 @@ pub mod rbac_repository {
     pub fn grant_role(
         snapshot: WriteSnapshot<WALClient>,
         txn_managers: &TxnManagers,
-        grantee: &Grantee,
+        grantee: &ResolvedGrantee,
         role: &DatabaseRBACRole,
     ) -> (Result<WrittenRowCount, SystemDBError>, Arc<WriteSnapshot<WALClient>>) {
         let grantee_type = grantee.type_to_typeql_value_string();
-        let grantee_name = return_packed_on_err!(check_valid_value(grantee.name_to_typeql_value_string()), snapshot);
         let given_rows = given_rows_from([
-            (V_GRANTEE_NAME, string_entry(grantee_name.clone())),
+            (I_EXACT_GRANTEE, grantee_entry(grantee)),
             (V_DATABASE_ID, integer_entry(role.database.as_u64() as i64)),
             (V_ROLE_ID, integer_entry(role.role_id.as_u64() as i64)),
         ]);
         let query_string = format!(
             r#"
             given
-                ${V_GRANTEE_NAME}: string,
+                ${I_EXACT_GRANTEE}: {grantee_type},
                 ${V_DATABASE_ID}: integer,
                 ${V_ROLE_ID}: integer;
-            match
-                ${I_EXACT_GRANTEE} isa! {grantee_type}, has name == ${V_GRANTEE_NAME};
             put
                 ${I_GRANTED_ROLE} isa role-assignment,
                     links (grantee: ${I_EXACT_GRANTEE}),
@@ -568,18 +597,16 @@ pub mod rbac_repository {
     pub fn revoke_server_permission(
         snapshot: WriteSnapshot<WALClient>,
         txn_managers: &TxnManagers,
-        grantee: &Grantee,
+        grantee: &ResolvedGrantee,
         permission: &SystemPermission,
     ) -> (Result<WrittenRowCount, SystemDBError>, Arc<WriteSnapshot<WALClient>>) {
         let permission_type = permission.to_typeql_label();
         let grantee_type = grantee.type_to_typeql_value_string();
-        let grantee_name = return_packed_on_err!(check_valid_value(grantee.name_to_typeql_value_string()), snapshot);
-        let given_rows = given_rows_from([(V_GRANTEE_NAME, string_entry(grantee_name.clone()))]);
+        let given_rows = given_rows_from([(I_EXACT_GRANTEE, grantee_entry(grantee))]);
         let query_string = format!(
             r#"
-            given ${V_GRANTEE_NAME}: string;
+            given ${I_EXACT_GRANTEE}: {grantee_type};
             match
-                ${I_EXACT_GRANTEE} isa! {grantee_type}, has name == ${V_GRANTEE_NAME};
                 ${I_GRANTED_PERMISSION} isa! {permission_type}, links (grantee: ${I_EXACT_GRANTEE});
             delete
                 ${I_GRANTED_PERMISSION};
@@ -591,22 +618,20 @@ pub mod rbac_repository {
     pub fn revoke_database_permission(
         snapshot: WriteSnapshot<WALClient>,
         txn_managers: &TxnManagers,
-        grantee: &Grantee,
+        grantee: &ResolvedGrantee,
         database: &DatabaseId,
         permission: &DatabasePermission,
     ) -> (Result<WrittenRowCount, SystemDBError>, Arc<WriteSnapshot<WALClient>>) {
         let permission_type = permission.to_typeql_label();
         let grantee_type = grantee.type_to_typeql_value_string();
-        let grantee_name = return_packed_on_err!(check_valid_value(grantee.name_to_typeql_value_string()), snapshot);
         let given_rows = given_rows_from([
-            (V_GRANTEE_NAME, string_entry(grantee_name.clone())),
+            (I_EXACT_GRANTEE, grantee_entry(grantee)),
             (V_DATABASE_ID, integer_entry(database.as_u64() as i64)),
         ]);
         let query_string = format!(
             r#"
-            given ${V_GRANTEE_NAME}: string, ${V_DATABASE_ID}: integer;
+            given ${I_EXACT_GRANTEE}: {grantee_type}, ${V_DATABASE_ID}: integer;
             match
-                ${I_EXACT_GRANTEE} isa! {grantee_type}, has name == ${V_GRANTEE_NAME};
                 ${I_GRANTED_PERMISSION} isa! {permission_type}, links (grantee: ${I_EXACT_GRANTEE});
                 ${I_GRANTED_PERMISSION} has database-id == ${V_DATABASE_ID};
             delete
@@ -619,25 +644,22 @@ pub mod rbac_repository {
     pub fn revoke_role(
         snapshot: WriteSnapshot<WALClient>,
         txn_managers: &TxnManagers,
-        grantee: &Grantee,
+        grantee: &ResolvedGrantee,
         role: &DatabaseRBACRole,
     ) -> (Result<WrittenRowCount, SystemDBError>, Arc<WriteSnapshot<WALClient>>) {
         let grantee_type = grantee.type_to_typeql_value_string();
-        let grantee_name = return_packed_on_err!(check_valid_value(grantee.name_to_typeql_value_string()), snapshot);
         let given_rows = given_rows_from([
-            (V_GRANTEE_NAME, string_entry(grantee_name.clone())),
+            (I_EXACT_GRANTEE, grantee_entry(grantee)),
             (V_DATABASE_ID, integer_entry(role.database.as_u64() as i64)),
             (V_ROLE_ID, integer_entry(role.role_id.as_u64() as i64)),
         ]);
         let query_string = format!(
             r#"
             given
-                ${V_GRANTEE_NAME}: string,
+                ${I_EXACT_GRANTEE}: {grantee_type},
                 ${V_DATABASE_ID}: integer,
                 ${V_ROLE_ID}: integer;
             match
-                ${I_EXACT_GRANTEE} isa! {grantee_type},
-                    has name == ${V_GRANTEE_NAME};
                 ${I_GRANTED_ROLE} isa role-assignment,
                     links (grantee: ${I_EXACT_GRANTEE}),
                     has database-id == ${V_DATABASE_ID},
@@ -706,27 +728,19 @@ pub mod rbac_repository {
         DatabaseRBACRole { database, role_id }
     }
 
-    fn match_extended_grantee(grantee: &Grantee) -> String {
-        let grantee_type = grantee.type_to_typeql_value_string();
+    fn match_extended_grantee(grantee: &ResolvedGrantee) -> String {
         match grantee {
-            Grantee::User(_) => {
-                format!(
-                    r#"
-                    {{ ${I_EXTENDED_GRANTEE} isa! {grantee_type}, has name == ${V_GRANTEE_NAME}; }} or
-                    {{
-                      ${I_EXACT_GRANTEE} isa! {grantee_type}, has name == ${V_GRANTEE_NAME};
-                      $_ isa group-membership, links (group: ${I_EXTENDED_GRANTEE}, user: ${I_EXACT_GRANTEE});
-                    }};
+            ResolvedGrantee::User(_) => format!(
+                r#"
+                    {{ ${I_EXTENDED_GRANTEE} is ${I_EXACT_GRANTEE}; }} or
+                    {{ $_ isa group-membership, links (group: ${I_EXTENDED_GRANTEE}, user: ${I_EXACT_GRANTEE}); }};
             "#
-                )
-            }
-            Grantee::UserGroup(_) => {
-                format!(
-                    r#"
-                    {{ ${I_EXTENDED_GRANTEE} isa! {grantee_type}, has name == ${V_GRANTEE_NAME}; }}
+            ),
+            ResolvedGrantee::Group(_) => format!(
+                r#"
+                    ${I_EXTENDED_GRANTEE} is ${I_EXACT_GRANTEE};
             "#
-                )
-            }
+            ),
         }
     }
 }
