@@ -99,11 +99,15 @@ jobs:
           overwrite: true
 
   windows:
-    name: Windows x86_64
-    runs-on: windows-2022
+    name: Windows ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
     if: github.repository_owner == 'typedb'
-    env:
-      CARGO_BAZEL_GENERATOR_URL: https://repo.typedb.com/public/public-tools/raw/versions/0.0.0/cargo-bazel-win-x86_64
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: windows-2022 }
+          - { arch: arm64, runner: windows-11-arm }
     defaults:
       run:
         shell: cmd
