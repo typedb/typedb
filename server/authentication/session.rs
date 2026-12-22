@@ -37,7 +37,7 @@ pub struct UserPermissionCache {
 }
 
 impl UserPermissionCache {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self { server_permissions: RwLock::new(None), database_permissions: RwLock::new(HashMap::new()) }
     }
 

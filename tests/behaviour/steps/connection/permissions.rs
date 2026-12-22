@@ -7,8 +7,10 @@
 use cucumber::gherkin::Step;
 use macro_rules_attribute::apply;
 use params::{BDDPermission, DatabaseRBACRoleParam, HasOrDoesnt, MayError};
+use std::sync::Arc;
+
 use server::{
-    authentication::AccessorServerPermissions,
+    authentication::{Accessor, AccessorServerPermissions, session::UserPermissionCache},
     error::ArcServerStateError,
     state::user_operator::{UserOperator, super_admin_username},
 };
@@ -35,28 +37,39 @@ async fn user_has_permission(
     has_or_doesnt: HasOrDoesnt,
     permission: BDDPermission,
 ) {
-    let grantee = Grantee::User(User::new(username));
-    match &permission {
-        BDDPermission::SuperAdmin => panic!("super-admin is not listed as a permission; check it through behaviour instead"),
-        BDDPermission::Server(expected) => {
-            let permissions = context
-                .server_state()
-                .users()
-                .list_server_permissions(&AccessorServerPermissions::System, &grantee)
-                .await
-                .expect("Failed to list server permissions");
-            has_or_doesnt.check_contains(&permissions, expected);
-        }
-        BDDPermission::Database { database, permission: expected } => {
-            let permissions = context
-                .server_state()
-                .users()
-                .list_database_permissions(&AccessorServerPermissions::System, &grantee, database)
-                .await
-                .expect("Failed to list database permissions");
-            has_or_doesnt.check_contains(&permissions, expected);
-        }
-    }
+    // Checks what the user is effectively allowed to do, exactly as the server would when they act.
+    let server_state = context.server_state();
+    let users = server_state.users();
+    let grantee = Grantee::User(User::new(username.clone()));
+    let is_super_admin = users
+        .is_super_admin(&AccessorServerPermissions::System, &grantee)
+        .await
+        .expect("Failed to check super admin");
+    let accessor = if is_super_admin {
+        Accessor::SuperAdmin { username: username.clone() }
+    } else {
+        Accessor::Permissioned { username: username.clone(), permissions: Arc::new(UserPermissionCache::new()) }
+    };
+    let has = match &permission {
+        BDDPermission::SuperAdmin => is_super_admin,
+        BDDPermission::Server(expected) => users
+            .accessor_server_permissions(&accessor)
+            .await
+            .expect("Failed to resolve server permissions")
+            .validate_has_permission(expected)
+            .is_ok(),
+        BDDPermission::Database { database, permission: expected } => users
+            .accessor_database_permissions(&accessor, database)
+            .await
+            .expect("Failed to resolve database permissions")
+            .validate_has_permission(expected)
+            .is_ok(),
+    };
+    assert_eq!(
+        has,
+        has_or_doesnt.expected_has(),
+        "Expected user '{username}' to {has_or_doesnt:?} permission {permission:?}"
+    );
 }
 
 #[apply(generic_step)]
