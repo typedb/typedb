@@ -44,7 +44,7 @@ pub mod transaction_util {
 
         pub fn schema_transaction<T>(
             &self,
-            fn_: impl Fn(&mut SchemaSnapshot<WALClient>, &TypeManager, &ThingManager, &FunctionManager, &QueryManager) -> T,
+            fn_: impl FnOnce(SchemaSnapshot<WALClient>, TransactionManagers) -> (T, SchemaSnapshot<WALClient>),
         ) -> (TransactionProfile, Result<SchemaCommitIntent<WALClient>, SchemaCommitError>) {
             let TransactionSchema {
                 snapshot,
@@ -56,9 +56,15 @@ pub mod transaction_util {
                 transaction_options,
                 profile,
             } = TransactionSchema::open(self.database.clone(), TransactionOptions::default()).unwrap(); // TODO
-            let mut snapshot: SchemaSnapshot<WALClient> =
+            let txn_managers = TransactionManagers {
+                type_manager: type_manager.clone(),
+                thing_manager: thing_manager.clone(),
+                function_manager: function_manager.clone(),
+                query_manager: query_manager.clone(),
+            };
+            let snapshot =
                 Arc::try_unwrap(snapshot).unwrap_or_else(|_| panic!("Expected unique ownership of snapshot"));
-            let _result = fn_(&mut snapshot, &type_manager, &thing_manager, &function_manager, &query_manager);
+            let (_result, snapshot) = fn_(snapshot, txn_managers);
             let tx = TransactionSchema::from_parts(
                 Arc::new(snapshot),
                 type_manager,
@@ -144,37 +150,26 @@ pub mod query_util {
     use query::{error::QueryError, given_rows::GivenRowsSimple};
     use storage::{
         durability_client::WALClient,
-        snapshot::{ReadSnapshot, WriteSnapshot},
+        snapshot::{ReadSnapshot, WritableSnapshot},
     };
-    use typeql::query::Pipeline;
+    use typeql::{parse_query, query::Pipeline};
 
     use crate::util::{answer_util::collect_answer, transaction_util::TransactionManagers};
+
+    fn parse_pipeline(source_query: &str) -> Pipeline {
+        parse_query(source_query)
+            .unwrap_or_else(|err| panic!("Unexpected parse error in system database query: {err}\n{source_query}"))
+            .into_structure()
+            .into_pipeline()
+    }
 
     pub fn execute_read_pipeline(
         snapshot: Arc<ReadSnapshot<WALClient>>,
         txn_managers: &TransactionManagers,
-        pipeline: Pipeline,
-        source_query: &str,
-    ) -> Result<Vec<HashMap<String, VariableValue<'static>>>, Box<QueryError>> {
-        execute_read_pipeline_with_given(snapshot, txn_managers, pipeline, source_query, None)
-    }
-
-    pub fn execute_write_pipeline(
-        snapshot: WriteSnapshot<WALClient>,
-        txn_managers: &TransactionManagers,
-        pipeline: Pipeline,
-        source_query: &str,
-    ) -> (Result<Vec<HashMap<String, VariableValue<'static>>>, Box<QueryError>>, WriteSnapshot<WALClient>) {
-        execute_write_pipeline_with_given(snapshot, txn_managers, pipeline, source_query, None)
-    }
-
-    pub fn execute_read_pipeline_with_given(
-        snapshot: Arc<ReadSnapshot<WALClient>>,
-        txn_managers: &TransactionManagers,
-        pipeline: Pipeline,
         source_query: &str,
         given_rows: Option<GivenRowsSimple>,
     ) -> Result<Vec<HashMap<String, VariableValue<'static>>>, Box<QueryError>> {
+        let pipeline = parse_pipeline(source_query);
         let prepared_pipeline = txn_managers.query_manager.prepare_read_pipeline(
             snapshot,
             &txn_managers.type_manager,
@@ -196,17 +191,17 @@ pub mod query_util {
         Ok(collect_answer(batch, named_outputs))
     }
 
-    fn unwrap_snapshot(snapshot: Arc<WriteSnapshot<WALClient>>) -> WriteSnapshot<WALClient> {
+    fn unwrap_snapshot<Snapshot: WritableSnapshot>(snapshot: Arc<Snapshot>) -> Snapshot {
         Arc::try_unwrap(snapshot).unwrap_or_else(|_| panic!("Expected unique ownership of snapshot"))
     }
 
-    pub fn execute_write_pipeline_with_given(
-        snapshot: WriteSnapshot<WALClient>,
+    pub fn execute_write_pipeline<Snapshot: WritableSnapshot + 'static>(
+        snapshot: Snapshot,
         txn_managers: &TransactionManagers,
-        pipeline: Pipeline,
         source_query: &str,
         given_rows: Option<GivenRowsSimple>,
-    ) -> (Result<Vec<HashMap<String, VariableValue<'static>>>, Box<QueryError>>, WriteSnapshot<WALClient>) {
+    ) -> (Result<Vec<HashMap<String, VariableValue<'static>>>, Box<QueryError>>, Snapshot) {
+        let pipeline = parse_pipeline(source_query);
         let prepared_pipeline = match txn_managers.query_manager.prepare_write_pipeline(
             snapshot,
             &txn_managers.type_manager,

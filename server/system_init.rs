@@ -19,7 +19,10 @@ use storage::durability_client::WALClient;
 use system::{
     concepts::{Credential, PasswordHash, User},
     repositories::SCHEMA,
-    util::transaction_util::TransactionUtil,
+    util::{
+        query_util::execute_write_pipeline,
+        transaction_util::{TransactionManagers, TransactionUtil},
+    },
 };
 
 use crate::{
@@ -93,20 +96,30 @@ fn get_system_database_schema_commit_intent(
     db: Arc<Database<WALClient>>,
 ) -> Result<(TransactionProfile, Option<SchemaCommitIntent<WALClient>>), ArcServerStateError> {
     let tx_util = TransactionUtil::new(db);
-    let (transaction_profile, finalise_result) =
-        tx_util.schema_transaction(|snapshot, type_mgr, thing_mgr, fn_mgr, query_mgr| {
-            let query = typeql::parse_query(SCHEMA)
-                .unwrap_or_else(|error| {
-                    panic!("Unexpected error occurred when parsing the schema for the {SYSTEM_DB} database: {error:?}")
-                })
-                .into_structure()
-                .into_schema();
-            query_mgr.execute_schema(snapshot, type_mgr, thing_mgr, fn_mgr, &query, SCHEMA, None).unwrap_or_else(
-                |error| {
-                    panic!("Unexpected error occurred when defining the schema for the {SYSTEM_DB} database: {error:?}")
-                },
-            );
+    let (transaction_profile, finalise_result) = tx_util.schema_transaction(|mut snapshot, txn_managers| {
+        let query = typeql::parse_query(SCHEMA)
+            .unwrap_or_else(|error| {
+                panic!("Unexpected error occurred when parsing the schema for the {SYSTEM_DB} database: {error:?}")
+            })
+            .into_structure()
+            .into_schema();
+        let TransactionManagers { type_manager, thing_manager, function_manager, query_manager } = &txn_managers;
+        query_manager
+            .execute_schema(&mut snapshot, type_manager, thing_manager, function_manager, &query, SCHEMA, None)
+            .unwrap_or_else(|error| {
+                panic!("Unexpected error occurred when defining the schema for the {SYSTEM_DB} database: {error:?}")
+            });
+        let existing_user_migration_query = r#"
+                match $u isa user;
+                update $u has is-super-admin true;
+            "#;
+        let (existing_user_migration_result, snapshot) =
+            execute_write_pipeline(snapshot, &txn_managers, existing_user_migration_query, None);
+        existing_user_migration_result.unwrap_or_else(|error| {
+            panic!("Unexpected error when updating existing users for the new schema: {SYSTEM_DB} database: {error:?}")
         });
+        ((), snapshot)
+    });
     let commit_intent =
         finalise_result.map_err(|error| LocalServerStateError::DatabaseSchemaCommitFailed { typedb_source: error })?;
     let commit_intent_opt = if commit_intent.has_changes() { Some(commit_intent) } else { None };

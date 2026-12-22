@@ -16,12 +16,11 @@ use storage::{
     durability_client::WALClient,
     snapshot::{ReadSnapshot, WriteSnapshot},
 };
-use typeql::parse_query;
 
 use crate::{
     concepts::ResolvedGrantee,
     util::{
-        query_util::{execute_read_pipeline_with_given, execute_write_pipeline_with_given},
+        query_util::{execute_read_pipeline, execute_write_pipeline},
         transaction_util::TransactionManagers,
     },
 };
@@ -81,21 +80,17 @@ fn grantee_entry(grantee: &ResolvedGrantee) -> GivenRowEntry {
     }
 }
 
+fn query_failed(typedb_source: Box<QueryError>) -> SystemDBError {
+    SystemDBError::QueryFailed { typedb_source }
+}
+
 fn execute_read_query(
     snapshot: Arc<ReadSnapshot<WALClient>>,
     txn_managers: &TransactionManagers,
     query_string: &str,
     given_rows: GivenRowsSimple,
 ) -> Result<Vec<HashMap<String, VariableValue<'static>>>, SystemDBError> {
-    let query = parse_query(query_string).expect("Unexpected parse error in system database read query");
-    execute_read_pipeline_with_given(
-        snapshot,
-        txn_managers,
-        query.into_structure().into_pipeline(),
-        query_string,
-        Some(given_rows),
-    )
-    .map_err(|typedb_source| SystemDBError::QueryFailed { typedb_source })
+    execute_read_pipeline(snapshot, txn_managers, query_string, Some(given_rows)).map_err(query_failed)
 }
 
 fn execute_write_query(
@@ -104,18 +99,8 @@ fn execute_write_query(
     query_string: String,
     given_rows: GivenRowsSimple,
 ) -> (Result<WrittenRowCount, SystemDBError>, WriteSnapshot<WALClient>) {
-    let query = parse_query(query_string.as_str()).expect("Unexpected parse error in system database write query");
-    let (result, snapshot) = execute_write_pipeline_with_given(
-        snapshot,
-        txn_managers,
-        query.into_structure().into_pipeline(),
-        query_string.as_str(),
-        Some(given_rows),
-    );
-    match result {
-        Ok(rows) => (Ok(WrittenRowCount(rows.len())), snapshot),
-        Err(typedb_source) => (Err(SystemDBError::QueryFailed { typedb_source }), snapshot),
-    }
+    let (result, snapshot) = execute_write_pipeline(snapshot, txn_managers, &query_string, Some(given_rows));
+    (result.map(|rows| WrittenRowCount(rows.len())).map_err(query_failed), snapshot)
 }
 
 pub mod user_repository {
@@ -125,18 +110,17 @@ pub mod user_repository {
         durability_client::WALClient,
         snapshot::{ReadSnapshot, WriteSnapshot},
     };
-    use typeql::parse_query;
     use uuid::Uuid;
 
     use crate::{
         concepts::{Credential, IsSuperAdmin, PasswordHash, User},
         repositories::{
-            SystemDBError, WrittenRowCount, bool_entry, execute_read_query, given_rows_from, is_valid_typeql_value,
-            string_entry,
+            SystemDBError, WrittenRowCount, bool_entry, execute_read_query, execute_write_query, given_rows_from,
+            is_valid_typeql_value, string_entry,
         },
         util::{
             answer_util::{get_string, get_value},
-            query_util::{execute_read_pipeline, execute_write_pipeline_with_given},
+            query_util::{execute_read_pipeline, execute_write_pipeline},
             transaction_util::TransactionManagers,
         },
     };
@@ -154,9 +138,7 @@ pub mod user_repository {
     pub fn list(snapshot: Arc<ReadSnapshot<WALClient>>, txn_managers: &TransactionManagers) -> Vec<User> {
         let unexpected_error_msg = "An unexpected error occurred when acquiring the list of users";
         let query_str = "match (user: $u, credentials: $c) isa user-credentials; $u has name $n;";
-        let query = parse_query(query_str).expect(unexpected_error_msg);
-        let result =
-            execute_read_pipeline(snapshot.clone(), txn_managers, query.into_structure().into_pipeline(), query_str);
+        let result = execute_read_pipeline(snapshot.clone(), txn_managers, query_str, None);
         let rows = result.expect(unexpected_error_msg);
         rows.iter().map(|row| User::new(get_string(&snapshot, txn_managers, row, "n"))).collect()
     }
@@ -242,14 +224,7 @@ pub mod user_repository {
                 (user: $u, credentials: $p) isa user-credentials;
             "#
         );
-        let query = parse_query(query_string.as_str()).expect("Unexpected parse error in user create");
-        let (_, snapshot) = execute_write_pipeline_with_given(
-            snapshot,
-            txn_managers,
-            query.into_structure().into_pipeline(),
-            &query_string,
-            Some(given_rows),
-        );
+        let (_, snapshot) = execute_write_pipeline(snapshot, txn_managers, &query_string, Some(given_rows));
         (Ok(()), snapshot)
     }
 
@@ -281,14 +256,7 @@ pub mod user_repository {
                     insert $p has hash == ${V_HASH};
                     "#
                 );
-                let query = parse_query(&query_string).expect("Unexpected parse error in user update");
-                let (_, snapshot) = execute_write_pipeline_with_given(
-                    snapshot,
-                    txn_managers,
-                    query.into_structure().into_pipeline(),
-                    &query_string,
-                    Some(given_rows),
-                );
+                let (_, snapshot) = execute_write_pipeline(snapshot, txn_managers, &query_string, Some(given_rows));
                 (Ok(()), snapshot)
             }
             None => (Err(SystemDBError::EmptyUpdate {}), snapshot),
@@ -316,18 +284,7 @@ pub mod user_repository {
             delete $relation;
             "#
         );
-        let query = parse_query(&query_string).expect("Unexpected parse error in user relations delete");
-        let (result, snapshot) = execute_write_pipeline_with_given(
-            snapshot,
-            txn_managers,
-            query.into_structure().into_pipeline(),
-            &query_string,
-            Some(given_rows),
-        );
-        match result {
-            Ok(rows) => (Ok(WrittenRowCount(rows.len())), snapshot),
-            Err(typedb_source) => (Err(SystemDBError::QueryFailed { typedb_source }), snapshot),
-        }
+        execute_write_query(snapshot, txn_managers, query_string, given_rows)
     }
 
     pub fn delete(
@@ -348,18 +305,8 @@ pub mod user_repository {
             delete $u; $c; $uc;
             "#
         );
-        let query = parse_query(&query_string).expect("Unexpected parse error in user delete");
-        let (result, snapshot) = execute_write_pipeline_with_given(
-            snapshot,
-            txn_managers,
-            query.into_structure().into_pipeline(),
-            &query_string,
-            Some(given_rows),
-        );
-        match result {
-            Ok(_) => (Ok(()), snapshot),
-            Err(typedb_source) => (Err(SystemDBError::QueryFailed { typedb_source }), snapshot),
-        }
+        let (result, snapshot) = execute_write_query(snapshot, txn_managers, query_string, given_rows);
+        (result.map(|_| ()), snapshot)
     }
 
     pub fn is_valid_username(username: &str) -> bool {
@@ -381,15 +328,14 @@ pub mod rbac_repository {
         durability_client::WALClient,
         snapshot::{ReadSnapshot, WriteSnapshot},
     };
-    use typeql::parse_query;
 
     use crate::{
         concepts::{DatabasePermission, DatabaseRBACRole, Grantee, ResolvedGrantee, ServerPermission},
         repositories::{
             SystemDBError, WrittenRowCount, check_valid_value, execute_read_query, execute_write_query,
-            given_rows_from, grantee_entry, integer_entry, string_entry,
+            given_rows_from, grantee_entry, integer_entry, query_failed, string_entry,
         },
-        util::{query_util::execute_write_pipeline_with_given, transaction_util::TransactionManagers},
+        util::{query_util::execute_write_pipeline, transaction_util::TransactionManagers},
     };
 
     // Constants for variables. V: Value, T: Type, I: Instance
@@ -459,17 +405,8 @@ pub mod rbac_repository {
         grantee: &Grantee,
     ) -> (Result<Option<ResolvedGrantee>, SystemDBError>, WriteSnapshot<WALClient>) {
         let (query_string, given_rows) = return_packed_on_err!(resolve_grantee_query(grantee), snapshot);
-        let query = parse_query(query_string.as_str()).expect("Unexpected parse error in resolve grantee");
-        let (result, snapshot) = execute_write_pipeline_with_given(
-            snapshot,
-            txn_managers,
-            query.into_structure().into_pipeline(),
-            &query_string,
-            Some(given_rows),
-        );
-        let result = result
-            .map(|rows| resolved_grantee_from_rows(grantee, rows))
-            .map_err(|typedb_source| SystemDBError::QueryFailed { typedb_source });
+        let (result, snapshot) = execute_write_pipeline(snapshot, txn_managers, &query_string, Some(given_rows));
+        let result = result.map(|rows| resolved_grantee_from_rows(grantee, rows)).map_err(query_failed);
         (result, snapshot)
     }
 
@@ -803,7 +740,6 @@ pub mod user_group_repository {
         durability_client::WALClient,
         snapshot::{ReadSnapshot, WriteSnapshot},
     };
-    use typeql::parse_query;
 
     use crate::{
         concepts::{ResolvedGrantee, User, UserGroup},
@@ -811,11 +747,7 @@ pub mod user_group_repository {
             SystemDBError, WrittenRowCount, check_valid_value, execute_read_query, execute_write_query,
             given_rows_from, grantee_entry, string_entry,
         },
-        util::{
-            answer_util::get_string,
-            query_util::{execute_read_pipeline, execute_write_pipeline_with_given},
-            transaction_util::TransactionManagers,
-        },
+        util::{answer_util::get_string, query_util::execute_read_pipeline, transaction_util::TransactionManagers},
     };
 
     const V_GROUP_NAME: &str = "group-name-value";
@@ -827,9 +759,7 @@ pub mod user_group_repository {
     pub fn list(snapshot: Arc<ReadSnapshot<WALClient>>, txn_managers: &TransactionManagers) -> Vec<UserGroup> {
         let unexpected_error_msg = "An unexpected error occurred when acquiring the list of user groups";
         let query_str = "match $group isa user-group, has name $n;";
-        let query = parse_query(query_str).expect(unexpected_error_msg);
-        let result =
-            execute_read_pipeline(snapshot.clone(), txn_managers, query.into_structure().into_pipeline(), query_str);
+        let result = execute_read_pipeline(snapshot.clone(), txn_managers, query_str, None);
         let rows = result.expect(unexpected_error_msg);
         rows.iter().map(|row| UserGroup { name: get_string(&snapshot, txn_managers, row, "n") }).collect()
     }
@@ -867,18 +797,8 @@ pub mod user_group_repository {
             insert ${I_GROUP} isa user-group, has name == ${V_GROUP_NAME};
             "#
         );
-        let query = parse_query(query_string.as_str()).expect("Unexpected parse error in user-group create");
-        let (result, snapshot) = execute_write_pipeline_with_given(
-            snapshot,
-            txn_managers,
-            query.into_structure().into_pipeline(),
-            &query_string,
-            Some(given_rows),
-        );
-        match result {
-            Ok(_) => (Ok(()), snapshot),
-            Err(typedb_source) => (Err(SystemDBError::QueryFailed { typedb_source }), snapshot),
-        }
+        let (result, snapshot) = execute_write_query(snapshot, txn_managers, query_string, given_rows);
+        (result.map(|_| ()), snapshot)
     }
 
     /// Deletes the group's permissions, role-assignments & memberships, so that the group itself can be deleted.
