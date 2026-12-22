@@ -39,8 +39,8 @@ use crate::{
                 database::{database_delete_res, database_schema_res, database_type_schema_res},
                 database_manager::{database_all_res, database_contains_res, database_create_res, database_get_res},
                 permissions::{
-                    database_permission_to_proto, list_permissions_res, super_admin_to_proto, list_roles_res, manage_permissions_res,
-                    manage_roles_res, server_permission_to_proto,
+                    database_permission_to_proto, list_permissions_res, list_roles_res, manage_permissions_res,
+                    manage_roles_res, server_permission_to_proto, super_admin_to_proto,
                 },
                 server::server_version_res,
                 server_manager::{servers_all_res, servers_get_res},

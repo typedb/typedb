@@ -4,11 +4,11 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 
+use std::sync::Arc;
+
 use cucumber::gherkin::Step;
 use macro_rules_attribute::apply;
 use params::{BDDPermission, DatabaseRBACRoleParam, HasOrDoesnt, MayError};
-use std::sync::Arc;
-
 use server::{
     authentication::{Accessor, AccessorServerPermissions, session::UserPermissionCache},
     error::ArcServerStateError,
@@ -41,10 +41,8 @@ async fn user_has_permission(
     let server_state = context.server_state();
     let users = server_state.users();
     let grantee = Grantee::User(User::new(username.clone()));
-    let is_super_admin = users
-        .is_super_admin(&AccessorServerPermissions::System, &grantee)
-        .await
-        .expect("Failed to check super admin");
+    let is_super_admin =
+        users.is_super_admin(&AccessorServerPermissions::System, &grantee).await.expect("Failed to check super admin");
     let accessor = if is_super_admin {
         Accessor::SuperAdmin { username: username.clone() }
     } else {

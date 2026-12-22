@@ -110,7 +110,7 @@ pub mod user_repository {
     use uuid::Uuid;
 
     use crate::{
-        concepts::{Credential, PasswordHash, User, UserAdminLevel},
+        concepts::{Credential, PasswordHash, ServerPermission, User, UserAdminLevel},
         repositories::{
             SystemDBError, WrittenRowCount, execute_read_query, execute_write_query, given_rows_from,
             is_valid_typeql_value, string_entry,
@@ -121,7 +121,6 @@ pub mod user_repository {
             transaction_util::TransactionManagers,
         },
     };
-    use crate::concepts::ServerPermission;
 
     pub const MAX_USERNAME_LENGTH: usize = 255;
 
@@ -328,9 +327,10 @@ pub mod user_repository {
         if !is_valid_username(username) {
             return (Err(SystemDBError::IllegalQueryInput {}), snapshot);
         }
-        let insert_new_administratorship = level.type_to_typeql_value_string().map(|admin_level_type| {
-            format!("insert $_ isa {admin_level_type}, links (admin: $u);")
-        }).unwrap_or("".to_owned());
+        let insert_new_administratorship = level
+            .type_to_typeql_value_string()
+            .map(|admin_level_type| format!("insert $_ isa {admin_level_type}, links (admin: $u);"))
+            .unwrap_or("".to_owned());
         let query_string = format!(
             r#"
             given ${V_USER_NAME}: string;

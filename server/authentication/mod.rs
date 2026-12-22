@@ -74,10 +74,17 @@ const SYSTEM_ACCESSOR_NAME: &str = "_SYSTEM_ACCESSOR";
 #[derive(Debug)]
 pub enum AccessorPermissions<P> {
     System,
-    SuperAdmin { username: String },
+    SuperAdmin {
+        username: String,
+    },
     /// Every permission except ManagePermissions, and never super admin.
-    CeAdmin { username: String },
-    Permissioned { username: String, permissions: Arc<P> },
+    CeAdmin {
+        username: String,
+    },
+    Permissioned {
+        username: String,
+        permissions: Arc<P>,
+    },
 }
 
 pub type Accessor = AccessorPermissions<UserPermissionCache>;

@@ -78,7 +78,6 @@ pub async fn initialise_default_user(server_state: &ServerState) -> Result<(), A
             .await?;
     }
     server_state.users().modify_administratorship(&accessor, DEFAULT_USER_NAME, UserAdminLevel::SuperAdmin).await
-
 }
 
 pub fn is_schema_up_to_date(db: Arc<Database<WALClient>>) -> Result<bool, ArcServerStateError> {
