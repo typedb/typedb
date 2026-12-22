@@ -1,0 +1,24 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+name: Run console script
+description: Runs a console script against a freshly started server of the installed TypeDB distribution.
+
+inputs:
+  script:
+    description: Path to the TypeQL console script.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        SCRIPT: ${{ inputs.script }}
+      run: |
+        typedb server --development-mode.enabled=true &
+        sleep 10
+        typedb console --username=admin --password=password --address=localhost:1729 --tls-disabled --script="$SCRIPT"
+        kill -s TERM $!
+        sleep 3

@@ -29,10 +29,12 @@ git_override(
     patches = ["@@typedb_dependencies+//patches:rules_rust.patch"],
 )
 
+RUST_VERSION = "1.93.0"
+
 rust = use_extension("@rules_rust//rust:extensions.bzl", "rust")
 rust.toolchain(
     edition = "2024",
-    versions = ["1.93.0"],
+    versions = [RUST_VERSION],
     extra_target_triples = [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
@@ -46,14 +48,14 @@ use_repo(rust, "rust_toolchains")
 register_toolchains("@rust_toolchains//:all")
 
 rust_host_tools = use_extension("@rules_rust//rust:extensions.bzl", "rust_host_tools")
-rust_host_tools.host_tools(version = "1.93.0")
+rust_host_tools.host_tools(version = RUST_VERSION)
 
 # Kotlin
 bazel_dep(name = "rules_kotlin", version = "2.0.0")
 register_toolchains("@rules_kotlin//kotlin/internal:default_toolchain")
 
 # Python
-bazel_dep(name = "rules_python", version = "2.3.2")
+bazel_dep(name = "rules_python", version = "2.5.2")
 python = use_extension("@rules_python//python/extensions:python.bzl", "python")
 python.toolchain(is_default = True, python_version = "3.11", ignore_root_user_error = True)
 
@@ -113,14 +115,14 @@ bazel_dep(name = "typedb_bazel_distribution", version = "0.0.0")
 git_override(
     module_name = "typedb_bazel_distribution",
     remote = "https://github.com/typedb/bazel-distribution",
-    commit = "890d556f60f6ae496fcfc1b7be4bc8c2b7a47082",
+    commit = "fc408ecc207030e3b39f69d684f09ad105a77ad3",
 )
 
 bazel_dep(name = "typedb_dependencies", version = "0.0.0")
 git_override(
     module_name = "typedb_dependencies",
     remote = "https://github.com/typedb/dependencies",
-    commit = "1fd01a5cd43ff0306d760ecc2cc56c17d9c2bb8f",
+    commit = "1a6838db591be093902aa2ac89e2436ad136d381",
 )
 
 bazel_dep(name = "typeql", version = "0.0.0")
@@ -157,13 +159,13 @@ native_artifact_files.artifact(
     group_name = "typedb-console-{platform}",
     artifact_name = "typedb-console-{platform}-{version}.{ext}",
     archive_strip_prefix = "typedb-console-{platform}-{version}",
-    tag = "3.15.0",
+    commit = "f2f9fc18ee1388bd50cd15ef82f341ff04331f1d",
 )
 native_artifact_files.artifact(
     name = "typedb_loader_artifact",
     group_name = "typedb-loader-{platform}",
     artifact_name = "typedb-loader-{platform}-{version}.{ext}",
-    tag = "3.15.0",
+    commit = "f2f9fc18ee1388bd50cd15ef82f341ff04331f1d",
 )
 use_repo(
     native_artifact_files,
@@ -172,21 +174,25 @@ use_repo(
     "typedb_console_artifact_mac-x86_64",
     "typedb_console_artifact_mac-arm64",
     "typedb_console_artifact_windows-x86_64",
+    "typedb_console_artifact_windows-arm64",
     "typedb_console_artifact_linux-x86_64-extracted",
     "typedb_console_artifact_linux-arm64-extracted",
     "typedb_console_artifact_mac-x86_64-extracted",
     "typedb_console_artifact_mac-arm64-extracted",
     "typedb_console_artifact_windows-x86_64-extracted",
+    "typedb_console_artifact_windows-arm64-extracted",
     "typedb_loader_artifact_linux-x86_64",
     "typedb_loader_artifact_linux-arm64",
     "typedb_loader_artifact_mac-x86_64",
     "typedb_loader_artifact_mac-arm64",
     "typedb_loader_artifact_windows-x86_64",
+    "typedb_loader_artifact_windows-arm64",
     "typedb_loader_artifact_linux-x86_64-extracted",
     "typedb_loader_artifact_linux-arm64-extracted",
     "typedb_loader_artifact_mac-x86_64-extracted",
     "typedb_loader_artifact_mac-arm64-extracted",
     "typedb_loader_artifact_windows-x86_64-extracted",
+    "typedb_loader_artifact_windows-arm64-extracted",
 )
 
 http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
