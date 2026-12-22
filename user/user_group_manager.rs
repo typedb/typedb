@@ -11,7 +11,7 @@ use storage::{durability_client::WALClient, snapshot::WriteSnapshot};
 use system::{
     concepts::{Grantee, ResolvedGrantee, User, UserGroup},
     repositories::{SystemDBError, WrittenRowCount, rbac_repository, user_group_repository},
-    util::transaction_util::{TransactionUtil, TxnManagers},
+    util::transaction_util::{TransactionManagers, TransactionUtil},
 };
 
 use crate::errors::{UserGroupCreateError, UserGroupDeleteError, UserGroupGetError, UserGroupMemberError};
@@ -27,12 +27,13 @@ impl UserGroupManager {
     }
 
     pub fn all(&self) -> Vec<UserGroup> {
-        self.transaction_util.read_transaction(user_group_repository::list)
+        self.transaction_util
+            .read_transaction(|snapshot, txn_managers| user_group_repository::list(snapshot, &txn_managers))
     }
 
     pub fn get(&self, group_name: &str) -> Result<Option<UserGroup>, UserGroupGetError> {
-        self.transaction_util.read_transaction(|tx| {
-            user_group_repository::get(tx, group_name).map_err(|query_error| match query_error {
+        self.transaction_util.read_transaction(|snapshot, txn_managers| {
+            user_group_repository::get(snapshot, &txn_managers, group_name).map_err(|query_error| match query_error {
                 SystemDBError::IllegalQueryInput { .. } => UserGroupGetError::IllegalName {},
                 SystemDBError::EmptyUpdate { .. } | SystemDBError::QueryFailed { .. } => {
                     UserGroupGetError::Unexpected {}
@@ -104,7 +105,7 @@ impl UserGroupManager {
         username: &str,
         operation: impl FnOnce(
             WriteSnapshot<WALClient>,
-            &TxnManagers,
+            &TransactionManagers,
             &ResolvedGrantee,
             &ResolvedGrantee,
         ) -> (Result<WrittenRowCount, SystemDBError>, WriteSnapshot<WALClient>),
@@ -135,19 +136,23 @@ impl UserGroupManager {
     }
 
     pub fn list_members(&self, group_name: &str) -> Result<Vec<User>, UserGroupMemberError> {
-        self.transaction_util.read_transaction(|tx| {
-            user_group_repository::list_members(tx, group_name).map_err(|query_error| match query_error {
-                SystemDBError::IllegalQueryInput { .. } => UserGroupMemberError::IllegalName {},
-                _ => UserGroupMemberError::Unexpected {},
+        self.transaction_util.read_transaction(|snapshot, txn_managers| {
+            user_group_repository::list_members(snapshot, &txn_managers, group_name).map_err(|query_error| {
+                match query_error {
+                    SystemDBError::IllegalQueryInput { .. } => UserGroupMemberError::IllegalName {},
+                    _ => UserGroupMemberError::Unexpected {},
+                }
             })
         })
     }
 
     pub fn list_membership(&self, username: &str) -> Result<Vec<UserGroup>, UserGroupMemberError> {
-        self.transaction_util.read_transaction(|tx| {
-            user_group_repository::list_membership(tx, username).map_err(|query_error| match query_error {
-                SystemDBError::IllegalQueryInput { .. } => UserGroupMemberError::IllegalName {},
-                _ => UserGroupMemberError::Unexpected {},
+        self.transaction_util.read_transaction(|snapshot, txn_managers| {
+            user_group_repository::list_membership(snapshot, &txn_managers, username).map_err(|query_error| {
+                match query_error {
+                    SystemDBError::IllegalQueryInput { .. } => UserGroupMemberError::IllegalName {},
+                    _ => UserGroupMemberError::Unexpected {},
+                }
             })
         })
     }

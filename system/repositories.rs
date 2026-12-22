@@ -3,24 +3,26 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
-use std::{borrow::Cow, collections::HashMap};
+use std::{borrow::Cow, collections::HashMap, sync::Arc};
 
 use answer::{Thing, variable_value::VariableValue};
-use database::transaction::TransactionRead;
 use encoding::value::value::Value;
 use error::typedb_error;
 use query::{
     error::QueryError,
     given_rows::{GivenRowEntry, GivenRowsSimple},
 };
-use storage::{durability_client::WALClient, snapshot::WriteSnapshot};
+use storage::{
+    durability_client::WALClient,
+    snapshot::{ReadSnapshot, WriteSnapshot},
+};
 use typeql::parse_query;
 
 use crate::{
     concepts::ResolvedGrantee,
     util::{
-    query_util::{execute_read_pipeline_with_given, execute_write_pipeline_with_given},
-        transaction_util::TxnManagers,
+        query_util::{execute_read_pipeline_with_given, execute_write_pipeline_with_given},
+        transaction_util::TransactionManagers,
     },
 };
 
@@ -75,21 +77,26 @@ fn grantee_entry(grantee: &ResolvedGrantee) -> GivenRowEntry {
     }
 }
 
-/// Returns the transaction so callers can keep reading from it (e.g. to resolve attribute values).
 fn execute_read_query(
-    tx: TransactionRead<WALClient>,
+    snapshot: Arc<ReadSnapshot<WALClient>>,
+    txn_managers: &TransactionManagers,
     query_string: &str,
     given_rows: GivenRowsSimple,
-) -> (TransactionRead<WALClient>, Result<Vec<HashMap<String, VariableValue<'static>>>, SystemDBError>) {
+) -> Result<Vec<HashMap<String, VariableValue<'static>>>, SystemDBError> {
     let query = parse_query(query_string).expect("Unexpected parse error in system database read query");
-    let (tx, result) =
-        execute_read_pipeline_with_given(tx, query.into_structure().into_pipeline(), query_string, Some(given_rows));
-    (tx, result.map_err(|typedb_source| SystemDBError::QueryFailed { typedb_source }))
+    execute_read_pipeline_with_given(
+        snapshot,
+        txn_managers,
+        query.into_structure().into_pipeline(),
+        query_string,
+        Some(given_rows),
+    )
+    .map_err(|typedb_source| SystemDBError::QueryFailed { typedb_source })
 }
 
 fn execute_write_query(
     snapshot: WriteSnapshot<WALClient>,
-    txn_managers: &TxnManagers,
+    txn_managers: &TransactionManagers,
     query_string: String,
     given_rows: GivenRowsSimple,
 ) -> (Result<WrittenRowCount, SystemDBError>, WriteSnapshot<WALClient>) {
@@ -108,8 +115,12 @@ fn execute_write_query(
 }
 
 pub mod user_repository {
-    use database::transaction::TransactionRead;
-    use storage::{durability_client::WALClient, snapshot::WriteSnapshot};
+    use std::sync::Arc;
+
+    use storage::{
+        durability_client::WALClient,
+        snapshot::{ReadSnapshot, WriteSnapshot},
+    };
     use typeql::parse_query;
     use uuid::Uuid;
 
@@ -121,7 +132,7 @@ pub mod user_repository {
         util::{
             answer_util::get_string,
             query_util::{execute_read_pipeline, execute_write_pipeline_with_given},
-            transaction_util::TxnManagers,
+            transaction_util::TransactionManagers,
         },
     };
 
@@ -134,16 +145,21 @@ pub mod user_repository {
 
     const I_USER: &str = "user";
 
-    pub fn list(tx: TransactionRead<WALClient>) -> Vec<User> {
+    pub fn list(snapshot: Arc<ReadSnapshot<WALClient>>, txn_managers: &TransactionManagers) -> Vec<User> {
         let unexpected_error_msg = "An unexpected error occurred when acquiring the list of users";
         let query_str = "match (user: $u, credentials: $c) isa user-credentials; $u has name $n;";
         let query = parse_query(query_str).expect(unexpected_error_msg);
-        let (tx, result) = execute_read_pipeline(tx, query.into_structure().into_pipeline(), query_str);
+        let result =
+            execute_read_pipeline(snapshot.clone(), txn_managers, query.into_structure().into_pipeline(), query_str);
         let rows = result.expect(unexpected_error_msg);
-        rows.iter().map(|row| User::new(get_string(&tx, row, "n"))).collect()
+        rows.iter().map(|row| User::new(get_string(&snapshot, txn_managers, row, "n"))).collect()
     }
 
-    pub fn get(tx: TransactionRead<WALClient>, username: &str) -> Result<Option<(User, Credential)>, SystemDBError> {
+    pub fn get(
+        snapshot: Arc<ReadSnapshot<WALClient>>,
+        txn_managers: &TransactionManagers,
+        username: &str,
+    ) -> Result<Option<(User, Credential)>, SystemDBError> {
         if !is_valid_username(username) {
             return Err(SystemDBError::IllegalQueryInput {});
         }
@@ -157,11 +173,11 @@ pub mod user_repository {
                 $p has hash $h;
             "#
         );
-        let (tx, result) = execute_read_query(tx, &query_str, given_rows);
+        let result = execute_read_query(snapshot.clone(), txn_managers, &query_str, given_rows);
         let mut rows = result?;
         if !rows.is_empty() {
             let row = rows.pop().unwrap();
-            let hash = get_string(&tx, &row, "h");
+            let hash = get_string(&snapshot, txn_managers, &row, "h");
             Ok(Some((
                 User::new(username.to_string()),
                 Credential::PasswordType { password_hash: PasswordHash::new(hash) },
@@ -171,7 +187,11 @@ pub mod user_repository {
         }
     }
 
-    pub fn exists(tx: TransactionRead<WALClient>, username: &str) -> Result<bool, SystemDBError> {
+    pub fn exists(
+        snapshot: Arc<ReadSnapshot<WALClient>>,
+        txn_managers: &TransactionManagers,
+        username: &str,
+    ) -> Result<bool, SystemDBError> {
         let given_rows = given_rows_from([(V_USER_NAME, string_entry(username.to_owned()))]);
         let query_str = format!(
             r#"
@@ -179,13 +199,13 @@ pub mod user_repository {
             match ${I_USER} isa user, has name == ${V_USER_NAME};
             "#
         );
-        let rows = execute_read_query(tx, &query_str, given_rows).1?;
+        let rows = execute_read_query(snapshot, txn_managers, &query_str, given_rows)?;
         Ok(!rows.is_empty())
     }
 
     pub fn create(
         snapshot: WriteSnapshot<WALClient>,
-        txn_managers: &TxnManagers,
+        txn_managers: &TransactionManagers,
         user: &User,
         credentials: &Credential,
         user_uuid: Uuid,
@@ -225,7 +245,7 @@ pub mod user_repository {
     // TODO: support updating user's username
     pub fn update(
         snapshot: WriteSnapshot<WALClient>,
-        txn_managers: &TxnManagers,
+        txn_managers: &TransactionManagers,
         username: &str,
         _user: &Option<User>,
         credential: &Option<Credential>,
@@ -267,7 +287,7 @@ pub mod user_repository {
     /// Deletes the user's permissions, role-assignments & group memberships, so that the user itself can be deleted.
     pub fn delete_all_user_relations(
         snapshot: WriteSnapshot<WALClient>,
-        txn_managers: &TxnManagers,
+        txn_managers: &TransactionManagers,
         username: &str,
     ) -> (Result<WrittenRowCount, SystemDBError>, WriteSnapshot<WALClient>) {
         if !is_valid_username(username) {
@@ -301,7 +321,7 @@ pub mod user_repository {
 
     pub fn delete(
         snapshot: WriteSnapshot<WALClient>,
-        txn_managers: &TxnManagers,
+        txn_managers: &TransactionManagers,
         username: &str,
     ) -> (Result<(), SystemDBError>, WriteSnapshot<WALClient>) {
         if !is_valid_username(username) {
@@ -337,13 +357,19 @@ pub mod user_repository {
 }
 
 pub mod rbac_repository {
-    use std::collections::{HashMap, HashSet};
+    use std::{
+        collections::{HashMap, HashSet},
+        sync::Arc,
+    };
 
     use answer::{Thing, variable_value::VariableValue};
-    use database::{database::DatabaseId, transaction::TransactionRead};
+    use database::database::DatabaseId;
     use encoding::graph::rbac::RBACRoleId;
     use query::given_rows::GivenRowsSimple;
-    use storage::{durability_client::WALClient, snapshot::WriteSnapshot};
+    use storage::{
+        durability_client::WALClient,
+        snapshot::{ReadSnapshot, WriteSnapshot},
+    };
     use typeql::parse_query;
 
     use crate::{
@@ -352,7 +378,7 @@ pub mod rbac_repository {
             SystemDBError, WrittenRowCount, check_valid_value, execute_read_query, execute_write_query,
             given_rows_from, grantee_entry, integer_entry, string_entry,
         },
-        util::{query_util::execute_write_pipeline_with_given, transaction_util::TxnManagers},
+        util::{query_util::execute_write_pipeline_with_given, transaction_util::TransactionManagers},
     };
 
     // Constants for variables. V: Value, T: Type, I: Instance
@@ -376,7 +402,6 @@ pub mod rbac_repository {
             }
         };
     }
-
 
     fn resolve_grantee_query(grantee: &Grantee) -> Result<(String, GivenRowsSimple), SystemDBError> {
         let grantee_type = check_valid_value(grantee.type_to_typeql_value_string())?;
@@ -407,22 +432,19 @@ pub mod rbac_repository {
         })
     }
 
-    /// Returns the transaction so that the main operation can reuse it.
     pub fn resolve_grantee(
-        tx: TransactionRead<WALClient>,
+        snapshot: Arc<ReadSnapshot<WALClient>>,
+        txn_managers: &TransactionManagers,
         grantee: &Grantee,
-    ) -> (TransactionRead<WALClient>, Result<Option<ResolvedGrantee>, SystemDBError>) {
-        let (query_string, given_rows) = match resolve_grantee_query(grantee) {
-            Ok(query) => query,
-            Err(err) => return (tx, Err(err)),
-        };
-        let (tx, result) = execute_read_query(tx, &query_string, given_rows);
-        (tx, result.map(|rows| resolved_grantee_from_rows(grantee, rows)))
+    ) -> Result<Option<ResolvedGrantee>, SystemDBError> {
+        let (query_string, given_rows) = resolve_grantee_query(grantee)?;
+        let rows = execute_read_query(snapshot, txn_managers, &query_string, given_rows)?;
+        Ok(resolved_grantee_from_rows(grantee, rows))
     }
 
     pub fn resolve_grantee_in_write(
         snapshot: WriteSnapshot<WALClient>,
-        txn_managers: &TxnManagers,
+        txn_managers: &TransactionManagers,
         grantee: &Grantee,
     ) -> (Result<Option<ResolvedGrantee>, SystemDBError>, WriteSnapshot<WALClient>) {
         let (query_string, given_rows) = return_packed_on_err!(resolve_grantee_query(grantee), snapshot);
@@ -441,7 +463,8 @@ pub mod rbac_repository {
     }
 
     pub fn list_server_permissions(
-        tx: TransactionRead<WALClient>,
+        snapshot: Arc<ReadSnapshot<WALClient>>,
+        txn_managers: &TransactionManagers,
         grantee: &ResolvedGrantee,
     ) -> Result<HashSet<ServerPermission>, SystemDBError> {
         let grantee_type = grantee.type_to_typeql_value_string();
@@ -460,12 +483,13 @@ pub mod rbac_repository {
             select ${V_PERMISSION_LABEL};
         "#
         );
-        let rows = execute_read_query(tx, &query_string, given_rows).1?;
+        let rows = execute_read_query(snapshot, txn_managers, &query_string, given_rows)?;
         Ok(rows.into_iter().filter_map(try_server_permission_from_row).collect())
     }
 
     pub fn list_database_permissions(
-        tx: TransactionRead<WALClient>,
+        snapshot: Arc<ReadSnapshot<WALClient>>,
+        txn_managers: &TransactionManagers,
         grantee: &ResolvedGrantee,
         database_id: &DatabaseId,
     ) -> Result<HashSet<DatabasePermission>, SystemDBError> {
@@ -489,12 +513,13 @@ pub mod rbac_repository {
             select ${V_PERMISSION_LABEL}, ${V_DATABASE_ID};
         "#
         );
-        let rows = execute_read_query(tx, &query_string, given_rows).1?;
+        let rows = execute_read_query(snapshot, txn_managers, &query_string, given_rows)?;
         Ok(rows.into_iter().filter_map(try_database_permission_from_row).collect())
     }
 
     pub fn list_database_roles(
-        tx: TransactionRead<WALClient>,
+        snapshot: Arc<ReadSnapshot<WALClient>>,
+        txn_managers: &TransactionManagers,
         grantee: &ResolvedGrantee,
         database: &DatabaseId,
     ) -> Result<HashSet<DatabaseRBACRole>, SystemDBError> {
@@ -518,13 +543,13 @@ pub mod rbac_repository {
             select ${V_DATABASE_ID}, ${V_ROLE_ID};
         "#
         );
-        let rows = execute_read_query(tx, &query_string, given_rows).1?;
+        let rows = execute_read_query(snapshot, txn_managers, &query_string, given_rows)?;
         Ok(rows.into_iter().map(granted_role_from_row).collect())
     }
 
     pub fn grant_server_permission(
         snapshot: WriteSnapshot<WALClient>,
-        txn_managers: &TxnManagers,
+        txn_managers: &TransactionManagers,
         grantee: &ResolvedGrantee,
         granted_permission: &ServerPermission,
     ) -> (Result<WrittenRowCount, SystemDBError>, WriteSnapshot<WALClient>) {
@@ -543,7 +568,7 @@ pub mod rbac_repository {
 
     pub fn grant_database_permission(
         snapshot: WriteSnapshot<WALClient>,
-        txn_managers: &TxnManagers,
+        txn_managers: &TransactionManagers,
         grantee: &ResolvedGrantee,
         database: &DatabaseId,
         granted_permission: &DatabasePermission,
@@ -567,7 +592,7 @@ pub mod rbac_repository {
 
     pub fn grant_role(
         snapshot: WriteSnapshot<WALClient>,
-        txn_managers: &TxnManagers,
+        txn_managers: &TransactionManagers,
         grantee: &ResolvedGrantee,
         role: &DatabaseRBACRole,
     ) -> (Result<WrittenRowCount, SystemDBError>, WriteSnapshot<WALClient>) {
@@ -596,7 +621,7 @@ pub mod rbac_repository {
     /// Deletes every permission & role-assignment on the database, e.g. after the database has been deleted.
     pub fn delete_all_database_relations(
         snapshot: WriteSnapshot<WALClient>,
-        txn_managers: &TxnManagers,
+        txn_managers: &TransactionManagers,
         database: &DatabaseId,
     ) -> (Result<WrittenRowCount, SystemDBError>, WriteSnapshot<WALClient>) {
         let given_rows = given_rows_from([(V_DATABASE_ID, integer_entry(database.as_u64() as i64))]);
@@ -615,7 +640,7 @@ pub mod rbac_repository {
 
     pub fn revoke_server_permission(
         snapshot: WriteSnapshot<WALClient>,
-        txn_managers: &TxnManagers,
+        txn_managers: &TransactionManagers,
         grantee: &ResolvedGrantee,
         permission: &ServerPermission,
     ) -> (Result<WrittenRowCount, SystemDBError>, WriteSnapshot<WALClient>) {
@@ -636,7 +661,7 @@ pub mod rbac_repository {
 
     pub fn revoke_database_permission(
         snapshot: WriteSnapshot<WALClient>,
-        txn_managers: &TxnManagers,
+        txn_managers: &TransactionManagers,
         grantee: &ResolvedGrantee,
         database: &DatabaseId,
         permission: &DatabasePermission,
@@ -662,7 +687,7 @@ pub mod rbac_repository {
 
     pub fn revoke_role(
         snapshot: WriteSnapshot<WALClient>,
-        txn_managers: &TxnManagers,
+        txn_managers: &TransactionManagers,
         grantee: &ResolvedGrantee,
         role: &DatabaseRBACRole,
     ) -> (Result<WrittenRowCount, SystemDBError>, WriteSnapshot<WALClient>) {
@@ -727,8 +752,12 @@ pub mod rbac_repository {
 }
 
 pub mod user_group_repository {
-    use database::transaction::TransactionRead;
-    use storage::{durability_client::WALClient, snapshot::WriteSnapshot};
+    use std::sync::Arc;
+
+    use storage::{
+        durability_client::WALClient,
+        snapshot::{ReadSnapshot, WriteSnapshot},
+    };
     use typeql::parse_query;
 
     use crate::{
@@ -740,7 +769,7 @@ pub mod user_group_repository {
         util::{
             answer_util::get_string,
             query_util::{execute_read_pipeline, execute_write_pipeline_with_given},
-            transaction_util::TxnManagers,
+            transaction_util::TransactionManagers,
         },
     };
 
@@ -750,16 +779,21 @@ pub mod user_group_repository {
     const I_USER: &str = "user";
     const I_MEMBERSHIP: &str = "membership";
 
-    pub fn list(tx: TransactionRead<WALClient>) -> Vec<UserGroup> {
+    pub fn list(snapshot: Arc<ReadSnapshot<WALClient>>, txn_managers: &TransactionManagers) -> Vec<UserGroup> {
         let unexpected_error_msg = "An unexpected error occurred when acquiring the list of user groups";
         let query_str = "match $group isa user-group, has name $n;";
         let query = parse_query(query_str).expect(unexpected_error_msg);
-        let (tx, result) = execute_read_pipeline(tx, query.into_structure().into_pipeline(), query_str);
+        let result =
+            execute_read_pipeline(snapshot.clone(), txn_managers, query.into_structure().into_pipeline(), query_str);
         let rows = result.expect(unexpected_error_msg);
-        rows.iter().map(|row| UserGroup { name: get_string(&tx, row, "n") }).collect()
+        rows.iter().map(|row| UserGroup { name: get_string(&snapshot, txn_managers, row, "n") }).collect()
     }
 
-    pub fn get(tx: TransactionRead<WALClient>, group_name: &str) -> Result<Option<UserGroup>, SystemDBError> {
+    pub fn get(
+        snapshot: Arc<ReadSnapshot<WALClient>>,
+        txn_managers: &TransactionManagers,
+        group_name: &str,
+    ) -> Result<Option<UserGroup>, SystemDBError> {
         let group_name = check_valid_value(group_name)?;
         let given_rows = given_rows_from([(V_GROUP_NAME, string_entry(group_name.to_owned()))]);
         let query_str = format!(
@@ -768,13 +802,13 @@ pub mod user_group_repository {
             match ${I_GROUP} isa user-group, has name == ${V_GROUP_NAME};
             "#
         );
-        let rows = execute_read_query(tx, &query_str, given_rows).1?;
+        let rows = execute_read_query(snapshot, txn_managers, &query_str, given_rows)?;
         if rows.is_empty() { Ok(None) } else { Ok(Some(UserGroup { name: group_name.to_owned() })) }
     }
 
     pub fn create(
         snapshot: WriteSnapshot<WALClient>,
-        txn_managers: &TxnManagers,
+        txn_managers: &TransactionManagers,
         group_name: &str,
     ) -> (Result<(), SystemDBError>, WriteSnapshot<WALClient>) {
         let group_name = match check_valid_value(group_name.to_owned()) {
@@ -805,7 +839,7 @@ pub mod user_group_repository {
     /// Deletes the group's permissions, role-assignments & memberships, so that the group itself can be deleted.
     pub fn delete_all_group_relations(
         snapshot: WriteSnapshot<WALClient>,
-        txn_managers: &TxnManagers,
+        txn_managers: &TransactionManagers,
         group_name: &str,
     ) -> (Result<WrittenRowCount, SystemDBError>, WriteSnapshot<WALClient>) {
         let group_name = match check_valid_value(group_name.to_owned()) {
@@ -829,7 +863,7 @@ pub mod user_group_repository {
 
     pub fn delete_group(
         snapshot: WriteSnapshot<WALClient>,
-        txn_managers: &TxnManagers,
+        txn_managers: &TransactionManagers,
         group_name: &str,
     ) -> (Result<(), SystemDBError>, WriteSnapshot<WALClient>) {
         let group_name = match check_valid_value(group_name.to_owned()) {
@@ -850,7 +884,7 @@ pub mod user_group_repository {
 
     pub fn add_member(
         snapshot: WriteSnapshot<WALClient>,
-        txn_managers: &TxnManagers,
+        txn_managers: &TransactionManagers,
         group: &ResolvedGrantee,
         user: &ResolvedGrantee,
     ) -> (Result<WrittenRowCount, SystemDBError>, WriteSnapshot<WALClient>) {
@@ -866,7 +900,7 @@ pub mod user_group_repository {
 
     pub fn remove_member(
         snapshot: WriteSnapshot<WALClient>,
-        txn_managers: &TxnManagers,
+        txn_managers: &TransactionManagers,
         group: &ResolvedGrantee,
         user: &ResolvedGrantee,
     ) -> (Result<WrittenRowCount, SystemDBError>, WriteSnapshot<WALClient>) {
@@ -882,7 +916,11 @@ pub mod user_group_repository {
         execute_write_query(snapshot, txn_managers, query_string, given_rows)
     }
 
-    pub fn list_members(tx: TransactionRead<WALClient>, group_name: &str) -> Result<Vec<User>, SystemDBError> {
+    pub fn list_members(
+        snapshot: Arc<ReadSnapshot<WALClient>>,
+        txn_managers: &TransactionManagers,
+        group_name: &str,
+    ) -> Result<Vec<User>, SystemDBError> {
         let group_name = check_valid_value(group_name)?;
         let given_rows = given_rows_from([(V_GROUP_NAME, string_entry(group_name.to_owned()))]);
         let query_str = format!(
@@ -895,12 +933,16 @@ pub mod user_group_repository {
             select $n;
             "#
         );
-        let (tx, result) = execute_read_query(tx, &query_str, given_rows);
+        let result = execute_read_query(snapshot.clone(), txn_managers, &query_str, given_rows);
         let rows = result?;
-        Ok(rows.iter().map(|row| User::new(get_string(&tx, row, "n"))).collect())
+        Ok(rows.iter().map(|row| User::new(get_string(&snapshot, txn_managers, row, "n"))).collect())
     }
 
-    pub fn list_membership(tx: TransactionRead<WALClient>, username: &str) -> Result<Vec<UserGroup>, SystemDBError> {
+    pub fn list_membership(
+        snapshot: Arc<ReadSnapshot<WALClient>>,
+        txn_managers: &TransactionManagers,
+        username: &str,
+    ) -> Result<Vec<UserGroup>, SystemDBError> {
         let username = check_valid_value(username)?;
         let given_rows = given_rows_from([(V_USER_NAME, string_entry(username.to_owned()))]);
         let query_str = format!(
@@ -913,8 +955,8 @@ pub mod user_group_repository {
             select $n;
             "#
         );
-        let (tx, result) = execute_read_query(tx, &query_str, given_rows);
+        let result = execute_read_query(snapshot.clone(), txn_managers, &query_str, given_rows);
         let rows = result?;
-        Ok(rows.iter().map(|row| UserGroup { name: get_string(&tx, row, "n") }).collect())
+        Ok(rows.iter().map(|row| UserGroup { name: get_string(&snapshot, txn_managers, row, "n") }).collect())
     }
 }

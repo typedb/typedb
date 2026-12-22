@@ -78,10 +78,10 @@ pub async fn initialise_default_user(server_state: &ServerState) -> Result<(), A
 
 pub fn is_schema_up_to_date(db: Arc<Database<WALClient>>) -> Result<bool, ArcServerStateError> {
     let tx_util = TransactionUtil::new(db);
-    tx_util.read_transaction(|tx| {
+    tx_util.read_transaction(|snapshot, txn_managers| {
         let marker_label = Label::build(SYSTEM_SCHEMA_VERSION_MARKER, None);
         let marker_entity_opt =
-            tx.type_manager.get_entity_type(&*tx.snapshot, &marker_label).map_err(|typedb_source| {
+            txn_managers.type_manager.get_entity_type(&*snapshot, &marker_label).map_err(|typedb_source| {
                 arc_server_state_err(LocalServerStateError::ErrorCheckingSchemaVersion { typedb_source })
             })?;
         Ok(marker_entity_opt.is_some())

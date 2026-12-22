@@ -11,16 +11,15 @@ use std::{
     },
 };
 
-use database::{
-    Database,
-    database::DatabaseId,
-    transaction::{DataCommitError, TransactionRead},
+use database::{Database, database::DatabaseId, transaction::DataCommitError};
+use storage::{
+    durability_client::WALClient,
+    snapshot::{ReadSnapshot, WriteSnapshot},
 };
-use storage::{durability_client::WALClient, snapshot::WriteSnapshot};
 use system::{
     concepts::{DatabasePermission, DatabaseRBACRole, Grantee, ResolvedGrantee, ServerPermission},
     repositories::{SystemDBError, WrittenRowCount, rbac_repository},
-    util::transaction_util::{TransactionUtil, TxnManagers},
+    util::transaction_util::{TransactionManagers, TransactionUtil},
 };
 
 use crate::errors::PermissionManagementError;
@@ -71,12 +70,15 @@ impl PermissionManager {
     fn resolve_grantee_and_read<T>(
         &self,
         grantee: &Grantee,
-        operation: impl Fn(TransactionRead<WALClient>, &ResolvedGrantee) -> Result<T, SystemDBError>,
+        operation: impl FnOnce(
+            Arc<ReadSnapshot<WALClient>>,
+            &TransactionManagers,
+            &ResolvedGrantee,
+        ) -> Result<T, SystemDBError>,
     ) -> Result<T, PermissionManagementError> {
-        self.transaction_util.read_transaction(|tx| {
-            let (tx, resolved) = rbac_repository::resolve_grantee(tx, grantee);
-            match resolved {
-                Ok(Some(resolved)) => operation(tx, &resolved)
+        self.transaction_util.read_transaction(|snapshot, txn_managers| {
+            match rbac_repository::resolve_grantee(snapshot.clone(), &txn_managers, grantee) {
+                Ok(Some(resolved)) => operation(snapshot, &txn_managers, &resolved)
                     .map_err(|typedb_source| PermissionManagementError::UnexpectedSystemDB { typedb_source }),
                 Ok(None) => Err(PermissionManagementError::GranteeNotFound { grantee: grantee.clone() }),
                 Err(typedb_source) => Err(PermissionManagementError::UnexpectedSystemDB { typedb_source }),
@@ -89,7 +91,7 @@ impl PermissionManager {
         grantee: &Grantee,
         operation: impl FnOnce(
             WriteSnapshot<WALClient>,
-            &TxnManagers,
+            &TransactionManagers,
             &ResolvedGrantee,
         ) -> (Result<WrittenRowCount, SystemDBError>, WriteSnapshot<WALClient>),
     ) -> Result<Result<WrittenRowCount, PermissionManagementError>, DataCommitError> {
@@ -118,8 +120,8 @@ impl PermissionManager {
         &self,
         grantee: &Grantee,
     ) -> Result<HashSet<ServerPermission>, PermissionManagementError> {
-        self.resolve_grantee_and_read(grantee, move |tx, resolved| {
-            rbac_repository::list_server_permissions(tx, resolved)
+        self.resolve_grantee_and_read(grantee, move |snapshot, txn_managers, resolved| {
+            rbac_repository::list_server_permissions(snapshot, txn_managers, resolved)
         })
     }
 
@@ -128,8 +130,8 @@ impl PermissionManager {
         grantee: &Grantee,
         database_id: &DatabaseId,
     ) -> Result<HashSet<DatabasePermission>, PermissionManagementError> {
-        self.resolve_grantee_and_read(grantee, move |tx, resolved| {
-            rbac_repository::list_database_permissions(tx, resolved, database_id)
+        self.resolve_grantee_and_read(grantee, move |snapshot, txn_managers, resolved| {
+            rbac_repository::list_database_permissions(snapshot, txn_managers, resolved, database_id)
         })
     }
 
@@ -138,8 +140,8 @@ impl PermissionManager {
         grantee: &Grantee,
         database: &DatabaseId,
     ) -> Result<HashSet<DatabaseRBACRole>, PermissionManagementError> {
-        self.resolve_grantee_and_read(grantee, move |tx, resolved| {
-            rbac_repository::list_database_roles(tx, resolved, database)
+        self.resolve_grantee_and_read(grantee, move |snapshot, txn_managers, resolved| {
+            rbac_repository::list_database_roles(snapshot, txn_managers, resolved, database)
         })
     }
 

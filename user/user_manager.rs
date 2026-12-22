@@ -28,12 +28,12 @@ impl UserManager {
     }
 
     pub fn all(&self) -> Vec<User> {
-        self.transaction_util.read_transaction(user_repository::list)
+        self.transaction_util.read_transaction(|snapshot, txn_managers| user_repository::list(snapshot, &txn_managers))
     }
 
     pub fn get(&self, username: &str) -> Result<Option<(User, Credential)>, UserGetError> {
-        self.transaction_util.read_transaction(|tx| {
-            user_repository::get(tx, username).map_err(|query_error| match query_error {
+        self.transaction_util.read_transaction(|snapshot, txn_managers| {
+            user_repository::get(snapshot, &txn_managers, username).map_err(|query_error| match query_error {
                 SystemDBError::IllegalQueryInput { .. } => UserGetError::IllegalUsername {},
                 SystemDBError::EmptyUpdate { .. } | SystemDBError::QueryFailed { .. } => UserGetError::Unexpected {},
             })
