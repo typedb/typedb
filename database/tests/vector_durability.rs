@@ -435,3 +435,56 @@ fn search(db: &Arc<Database<WALClient>>, reference_point: &str) -> usize {
     let (rows, _context) = pipeline.into_rows_iterator(ExecutionInterrupt::new_uninterruptible()).unwrap();
     rows.collect_owned().unwrap().len()
 }
+
+/// V1 and V2 are different vectors whose seahash shares its first 7 bytes, found by a cycle search.
+#[test]
+fn a_vector_whose_hash_collides_with_a_deleted_vector_takes_the_next_tail() {
+    const V1: [f32; 3] = [963642.0, 498693.0, 12274.0];
+    const V2: [f32; 3] = [172567.0, 151875.0, 60298.0];
+    const HASH: u64 = 0x00c27b84973ade;
+    let (key_1, key_2) = (HASH << 8 | 0x80, HASH << 8 | 0x81);
+
+    let tmp = create_tmp_storage_dir();
+    let db_path = tmp.join("vector-hash-collision");
+    let db = open_db(&db_path);
+    define_schema(db.clone());
+    let type_id = lookup_embedding_type_id(&db);
+    insert_vectors(db.clone(), &format!(r#"insert $a isa item, has embedding vector({V1:?}, "float32");"#));
+    insert_vectors(db.clone(), "match $e isa embedding; delete $e;");
+    insert_vectors(db.clone(), &format!(r#"insert $b isa item, has embedding vector({V2:?}, "float32");"#));
+    assert_eq!(search(&db, &format!("{V2:?}")), 1, "only V2 is visible");
+    db.checkpoint().unwrap();
+    drop(db);
+
+    // usearch, as restored from the checkpoint
+    let db = open_db(&db_path);
+    let index = db.vector_index();
+    assert_eq!(index.get_count_for_type(type_id, SequenceNumber::MAX), 2);
+    assert_eq!(index.get_value_by_key(type_id, key_1, SequenceNumber::MAX), Some(V1.to_vec()));
+    assert_eq!(index.get_value_by_key(type_id, key_2, SequenceNumber::MAX), Some(V2.to_vec()));
+    for key in [key_1, key_2] {
+        println!("usearch  {key:#018x} -> {:?}", index.get_value_by_key(type_id, key, SequenceNumber::MAX).unwrap());
+    }
+    drop(db);
+
+    // RocksDB, read straight from disk: [vertex][inverted sequence number][operation] -> value
+    let keyspace = encoding::graph::thing::vertex_attribute::AttributeVertex::keyspace_for_category(
+        encoding::value::value_type::ValueTypeCategory::Vector,
+    );
+    let prefix = encoding::graph::thing::vertex_attribute::VectorAttributeID::key_prefix(type_id);
+    let rocks = db_path.join("storage").join(storage::keyspace::KeyspaceSet::name(&keyspace));
+    let rocks = rocksdb::DB::open_for_read_only(&rocksdb::Options::default(), rocks, false).unwrap();
+    let mut versions = Vec::new();
+    for entry in rocks.iterator(rocksdb::IteratorMode::Start) {
+        let (key, value) = entry.unwrap();
+        if !key.starts_with(&prefix) {
+            continue;
+        }
+        let (vertex, suffix) = key.split_at(key.len() - 9);
+        let sequence_number = !u64::from_be_bytes(suffix[..8].try_into().unwrap());
+        let operation = if suffix[8] == 0 { "Insert" } else { "Delete" };
+        println!("rocksdb  {vertex:02x?} @{sequence_number} {operation} value={value:02x?}");
+        versions.push((u64::from_be_bytes(vertex[4..].try_into().unwrap()), operation, value.len()));
+    }
+    assert_eq!(versions, vec![(key_1, "Delete", 0), (key_1, "Insert", 0), (key_2, "Insert", 0)]);
+}
