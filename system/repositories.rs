@@ -54,6 +54,10 @@ fn string_entry(value: String) -> GivenRowEntry {
     GivenRowEntry::Value(Value::String(Cow::Owned(value)))
 }
 
+fn bool_entry(value: bool) -> GivenRowEntry {
+    GivenRowEntry::Value(Value::Boolean(value))
+}
+
 pub struct WrittenRowCount(usize);
 
 impl std::ops::Deref for WrittenRowCount {
@@ -125,12 +129,13 @@ pub mod user_repository {
     use uuid::Uuid;
 
     use crate::{
-        concepts::{Credential, PasswordHash, User},
+        concepts::{Credential, IsSuperAdmin, PasswordHash, User},
         repositories::{
-            SystemDBError, WrittenRowCount, execute_read_query, given_rows_from, is_valid_typeql_value, string_entry,
+            SystemDBError, WrittenRowCount, bool_entry, execute_read_query, given_rows_from, is_valid_typeql_value,
+            string_entry,
         },
         util::{
-            answer_util::get_string,
+            answer_util::{get_string, get_value},
             query_util::{execute_read_pipeline, execute_write_pipeline_with_given},
             transaction_util::TransactionManagers,
         },
@@ -142,6 +147,7 @@ pub mod user_repository {
     const V_HASH: &str = "hash-value";
     const V_USER_UUID: &str = "user-uuid-value";
     const V_CRED_UUID: &str = "cred-uuid-value";
+    const V_IS_SUPER_ADMIN: &str = "is-super-admin-value";
 
     const I_USER: &str = "user";
 
@@ -159,7 +165,7 @@ pub mod user_repository {
         snapshot: Arc<ReadSnapshot<WALClient>>,
         txn_managers: &TransactionManagers,
         username: &str,
-    ) -> Result<Option<(User, Credential)>, SystemDBError> {
+    ) -> Result<Option<(User, Credential, IsSuperAdmin)>, SystemDBError> {
         if !is_valid_username(username) {
             return Err(SystemDBError::IllegalQueryInput {});
         }
@@ -171,6 +177,7 @@ pub mod user_repository {
                 (user: $u, credentials: $p) isa user-credentials;
                 $u has name == ${V_USER_NAME};
                 $p has hash $h;
+                $u has is-super-admin $is-super-admin;
             "#
         );
         let result = execute_read_query(snapshot.clone(), txn_managers, &query_str, given_rows);
@@ -178,9 +185,11 @@ pub mod user_repository {
         if !rows.is_empty() {
             let row = rows.pop().unwrap();
             let hash = get_string(&snapshot, txn_managers, &row, "h");
+            let is_super_admin = get_value(&snapshot, txn_managers, &row, "is-super-admin").unwrap_boolean();
             Ok(Some((
                 User::new(username.to_string()),
                 Credential::PasswordType { password_hash: PasswordHash::new(hash) },
+                IsSuperAdmin(is_super_admin),
             )))
         } else {
             Ok(None)
@@ -208,6 +217,7 @@ pub mod user_repository {
         txn_managers: &TransactionManagers,
         user: &User,
         credentials: &Credential,
+        is_super_admin: IsSuperAdmin,
         user_uuid: Uuid,
         credential_uuid: Uuid,
     ) -> (Result<(), SystemDBError>, WriteSnapshot<WALClient>) {
@@ -221,12 +231,13 @@ pub mod user_repository {
             (V_HASH, string_entry(hash.to_owned())),
             (V_USER_UUID, string_entry(user_uuid.to_string())),
             (V_CRED_UUID, string_entry(credential_uuid.to_string())),
+            (V_IS_SUPER_ADMIN, bool_entry(is_super_admin.0)),
         ]);
         let query_string = format!(
             r#"
-            given ${V_USER_NAME}: string, ${V_HASH}: string, ${V_USER_UUID}: string, ${V_CRED_UUID}: string;
+            given ${V_USER_NAME}: string, ${V_HASH}: string, ${V_USER_UUID}: string, ${V_CRED_UUID}: string, ${V_IS_SUPER_ADMIN}: boolean;
             insert
-                $u isa user, has uuid == ${V_USER_UUID}, has name == ${V_USER_NAME};
+                $u isa user, has uuid == ${V_USER_UUID}, has name == ${V_USER_NAME}, has is-super-admin == ${V_IS_SUPER_ADMIN};
                 $p isa password, has uuid == ${V_CRED_UUID}, has hash == ${V_HASH};
                 (user: $u, credentials: $p) isa user-credentials;
             "#

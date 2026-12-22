@@ -13,7 +13,9 @@ use std::{
 use async_trait::async_trait;
 use database::{database::DatabaseId, database_manager::DatabaseManager};
 use resource::constants::server::DEFAULT_USER_NAME;
-use system::concepts::{Credential, DatabasePermission, DatabaseRBACRole, Grantee, ServerPermission, User, UserGroup};
+use system::concepts::{
+    Credential, DatabasePermission, DatabaseRBACRole, Grantee, IsSuperAdmin, ServerPermission, User, UserGroup,
+};
 use tracing::{Level, event};
 use user::{permission_manager::PermissionManager, user_group_manager::UserGroupManager, user_manager::UserManager};
 use uuid::Uuid;
@@ -60,7 +62,7 @@ pub trait UserOperator: Debug + Send + Sync {
 
     async fn delete(&self, accessor: &AccessorServerPermissions, username: &str) -> Result<(), ArcServerStateError>;
 
-    async fn verify_password(&self, username: &str, password: &str) -> Result<(), ArcServerStateError>;
+    async fn verify_password(&self, username: &str, password: &str) -> Result<IsSuperAdmin, ArcServerStateError>;
 
     async fn token_create(&self, username: String, password: String) -> Result<String, ArcServerStateError>;
 
@@ -249,6 +251,10 @@ impl LocalUserOperator {
         }
         let system_db =
             self.database_manager.database_unrestricted(SYSTEM_DB).ok_or(LocalServerStateError::NotInitialised {})?;
+        if !system_init::is_schema_up_to_date(system_db.clone()).unwrap_or(false) {
+            return Err(LocalServerStateError::NotInitialised {});
+        }
+
         Ok(self.system_managers.get_or_init(|| {
             let user_manager = Arc::new(UserManager::new(system_db.clone()));
             LateInitSystemManagers {
@@ -323,7 +329,7 @@ impl UserOperator for LocalUserOperator {
         match self.get_user_manager() {
             Ok(user_manager) => match user_manager.get(name) {
                 Ok(get) => match get {
-                    Some((user, _)) => Ok(user),
+                    Some((user, _, _)) => Ok(user),
                     None => Err(Arc::new(LocalServerStateError::UserNotFound {})),
                 },
                 Err(typedb_source) => Err(Arc::new(LocalServerStateError::UserCannotBeRetrieved { typedb_source })),
@@ -345,8 +351,9 @@ impl UserOperator for LocalUserOperator {
         let user_manager = self.get_user_manager().map_err(arc_server_state_err)?;
         let user_uuid = user_uuid.unwrap_or_else(Uuid::new_v4);
         let credential_uuid = credential_uuid.unwrap_or_else(Uuid::new_v4);
+        let is_super_admin = IsSuperAdmin(user.name == DEFAULT_USER_NAME);
         user_manager
-            .create(&user, &credential, user_uuid, credential_uuid)
+            .create(&user, &credential, is_super_admin, user_uuid, credential_uuid)
             .map_err(|typedb_source| arc_server_state_err(LocalServerStateError::UserCannotBeCreated { typedb_source }))
     }
 
@@ -383,13 +390,10 @@ impl UserOperator for LocalUserOperator {
         Ok(())
     }
 
-    async fn verify_password(&self, username: &str, password: &str) -> Result<(), ArcServerStateError> {
-        if !self.is_initialised() {
-            return Err(Arc::new(LocalServerStateError::NotInitialised {}));
-        }
+    async fn verify_password(&self, username: &str, password: &str) -> Result<IsSuperAdmin, ArcServerStateError> {
         match self.get_credential_verifier() {
             Ok(credential_verifier) => match credential_verifier.verify_password(username, password) {
-                Ok(()) => Ok(()),
+                Ok(is_super_admin) => Ok(is_super_admin),
                 Err(typedb_source) => Err(Arc::new(LocalServerStateError::AuthenticationError { typedb_source })),
             },
             Err(err) => Err(Arc::new(err)),
@@ -397,8 +401,8 @@ impl UserOperator for LocalUserOperator {
     }
 
     async fn token_create(&self, username: String, password: String) -> Result<String, ArcServerStateError> {
-        self.verify_password(&username, &password).await?;
-        let accessor = if username == DEFAULT_USER_NAME {
+        let is_super_admin = self.verify_password(&username, &password).await?;
+        let accessor = if is_super_admin.0 || username == DEFAULT_USER_NAME {
             Accessor::SuperAdmin { username }
         } else {
             Accessor::Permissioned { username, permissions: Arc::new(UserPermissionCache::new()) }

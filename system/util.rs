@@ -256,6 +256,7 @@ pub mod answer_util {
 
     use answer::variable_value::VariableValue;
     use compiler::VariablePosition;
+    use encoding::value::value::Value;
     use executor::batch::Batch;
     use lending_iterator::LendingIterator;
     use resource::profile::StorageCounters;
@@ -279,20 +280,23 @@ pub mod answer_util {
             .collect::<Vec<HashMap<String, VariableValue<'static>>>>()
     }
 
+    pub fn get_value<'a>(
+        snapshot: &ReadSnapshot<WALClient>,
+        txn_managers: &TransactionManagers,
+        row: &'a HashMap<String, VariableValue>,
+        var: &str,
+    ) -> Value<'a> {
+        let var_ = row.get(var).unwrap();
+        let attr = var_.as_thing().as_attribute();
+        attr.get_value(snapshot, &txn_managers.thing_manager, StorageCounters::DISABLED).unwrap()
+    }
+
     pub fn get_string(
         snapshot: &ReadSnapshot<WALClient>,
         txn_managers: &TransactionManagers,
         row: &HashMap<String, VariableValue>,
         var: &str,
     ) -> String {
-        let var_ = row.get(var).unwrap();
-        let attr = var_.as_thing().as_attribute();
-        let attr_ref = attr;
-        let val = attr_ref
-            .get_value(snapshot, &txn_managers.thing_manager, StorageCounters::DISABLED)
-            .unwrap()
-            .unwrap_string()
-            .to_string();
-        val
+        get_value(snapshot, txn_managers, row, var).unwrap_string().to_string()
     }
 }

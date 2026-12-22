@@ -10,7 +10,7 @@ use primitive::either::Either;
 use resource::constants::server::DEFAULT_USER_NAME;
 use storage::durability_client::WALClient;
 use system::{
-    concepts::{Credential, User},
+    concepts::{Credential, IsSuperAdmin, User},
     repositories::{SystemDBError, user_repository},
     util::transaction_util::TransactionUtil,
 };
@@ -32,7 +32,7 @@ impl UserManager {
         self.transaction_util.read_transaction(|snapshot, txn_managers| user_repository::list(snapshot, &txn_managers))
     }
 
-    pub fn get(&self, username: &str) -> Result<Option<(User, Credential)>, UserGetError> {
+    pub fn get(&self, username: &str) -> Result<Option<(User, Credential, IsSuperAdmin)>, UserGetError> {
         self.transaction_util.read_transaction(|snapshot, txn_managers| {
             user_repository::get(snapshot, &txn_managers, username).map_err(|query_error| match query_error {
                 SystemDBError::IllegalQueryInput { .. } => UserGetError::IllegalUsername {},
@@ -49,6 +49,7 @@ impl UserManager {
         &self,
         user: &User,
         credential: &Credential,
+        is_super_admin: IsSuperAdmin,
         user_uuid: Uuid,
         credential_uuid: Uuid,
     ) -> Result<(), UserCreateError> {
@@ -56,7 +57,15 @@ impl UserManager {
             return Err(UserCreateError::UserAlreadyExist {});
         }
         let create_result = self.transaction_util.write_transaction(|snapshot, txn_managers| {
-            user_repository::create(snapshot, &txn_managers, user, credential, user_uuid, credential_uuid)
+            user_repository::create(
+                snapshot,
+                &txn_managers,
+                user,
+                credential,
+                is_super_admin,
+                user_uuid,
+                credential_uuid,
+            )
         });
         match create_result {
             Ok(()) => Ok(()),

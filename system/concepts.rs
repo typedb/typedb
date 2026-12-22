@@ -53,6 +53,9 @@ impl PasswordHash {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IsSuperAdmin(pub bool);
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UserGroup {
     pub name: String,
 }

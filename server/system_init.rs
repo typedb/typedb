@@ -45,6 +45,7 @@ pub async fn initialise_system_database_schema(server_state: &ServerState) -> Re
         .await?
         .expect("Critical: system database must exist before schema initialisation");
     if is_schema_up_to_date(db.clone())? {
+        // No need to do it twice.
         return Ok(());
     }
     let (mut transaction_profile, commit_intent_opt) = get_system_database_schema_commit_intent(db.clone())?;
