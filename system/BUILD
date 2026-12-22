@@ -15,6 +15,7 @@ rust_library(
     deps = [
         "//answer",
         "//common/lending_iterator",
+        "//common/primitive",
         "//common/options",
         "//compiler",
         "//concept",

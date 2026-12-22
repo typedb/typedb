@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 use database::Database;
+use primitive::either::Either;
 use storage::{durability_client::WALClient, snapshot::WriteSnapshot};
 use system::{
     concepts::{Grantee, ResolvedGrantee, User, UserGroup},
@@ -50,16 +51,13 @@ impl UserGroupManager {
         if self.contains(group_name).map_err(|e| UserGroupCreateError::GetFailed { typedb_source: e })? {
             return Err(UserGroupCreateError::GroupAlreadyExists {});
         }
-        let result = self
-            .transaction_util
-            .write_transaction(|snapshot, txn_managers| {
-                user_group_repository::create(snapshot, &txn_managers, group_name)
-            })
-            .1;
+        let result = self.transaction_util.write_transaction(|snapshot, txn_managers| {
+            user_group_repository::create(snapshot, &txn_managers, group_name)
+        });
         match result {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(SystemDBError::IllegalQueryInput { .. })) => Err(UserGroupCreateError::IllegalName {}),
-            Ok(Err(_)) | Err(_) => Err(UserGroupCreateError::Unexpected {}),
+            Ok(()) => Ok(()),
+            Err(Either::First(SystemDBError::IllegalQueryInput { .. })) => Err(UserGroupCreateError::IllegalName {}),
+            Err(_) => Err(UserGroupCreateError::Unexpected {}),
         }
     }
 
@@ -67,21 +65,18 @@ impl UserGroupManager {
         if !self.contains(group_name).map_err(|e| UserGroupDeleteError::GetFailed { typedb_source: e })? {
             return Err(UserGroupDeleteError::GroupNotFound {});
         }
-        let group_result = self
-            .transaction_util
-            .write_transaction(|snapshot, txn_managers| {
-                let (result, snapshot) =
-                    user_group_repository::delete_all_group_relations(snapshot, &txn_managers, group_name);
-                if let Err(err) = result {
-                    return (Err(err), snapshot);
-                }
-                user_group_repository::delete_group(snapshot, &txn_managers, group_name)
-            })
-            .1;
+        let group_result = self.transaction_util.write_transaction(|snapshot, txn_managers| {
+            let (result, snapshot) =
+                user_group_repository::delete_all_group_relations(snapshot, &txn_managers, group_name);
+            if let Err(err) = result {
+                return (Err(err), snapshot);
+            }
+            user_group_repository::delete_group(snapshot, &txn_managers, group_name)
+        });
         match group_result {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(SystemDBError::IllegalQueryInput { .. })) => Err(UserGroupDeleteError::IllegalName {}),
-            Ok(Err(_)) | Err(_) => Err(UserGroupDeleteError::Unexpected {}),
+            Ok(()) => Ok(()),
+            Err(Either::First(SystemDBError::IllegalQueryInput { .. })) => Err(UserGroupDeleteError::IllegalName {}),
+            Err(_) => Err(UserGroupDeleteError::Unexpected {}),
         }
     }
 
@@ -131,8 +126,10 @@ impl UserGroupManager {
                 let (result, snapshot) = operation(snapshot, &txn_managers, &resolved_group, &resolved_user);
                 (result.map_err(map_system_db_error), snapshot)
             })
-            .1
-            .map_err(|_| UserGroupMemberError::Unexpected {})?
+            .map_err(|err| match err {
+                Either::First(err) => err,
+                Either::Second(_) => UserGroupMemberError::Unexpected {},
+            })
     }
 
     pub fn list_members(&self, group_name: &str) -> Result<Vec<User>, UserGroupMemberError> {

@@ -27,6 +27,9 @@
 	[dependencies.lending_iterator]
 		workspace = true
 
+	[dependencies.primitive]
+		workspace = true
+
 	[dependencies.query]
 		workspace = true
 

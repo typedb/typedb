@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use database::Database;
+use primitive::either::Either;
 use resource::constants::server::DEFAULT_USER_NAME;
 use storage::durability_client::WALClient;
 use system::{
@@ -54,16 +55,13 @@ impl UserManager {
         if self.contains(&user.name)? {
             return Err(UserCreateError::UserAlreadyExist {});
         }
-        let create_result = self
-            .transaction_util
-            .write_transaction(|snapshot, txn_managers| {
-                user_repository::create(snapshot, &txn_managers, user, credential, user_uuid, credential_uuid)
-            })
-            .1;
+        let create_result = self.transaction_util.write_transaction(|snapshot, txn_managers| {
+            user_repository::create(snapshot, &txn_managers, user, credential, user_uuid, credential_uuid)
+        });
         match create_result {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(_)) => Err(UserCreateError::IllegalUsername {}),
-            Err(_) => Err(UserCreateError::Unexpected {}),
+            Ok(()) => Ok(()),
+            Err(Either::First(_)) => Err(UserCreateError::IllegalUsername {}),
+            Err(Either::Second(_)) => Err(UserCreateError::Unexpected {}),
         }
     }
 
@@ -77,16 +75,13 @@ impl UserManager {
             return Err(UserUpdateError::UserNotFound {});
         }
 
-        let update_result = self
-            .transaction_util
-            .write_transaction(|snapshot, txn_managers| {
-                user_repository::update(snapshot, &txn_managers, username, user, credential)
-            })
-            .1;
+        let update_result = self.transaction_util.write_transaction(|snapshot, txn_managers| {
+            user_repository::update(snapshot, &txn_managers, username, user, credential)
+        });
         match update_result {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(_)) => Err(UserUpdateError::IllegalUsername {}),
-            Err(_) => Err(UserUpdateError::Unexpected {}),
+            Ok(()) => Ok(()),
+            Err(Either::First(_)) => Err(UserUpdateError::IllegalUsername {}),
+            Err(Either::Second(_)) => Err(UserUpdateError::Unexpected {}),
         }
     }
 
@@ -97,20 +92,17 @@ impl UserManager {
         if !self.contains(username)? {
             return Err(UserDeleteError::UserNotFound {});
         }
-        let delete_result = self
-            .transaction_util
-            .write_transaction(|snapshot, txn_managers| {
-                let (result, snapshot) = user_repository::delete_all_user_relations(snapshot, &txn_managers, username);
-                if let Err(err) = result {
-                    return (Err(err), snapshot);
-                }
-                user_repository::delete(snapshot, &txn_managers, username)
-            })
-            .1;
+        let delete_result = self.transaction_util.write_transaction(|snapshot, txn_managers| {
+            let (result, snapshot) = user_repository::delete_all_user_relations(snapshot, &txn_managers, username);
+            if let Err(err) = result {
+                return (Err(err), snapshot);
+            }
+            user_repository::delete(snapshot, &txn_managers, username)
+        });
         match delete_result {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(_)) => Err(UserDeleteError::IllegalUsername {}),
-            Err(_) => Err(UserDeleteError::Unexpected {}),
+            Ok(()) => Ok(()),
+            Err(Either::First(_)) => Err(UserDeleteError::IllegalUsername {}),
+            Err(Either::Second(_)) => Err(UserDeleteError::Unexpected {}),
         }
     }
 }

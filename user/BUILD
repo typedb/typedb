@@ -16,6 +16,7 @@ rust_library(
         "//answer",
         "//common/lending_iterator",
         "//common/error",
+        "//common/primitive",
         "//database",
         "//executor",
         "//query",

@@ -17,6 +17,7 @@ pub mod transaction_util {
     };
     use function::function_manager::FunctionManager;
     use options::TransactionOptions;
+    use primitive::either::Either;
     use query::query_manager::QueryManager;
     use resource::profile::TransactionProfile;
     use storage::{
@@ -88,10 +89,10 @@ pub mod transaction_util {
             fn_(snapshot, TransactionManagers { type_manager, thing_manager, function_manager, query_manager })
         }
 
-        pub fn write_transaction<T>(
+        pub fn write_transaction<T, E>(
             &self,
-            fn_: impl FnOnce(WriteSnapshot<WALClient>, TransactionManagers) -> (T, WriteSnapshot<WALClient>),
-        ) -> (TransactionProfile, Result<T, DataCommitError>) {
+            fn_: impl FnOnce(WriteSnapshot<WALClient>, TransactionManagers) -> (Result<T, E>, WriteSnapshot<WALClient>),
+        ) -> Result<T, Either<E, DataCommitError>> {
             let TransactionWrite {
                 snapshot,
                 type_manager,
@@ -111,6 +112,8 @@ pub mod transaction_util {
             let snapshot =
                 Arc::try_unwrap(snapshot).unwrap_or_else(|_| panic!("Expected unique ownership of snapshot"));
             let (result, snapshot) = fn_(snapshot, txn_managers);
+            let fn_return = result.map_err(Either::First)?;
+
             let tx = TransactionWrite::from_parts(
                 Arc::new(snapshot),
                 type_manager,
@@ -124,7 +127,8 @@ pub mod transaction_util {
             let (mut profile, finalise_result) = tx.finalise();
             let commit_result = finalise_result.and_then(|intent| intent.commit(profile.commit_profile()));
             profile.commit_profile().end();
-            (profile, commit_result.map(|()| result))
+            commit_result.map_err(Either::Second)?;
+            Ok(fn_return)
         }
     }
 }

@@ -21,7 +21,7 @@ use uuid::Uuid;
 use super::TransactionOperator;
 use crate::{
     authentication::{
-        Accessor, AccessorDatabasePermissions, AccessorServerPermissions,
+        Accessor, AccessorDatabasePermissions, AccessorServerPermissions, UserSession,
         credential_verifier::CredentialVerifier,
         session::{UserDatabasePermissions, UserPermissionCache, UserServerPermissions},
         token_manager::TokenManager,
@@ -396,11 +396,11 @@ impl UserOperator for LocalUserOperator {
         } else {
             Accessor::Permissioned { username, permissions: Arc::new(UserPermissionCache::new()) }
         };
-        Ok(self.token_manager.new_token(accessor).await)
+        Ok(self.token_manager.new_token(UserSession::new(accessor)).await)
     }
 
     async fn token_get_accessor(&self, token: &str) -> Option<Accessor> {
-        self.token_manager.get_valid_token_accessor(token).await
+        self.token_manager.get_valid_token_session(token).await.map(|session| session.accessor().clone())
     }
 
     async fn accessor_server_permissions(
@@ -674,7 +674,7 @@ impl UserOperator for LocalUserOperator {
             })
         })?;
         for member in members {
-            self.token_manager.invalidate_user_permission_cache(member.name.as_str()).await;
+            self.token_manager.invalidate_user_session_caches(member.name.as_str()).await;
         }
         Ok(())
     }
@@ -695,7 +695,7 @@ impl UserOperator for LocalUserOperator {
                 })
             },
         )?;
-        self.token_manager.invalidate_user_permission_cache(username).await;
+        self.token_manager.invalidate_user_session_caches(username).await;
         Ok(())
     }
 
@@ -715,7 +715,7 @@ impl UserOperator for LocalUserOperator {
                 })
             },
         )?;
-        self.token_manager.invalidate_user_permission_cache(username).await;
+        self.token_manager.invalidate_user_session_caches(username).await;
         Ok(())
     }
 

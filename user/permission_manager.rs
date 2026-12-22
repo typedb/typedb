@@ -11,7 +11,8 @@ use std::{
     },
 };
 
-use database::{Database, database::DatabaseId, transaction::DataCommitError};
+use database::{Database, database::DatabaseId};
+use primitive::either::Either;
 use storage::{
     durability_client::WALClient,
     snapshot::{ReadSnapshot, WriteSnapshot},
@@ -94,7 +95,7 @@ impl PermissionManager {
             &TransactionManagers,
             &ResolvedGrantee,
         ) -> (Result<WrittenRowCount, SystemDBError>, WriteSnapshot<WALClient>),
-    ) -> Result<Result<WrittenRowCount, PermissionManagementError>, DataCommitError> {
+    ) -> Result<WrittenRowCount, PermissionManagementError> {
         self.transaction_util
             .write_transaction(|snapshot, txn_managers| {
                 let (resolved, snapshot) = rbac_repository::resolve_grantee_in_write(snapshot, &txn_managers, grantee);
@@ -113,7 +114,10 @@ impl PermissionManager {
                     }
                 }
             })
-            .1
+            .map_err(|err| match err {
+                Either::First(err) => err,
+                Either::Second(typedb_source) => PermissionManagementError::UnexpectedDataCommit { typedb_source },
+            })
     }
 
     pub fn list_server_permissions(
@@ -231,33 +235,27 @@ impl PermissionManager {
     /// Removes all permissions & role-assignments on the (deleted) database.
     /// Since database IDs are derived from the name, a recreated database would otherwise inherit them.
     pub fn delete_all_database_permissions(&self, database: &DatabaseId) -> Result<(), PermissionManagementError> {
-        let delete_result = self
-            .transaction_util
-            .write_transaction(move |snapshot, txn_managers| {
-                rbac_repository::delete_all_database_relations(snapshot, &txn_managers, database)
-            })
-            .1;
+        let delete_result = self.transaction_util.write_transaction(move |snapshot, txn_managers| {
+            rbac_repository::delete_all_database_relations(snapshot, &txn_managers, database)
+        });
         self.invalidate_database_permissions(database);
         match delete_result {
-            Ok(Ok(_)) => Ok(()),
-            Ok(Err(typedb_source)) => Err(PermissionManagementError::UnexpectedSystemDB { typedb_source }),
-            Err(typedb_source) => Err(PermissionManagementError::UnexpectedDataCommit { typedb_source }),
+            Ok(_) => Ok(()),
+            Err(Either::First(typedb_source)) => Err(PermissionManagementError::UnexpectedSystemDB { typedb_source }),
+            Err(Either::Second(typedb_source)) => {
+                Err(PermissionManagementError::UnexpectedDataCommit { typedb_source })
+            }
         }
     }
 }
 
 fn map_write_error_diagnose_if_empty(
-    write_result: Result<Result<WrittenRowCount, PermissionManagementError>, DataCommitError>,
+    write_result: Result<WrittenRowCount, PermissionManagementError>,
     zero_count_err: impl Fn() -> PermissionManagementError,
 ) -> Result<(), PermissionManagementError> {
-    match write_result {
-        Ok(Ok(row_count)) if *row_count >= 1 => Ok(()),
-        Ok(Ok(row_count)) => {
-            debug_assert!(*row_count == 0);
-            Err(zero_count_err())
-        }
-        Ok(Err(err)) => Err(err),
-        Err(typedb_source) => Err(PermissionManagementError::UnexpectedDataCommit { typedb_source }),
+    match write_result? {
+        row_count if *row_count >= 1 => Ok(()),
+        _ => Err(zero_count_err()),
     }
 }
 

@@ -54,7 +54,7 @@ pub async fn initialise_system_database_schema(server_state: &ServerState) -> Re
         transaction_profile.set_commit_profile(commit_profile);
         result?;
     }
-    debug_assert!(is_schema_up_to_date(db).unwrap() == true);
+    debug_assert!(is_schema_up_to_date(db).unwrap_or(false) == true);
     Ok(())
 }
 

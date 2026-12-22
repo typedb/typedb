@@ -42,6 +42,9 @@
 	[dependencies.options]
 		workspace = true
 
+	[dependencies.primitive]
+		workspace = true
+
 	[dependencies.pwhash]
 		workspace = true
 
