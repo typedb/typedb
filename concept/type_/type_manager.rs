@@ -11,23 +11,29 @@ use std::{
 };
 
 use encoding::{
-    EncodingKeyspace,
+    EncodingKeyspace, Keyable,
     error::EncodingError,
     graph::{
+        Typed,
         definition::{
             definition_key::DefinitionKey, definition_key_generator::DefinitionKeyGenerator, r#struct::StructDefinition,
         },
         type_::{Kind, vertex::TypeVertexEncoding, vertex_generator::TypeVertexGenerator},
     },
     layout::prefix::Prefix,
-    value::{label::Label, value_type::ValueType},
+    value::{
+        label::Label,
+        value_type::{ValueType, VectorIndexStart},
+    },
 };
 use itertools::Itertools;
 use primitive::maybe_owns::MaybeOwns;
 use resource::{constants::encoding::StructFieldIDUInt, profile::StorageCounters};
 use storage::{
     keyspace::KeyspaceSet,
-    snapshot::{PreloadedRangesSnapshot, ReadableSnapshot, WritableSnapshot, iterator::SnapshotIteratorError},
+    snapshot::{
+        PreloadedRangesSnapshot, ReadableSnapshot, WritableSnapshot, iterator::SnapshotIteratorError, write::Write,
+    },
 };
 use type_cache::TypeCache;
 use type_writer::TypeWriter;
@@ -35,13 +41,14 @@ use validation::{commit_time_validation::CommitTimeValidation, operation_time_va
 
 use crate::{
     error::{ConceptReadError, ConceptWriteError},
+    index::vector_index::VectorIndex,
     thing::thing_manager::ThingManager,
     type_::{
         Capability, Independent, KindAPI, ObjectTypeAPI, Ordering, OwnerAPI, PlayerAPI, TypeAPI, TypeQLSyntax,
         annotation::{
             Annotation, AnnotationAbstract, AnnotationCardinality, AnnotationCascade, AnnotationCategory,
-            AnnotationDistinct, AnnotationDoc, AnnotationIndependent, AnnotationKey, AnnotationMeta, AnnotationRange,
-            AnnotationRegex, AnnotationUnique, AnnotationValues, HasAnnotationCategory,
+            AnnotationDistinct, AnnotationDoc, AnnotationIndependent, AnnotationIndex, AnnotationKey, AnnotationMeta,
+            AnnotationRange, AnnotationRegex, AnnotationUnique, AnnotationValues, HasAnnotationCategory,
         },
         attribute_type::{AttributeType, AttributeTypeAnnotation},
         constraint::{
@@ -335,6 +342,7 @@ macro_rules! storage_save_annotation {
             Annotation::Values(values) => $save_func($snapshot, $type_, values),
             Annotation::Doc(doc) => $save_func($snapshot, $type_, doc),
             Annotation::Meta(meta) => $save_func($snapshot, $type_, meta),
+            Annotation::Index(index) => $save_func($snapshot, $type_, index),
         }
     };
 }
@@ -364,6 +372,7 @@ macro_rules! storage_delete_annotation {
                 AnnotationCategory::Meta(key) => {
                     TypeWriter::$delete_func::<AnnotationMeta>($snapshot, $type_, key.as_bytes())
                 }
+                AnnotationCategory::Index => TypeWriter::$delete_func::<AnnotationIndex>($snapshot, $type_, &[]),
             }
         }
     };
@@ -1494,8 +1503,33 @@ impl TypeManager {
             self.unset_owns_unchecked(snapshot, *owns)?;
         }
 
+        if let Some(ValueType::Vector(_)) = attribute_type.get_value_type_without_source(snapshot, self)? {
+            TypeWriter::storage_delete_type_vertex_property::<VectorIndexStart>(snapshot, attribute_type, &[]);
+        }
         self.unset_value_type_unchecked(snapshot, attribute_type)?;
         self.delete_type(snapshot, attribute_type)
+    }
+
+    /// Records every vector type that this transaction created or gave other parameters, so that its vectors go into
+    /// a new index from this commit onwards. Compares resolved parameters, because a type can inherit its value type.
+    pub fn record_vector_index_starts(
+        &self,
+        snapshot: &mut impl WritableSnapshot,
+        vector_index: &VectorIndex,
+    ) -> Result<(), Box<ConceptReadError>> {
+        let opened_at = snapshot.open_sequence_number();
+        for attribute_type in self.get_attribute_types(snapshot)? {
+            let value_type = attribute_type.get_value_type_without_source(snapshot, self)?;
+            let Some(ValueType::Vector(parameters)) = value_type else { continue };
+            let type_key = attribute_type.vertex().into_storage_key();
+            let created =
+                matches!(snapshot.get_write(type_key.as_reference()), Some(Write::Insert { .. } | Write::Put { .. }));
+            let index_parameters = vector_index.get_parameters_for_type(attribute_type.vertex().type_id_(), opened_at);
+            if created || index_parameters != Some(parameters) {
+                TypeWriter::storage_put_type_vertex_property(snapshot, attribute_type, VectorIndexStart(parameters));
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn delete_role_type(
@@ -3429,6 +3463,36 @@ impl TypeManager {
         .map_err(|typedb_source| ConceptWriteError::SchemaValidation { typedb_source })?;
 
         self.set_type_annotation(snapshot, attribute_type, annotation)
+    }
+
+    pub(crate) fn set_annotation_index(
+        &self,
+        snapshot: &mut impl WritableSnapshot,
+        attribute_type: AttributeType,
+        index: AnnotationIndex,
+    ) -> Result<(), Box<ConceptWriteError>> {
+        let annotation = Annotation::Index(index);
+
+        self.validate_set_type_annotation_general(snapshot, attribute_type, annotation.clone())?;
+
+        OperationTimeValidation::validate_annotation_index_compatible_value_type(
+            snapshot,
+            self,
+            attribute_type,
+            attribute_type.get_value_type_without_source(snapshot, self)?,
+        )
+        .map_err(|typedb_source| ConceptWriteError::SchemaValidation { typedb_source })?;
+
+        self.set_type_annotation(snapshot, attribute_type, annotation)
+    }
+
+    pub(crate) fn unset_annotation_index(
+        &self,
+        snapshot: &mut impl WritableSnapshot,
+        type_: AttributeType,
+    ) -> Result<(), Box<ConceptWriteError>> {
+        let annotation_category = AnnotationCategory::Index;
+        self.unset_type_annotation(snapshot, type_, annotation_category)
     }
 
     pub(crate) fn unset_annotation_values(
