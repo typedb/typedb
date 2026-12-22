@@ -5,7 +5,7 @@
  */
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fmt::Debug,
     sync::{Arc, OnceLock},
 };
@@ -103,6 +103,13 @@ pub trait UserOperator: Debug + Send + Sync {
         grantee: &Grantee,
         database: &str,
     ) -> Result<HashSet<DatabasePermission>, ArcServerStateError>;
+
+    /// Database permissions of the grantee on every existing database, as (database name, permission).
+    async fn list_all_database_permissions(
+        &self,
+        accessor: &AccessorServerPermissions,
+        grantee: &Grantee,
+    ) -> Result<Vec<(String, DatabasePermission)>, ArcServerStateError>;
 
     async fn grant_database_permission(
         &self,
@@ -509,6 +516,34 @@ impl UserOperator for LocalUserOperator {
     ) -> Result<HashSet<DatabasePermission>, ArcServerStateError> {
         accessor.validate_self_or_has_permission(grantee, &ServerPermission::ManagePermissions)?;
         self.list_database_permissions_unrestricted(&grantee, &database)
+    }
+
+    async fn list_all_database_permissions(
+        &self,
+        accessor: &AccessorServerPermissions,
+        grantee: &Grantee,
+    ) -> Result<Vec<(String, DatabasePermission)>, ArcServerStateError> {
+        accessor.validate_self_or_has_permission(grantee, &ServerPermission::ManagePermissions)?;
+        let permission_manager = self.get_permission_manager().map_err(arc_server_state_err)?;
+        let permissions = permission_manager.list_all_database_permissions(grantee).map_err(|typedb_source| {
+            arc_server_state_err(LocalServerStateError::AllDatabasePermissionsCannotBeListed {
+                typedb_source,
+                grantee: grantee.clone(),
+            })
+        })?;
+        // Permissions on databases that no longer exist (e.g. a failed cleanup) are skipped.
+        let database_names: HashMap<DatabaseId, String> = self
+            .database_manager
+            .database_names()
+            .into_iter()
+            .filter_map(|name| self.database_manager.database(&name).map(|db| (db.database_id(), name)))
+            .collect();
+        Ok(permissions
+            .into_iter()
+            .filter_map(|(database_id, permission)| {
+                database_names.get(&database_id).map(|name| (name.clone(), permission))
+            })
+            .collect())
     }
 
     async fn grant_database_permission(

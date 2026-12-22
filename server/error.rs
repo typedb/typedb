@@ -169,6 +169,7 @@ typedb_error! {
         UserGroupMemberCannotBeRemoved(41, "Unable to remove member '{member}' from user group '{group_name}'.", typedb_source: UserGroupMemberError, group_name: String, member: String),
         UserGroupMembersCannotBeListed(42, "Unable to list members of user group '{group_name}'.", typedb_source: UserGroupMemberError, group_name: String),
         UserGroupMembershipCannotBeListed(43, "Unable to list group membership of '{username}'.", typedb_source: UserGroupMemberError, username: String),
+        AllDatabasePermissionsCannotBeListed(44, "Unable to list database permissions of '{grantee}'.", typedb_source: PermissionManagementError, grantee: Grantee),
 
         PermissionReadError(100, "An error occurred while reading permissions.", typedb_source: PermissionManagementError),
         PermissionDenied(101, "The user '{accessor}' does not have the required permission '{permission}' to perform this operation.", accessor: String, permission: PermissionRequirement),
@@ -228,6 +229,7 @@ impl ServerStateError for LocalServerStateError {
             | Self::ServerPermissionCannotBeRevoked { .. }
             | Self::DatabasePermissionCannotBeGranted { .. }
             | Self::DatabasePermissionsCannotBeListed { .. }
+            | Self::AllDatabasePermissionsCannotBeListed { .. }
             | Self::DatabasePermissionCannotBeRevoked { .. }
             | Self::RoleCannotBeGranted { .. }
             | Self::RolesCannotBeListed { .. }
@@ -359,6 +361,7 @@ impl ServerStateError for LocalServerStateError {
             | Self::ServerPermissionCannotBeRevoked { typedb_source, .. }
             | Self::DatabasePermissionCannotBeGranted { typedb_source, .. }
             | Self::DatabasePermissionsCannotBeListed { typedb_source, .. }
+            | Self::AllDatabasePermissionsCannotBeListed { typedb_source, .. }
             | Self::DatabasePermissionCannotBeRevoked { typedb_source, .. }
             | Self::RoleCannotBeGranted { typedb_source, .. }
             | Self::RolesCannotBeListed { typedb_source, .. }

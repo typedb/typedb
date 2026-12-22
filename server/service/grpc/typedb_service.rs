@@ -683,16 +683,13 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
                     .map_err(|e| e.into_status())?;
                 granted.extend(sys_perms.into_iter().map(server_permission_to_proto));
 
-                let all_dbs = self.server_state.databases().all().await.map_err(|e| e.into_status())?;
-                for db_name in &all_dbs {
-                    let db_perms = self
-                        .server_state
-                        .users()
-                        .list_database_permissions(&server_accessor, &grantee, db_name)
-                        .await
-                        .map_err(|e| e.into_status())?;
-                    granted.extend(db_perms.into_iter().map(|p| database_permission_to_proto(p, db_name.clone())));
-                }
+                let db_perms = self
+                    .server_state
+                    .users()
+                    .list_all_database_permissions(&server_accessor, &grantee)
+                    .await
+                    .map_err(|e| e.into_status())?;
+                granted.extend(db_perms.into_iter().map(|(db_name, p)| database_permission_to_proto(p, db_name)));
 
                 Ok(Response::new(list_permissions_res(granted)))
             })

@@ -517,6 +517,40 @@ pub mod rbac_repository {
         Ok(rows.into_iter().filter_map(try_database_permission_from_row).collect())
     }
 
+    pub fn list_all_database_permissions(
+        snapshot: Arc<ReadSnapshot<WALClient>>,
+        txn_managers: &TransactionManagers,
+        grantee: &ResolvedGrantee,
+    ) -> Result<Vec<(DatabaseId, DatabasePermission)>, SystemDBError> {
+        let grantee_type = grantee.type_to_typeql_value_string();
+        let given_rows = given_rows_from([(I_EXACT_GRANTEE, grantee_entry(grantee))]);
+        let match_extended_grantee_pattern = match_extended_grantee(grantee);
+        let query_string = format!(
+            r#"
+            given ${I_EXACT_GRANTEE}: {grantee_type};
+            match
+                {match_extended_grantee_pattern}
+                ${I_GRANTED_PERMISSION} isa database-permission,
+                    links (grantee: ${I_EXTENDED_GRANTEE}),
+                    has database-id $database-id;
+            match
+                ${I_GRANTED_PERMISSION} isa! ${T_PERMISSION_TYPE};
+                let ${V_PERMISSION_LABEL} = label(${T_PERMISSION_TYPE});
+                let ${V_DATABASE_ID} = $database-id;
+            select ${V_PERMISSION_LABEL}, ${V_DATABASE_ID};
+        "#
+        );
+        let rows = execute_read_query(snapshot, txn_managers, &query_string, given_rows)?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|row| {
+                let database_id_value = row.get(V_DATABASE_ID).expect("Expected database id value");
+                let database_id = DatabaseId::new(database_id_value.as_value().to_owned().unwrap_integer() as u64);
+                try_database_permission_from_row(row).map(|permission| (database_id, permission))
+            })
+            .collect())
+    }
+
     pub fn list_database_roles(
         snapshot: Arc<ReadSnapshot<WALClient>>,
         txn_managers: &TransactionManagers,

@@ -139,6 +139,15 @@ impl PermissionManager {
         })
     }
 
+    pub fn list_all_database_permissions(
+        &self,
+        grantee: &Grantee,
+    ) -> Result<Vec<(DatabaseId, DatabasePermission)>, PermissionManagementError> {
+        self.resolve_grantee_and_read(grantee, move |snapshot, txn_managers, resolved| {
+            rbac_repository::list_all_database_permissions(snapshot, txn_managers, resolved)
+        })
+    }
+
     pub fn list_database_roles(
         &self,
         grantee: &Grantee,

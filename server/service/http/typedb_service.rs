@@ -283,7 +283,7 @@ impl HTTPTypeDBService {
             .route("/:version/users/:username/permissions", get(Self::users_permissions))
             .route("/:version/users/:username/permissions", post(Self::users_grant))
             .route("/:version/users/:username/permissions", delete(Self::users_revoke))
-            .route("/:version/users/:username/roles", get(Self::users_list_roles))
+            .route("/:version/users/:username/databases/:database-name/roles", get(Self::users_list_roles))
             .route("/:version/users/:username/roles", post(Self::users_grant_role))
             .route("/:version/users/:username/roles", delete(Self::users_revoke_role))
             .route("/:version/users/:username/memberships", get(Self::users_list_group_membership))
@@ -296,7 +296,10 @@ impl HTTPTypeDBService {
             .route("/:version/user-groups/:group-name/permissions", get(Self::user_groups_permissions))
             .route("/:version/user-groups/:group-name/permissions", post(Self::user_groups_grant))
             .route("/:version/user-groups/:group-name/permissions", delete(Self::user_groups_revoke))
-            .route("/:version/user-groups/:group-name/roles", get(Self::user_groups_list_roles))
+            .route(
+                "/:version/user-groups/:group-name/databases/:database-name/roles",
+                get(Self::user_groups_list_roles),
+            )
             .route("/:version/user-groups/:group-name/roles", post(Self::user_groups_grant_role))
             .route("/:version/user-groups/:group-name/roles", delete(Self::user_groups_revoke_role))
             .route("/:version/transactions/open", post(Self::transaction_open))
@@ -940,9 +943,10 @@ impl HTTPTypeDBService {
         origin: ActionOrigin,
         accessor: Accessor,
         user_path: UserPath,
+        database_path: DatabasePath,
     ) -> impl IntoResponse {
         let grantee = Grantee::User(User::new(user_path.username));
-        Self::list_roles(&service, origin, &accessor, grantee).await
+        Self::list_roles(&service, origin, &accessor, grantee, database_path.database_name).await
     }
 
     async fn users_grant_role(
@@ -987,9 +991,10 @@ impl HTTPTypeDBService {
         origin: ActionOrigin,
         accessor: Accessor,
         group_path: UserGroupPath,
+        database_path: DatabasePath,
     ) -> impl IntoResponse {
         let grantee = Grantee::UserGroup(UserGroup { name: group_path.group_name });
-        Self::list_roles(&service, origin, &accessor, grantee).await
+        Self::list_roles(&service, origin, &accessor, grantee, database_path.database_name).await
     }
 
     async fn user_groups_grant_role(
@@ -1114,18 +1119,15 @@ impl HTTPTypeDBService {
                     user_manager.list_server_permissions(&server_accessor, &grantee).await.map_err(to_http_error)?;
                 granted.extend(server_permissions.into_iter().map(encode_server_permission));
 
-                let database_names = service.server_state.databases().all().await.map_err(to_http_error)?;
-                for database_name in &database_names {
-                    let database_permissions = user_manager
-                        .list_database_permissions(&server_accessor, &grantee, database_name)
-                        .await
-                        .map_err(to_http_error)?;
-                    granted.extend(
-                        database_permissions
-                            .into_iter()
-                            .map(|permission| encode_database_permission(permission, database_name.clone())),
-                    );
-                }
+                let database_permissions = user_manager
+                    .list_all_database_permissions(&server_accessor, &grantee)
+                    .await
+                    .map_err(to_http_error)?;
+                granted.extend(
+                    database_permissions
+                        .into_iter()
+                        .map(|(database_name, permission)| encode_database_permission(permission, database_name)),
+                );
 
                 Ok(JsonBody(encode_permissions(granted)))
             })
@@ -1268,29 +1270,23 @@ impl HTTPTypeDBService {
         origin: ActionOrigin,
         accessor: &Accessor,
         grantee: Grantee,
+        database_name: String,
     ) -> Result<JsonBody<RolesResponse>, HttpServiceError> {
         service
             .new_action(ActionKind::ListRoles, origin)
+            .with_database(database_name.clone())
             .run(|| async {
                 let to_http_error = |typedb_source| HttpServiceError::State { typedb_source };
                 let user_manager = service.server_state.users();
-                let mut roles = Vec::new();
-
-                let database_names = service.server_state.databases().all().await.map_err(to_http_error)?;
-                for database_name in &database_names {
-                    let db_accessor = service
-                        .server_state
-                        .users()
-                        .accessor_database_permissions(accessor, database_name)
-                        .await
-                        .map_err(to_http_error)?;
-                    let role_names = user_manager
-                        .list_database_role_names_for(&db_accessor, &grantee, database_name)
-                        .await
-                        .map_err(to_http_error)?;
-                    roles.extend(role_names.into_iter().map(|role| encode_role_entry(role, database_name.clone())));
-                }
-
+                let db_accessor = user_manager
+                    .accessor_database_permissions(accessor, &database_name)
+                    .await
+                    .map_err(to_http_error)?;
+                let role_names = user_manager
+                    .list_database_role_names_for(&db_accessor, &grantee, &database_name)
+                    .await
+                    .map_err(to_http_error)?;
+                let roles = role_names.into_iter().map(|role| encode_role_entry(role, database_name.clone())).collect();
                 Ok(JsonBody(encode_roles(roles)))
             })
             .await
