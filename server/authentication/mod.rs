@@ -75,6 +75,8 @@ const SYSTEM_ACCESSOR_NAME: &str = "_SYSTEM_ACCESSOR";
 pub enum AccessorPermissions<P> {
     System,
     SuperAdmin { username: String },
+    /// Every permission except ManagePermissions, and never super admin.
+    CeAdmin { username: String },
     Permissioned { username: String, permissions: Arc<P> },
 }
 
@@ -88,6 +90,7 @@ impl<P> Clone for AccessorPermissions<P> {
         match self {
             Self::System => Self::System,
             Self::SuperAdmin { username } => Self::SuperAdmin { username: username.clone() },
+            Self::CeAdmin { username } => Self::CeAdmin { username: username.clone() },
             Self::Permissioned { username, permissions } => {
                 Self::Permissioned { username: username.clone(), permissions: permissions.clone() }
             }
@@ -99,7 +102,7 @@ impl<P> AccessorPermissions<P> {
     pub fn username(&self) -> &str {
         match self {
             Self::System => SYSTEM_ACCESSOR_NAME,
-            Self::SuperAdmin { username } => username.as_str(),
+            Self::SuperAdmin { username } | Self::CeAdmin { username } => username.as_str(),
             Self::Permissioned { username, .. } => username.as_str(),
         }
     }
@@ -126,7 +129,7 @@ impl UserSession {
     pub(crate) fn invalidate_caches(&mut self) {
         match &mut self.0 {
             Accessor::Permissioned { permissions, .. } => *permissions = Arc::new(UserPermissionCache::new()),
-            Accessor::System | Accessor::SuperAdmin { .. } => (),
+            Accessor::System | Accessor::SuperAdmin { .. } | Accessor::CeAdmin { .. } => (),
         }
     }
 }
@@ -155,11 +158,11 @@ impl AccessorServerPermissions {
         }
     }
 
-    fn is_super_admin(&self) -> bool {
+    pub(crate) fn is_super_admin(&self) -> bool {
         match self {
             Self::System => true,
             Self::SuperAdmin { .. } => true,
-            Self::Permissioned { .. } => false,
+            Self::CeAdmin { .. } | Self::Permissioned { .. } => false,
         }
     }
 
@@ -189,6 +192,7 @@ impl AccessorServerPermissions {
         let has_permission = match self {
             Self::System => true,
             Self::SuperAdmin { .. } => true,
+            Self::CeAdmin { .. } => *permission != ServerPermission::ManagePermissions,
             Self::Permissioned { permissions, .. } => permissions.permissions.contains(&permission),
         };
         if has_permission {
@@ -206,7 +210,7 @@ impl AccessorDatabasePermissions {
     pub fn validate_has_permission(&self, permission: &DatabasePermission) -> Result<(), ArcServerStateError> {
         let has_permission = match self {
             Self::System => true,
-            Self::SuperAdmin { .. } => true,
+            Self::SuperAdmin { .. } | Self::CeAdmin { .. } => true,
             Self::Permissioned { permissions, .. } => match permission {
                 DatabasePermission::TransactionRead => {
                     permissions.permissions.contains(&DatabasePermission::TransactionRead)

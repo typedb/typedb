@@ -53,10 +53,6 @@ fn string_entry(value: String) -> GivenRowEntry {
     GivenRowEntry::Value(Value::String(Cow::Owned(value)))
 }
 
-fn bool_entry(value: bool) -> GivenRowEntry {
-    GivenRowEntry::Value(Value::Boolean(value))
-}
-
 pub struct WrittenRowCount(usize);
 
 impl std::ops::Deref for WrittenRowCount {
@@ -104,8 +100,9 @@ fn execute_write_query(
 }
 
 pub mod user_repository {
-    use std::sync::Arc;
+    use std::{collections::HashMap, sync::Arc};
 
+    use answer::variable_value::VariableValue;
     use storage::{
         durability_client::WALClient,
         snapshot::{ReadSnapshot, WriteSnapshot},
@@ -113,13 +110,13 @@ pub mod user_repository {
     use uuid::Uuid;
 
     use crate::{
-        concepts::{Credential, IsSuperAdmin, PasswordHash, User},
+        concepts::{Credential, PasswordHash, User, UserAdminLevel},
         repositories::{
-            SystemDBError, WrittenRowCount, bool_entry, execute_read_query, execute_write_query, given_rows_from,
+            SystemDBError, WrittenRowCount, execute_read_query, execute_write_query, given_rows_from,
             is_valid_typeql_value, string_entry,
         },
         util::{
-            answer_util::{get_string, get_value},
+            answer_util::get_string,
             query_util::{execute_read_pipeline, execute_write_pipeline},
             transaction_util::TransactionManagers,
         },
@@ -131,7 +128,8 @@ pub mod user_repository {
     const V_HASH: &str = "hash-value";
     const V_USER_UUID: &str = "user-uuid-value";
     const V_CRED_UUID: &str = "cred-uuid-value";
-    const V_IS_SUPER_ADMIN: &str = "is-super-admin-value";
+    const V_SUPER_ADMIN: &str = "super-admin";
+    const V_CE_ADMIN: &str = "ce-admin";
 
     const I_USER: &str = "user";
 
@@ -147,7 +145,7 @@ pub mod user_repository {
         snapshot: Arc<ReadSnapshot<WALClient>>,
         txn_managers: &TransactionManagers,
         username: &str,
-    ) -> Result<Option<(User, Credential, IsSuperAdmin)>, SystemDBError> {
+    ) -> Result<Option<(User, Credential, UserAdminLevel)>, SystemDBError> {
         if !is_valid_username(username) {
             return Err(SystemDBError::IllegalQueryInput {});
         }
@@ -159,7 +157,8 @@ pub mod user_repository {
                 (user: $u, credentials: $p) isa user-credentials;
                 $u has name == ${V_USER_NAME};
                 $p has hash $h;
-                $u has is-super-admin $is-super-admin;
+                try {{ ${V_SUPER_ADMIN} isa super-administratorship, links (admin: $u); }};
+                try {{ ${V_CE_ADMIN} isa ce-administratorship, links (admin: $u); }};
             "#
         );
         let result = execute_read_query(snapshot.clone(), txn_managers, &query_str, given_rows);
@@ -167,14 +166,25 @@ pub mod user_repository {
         if !rows.is_empty() {
             let row = rows.pop().unwrap();
             let hash = get_string(&snapshot, txn_managers, &row, "h");
-            let is_super_admin = get_value(&snapshot, txn_managers, &row, "is-super-admin").unwrap_boolean();
+            let admin_level = admin_level_from_row(&row);
             Ok(Some((
                 User::new(username.to_string()),
                 Credential::PasswordType { password_hash: PasswordHash::new(hash) },
-                IsSuperAdmin(is_super_admin),
+                admin_level,
             )))
         } else {
             Ok(None)
+        }
+    }
+
+    fn admin_level_from_row(row: &HashMap<String, VariableValue<'static>>) -> UserAdminLevel {
+        let is_bound = |var: &str| row.get(var).is_some_and(|value| !matches!(value, VariableValue::None));
+        if is_bound(V_SUPER_ADMIN) {
+            UserAdminLevel::SuperAdmin
+        } else if is_bound(V_CE_ADMIN) {
+            UserAdminLevel::CeAdmin
+        } else {
+            UserAdminLevel::Regular
         }
     }
 
@@ -199,7 +209,6 @@ pub mod user_repository {
         txn_managers: &TransactionManagers,
         user: &User,
         credentials: &Credential,
-        is_super_admin: IsSuperAdmin,
         user_uuid: Uuid,
         credential_uuid: Uuid,
     ) -> (Result<(), SystemDBError>, WriteSnapshot<WALClient>) {
@@ -213,13 +222,12 @@ pub mod user_repository {
             (V_HASH, string_entry(hash.to_owned())),
             (V_USER_UUID, string_entry(user_uuid.to_string())),
             (V_CRED_UUID, string_entry(credential_uuid.to_string())),
-            (V_IS_SUPER_ADMIN, bool_entry(is_super_admin.0)),
         ]);
         let query_string = format!(
             r#"
-            given ${V_USER_NAME}: string, ${V_HASH}: string, ${V_USER_UUID}: string, ${V_CRED_UUID}: string, ${V_IS_SUPER_ADMIN}: boolean;
+            given ${V_USER_NAME}: string, ${V_HASH}: string, ${V_USER_UUID}: string, ${V_CRED_UUID}: string;
             insert
-                $u isa user, has uuid == ${V_USER_UUID}, has name == ${V_USER_NAME}, has is-super-admin == ${V_IS_SUPER_ADMIN};
+                $u isa user, has uuid == ${V_USER_UUID}, has name == ${V_USER_NAME};
                 $p isa password, has uuid == ${V_CRED_UUID}, has hash == ${V_HASH};
                 (user: $u, credentials: $p) isa user-credentials;
             "#
@@ -306,6 +314,48 @@ pub mod user_repository {
             "#
         );
         let (result, snapshot) = execute_write_query(snapshot, txn_managers, query_string, given_rows);
+        (result.map(|_| ()), snapshot)
+    }
+
+    /// Replaces whatever administratorship the user has with the given level.
+    pub fn modify_administratorship(
+        snapshot: WriteSnapshot<WALClient>,
+        txn_managers: &TransactionManagers,
+        username: &str,
+        level: UserAdminLevel,
+    ) -> (Result<(), SystemDBError>, WriteSnapshot<WALClient>) {
+        if !is_valid_username(username) {
+            return (Err(SystemDBError::IllegalQueryInput {}), snapshot);
+        }
+        let delete_query = format!(
+            r#"
+            given ${V_USER_NAME}: string;
+            match
+                $u isa user, has name == ${V_USER_NAME};
+                $administratorship isa administratorship, links (admin: $u);
+            delete $administratorship;
+            "#
+        );
+        let given_rows = given_rows_from([(V_USER_NAME, string_entry(username.to_owned()))]);
+        let (result, snapshot) = execute_write_query(snapshot, txn_managers, delete_query, given_rows);
+        if let Err(err) = result {
+            return (Err(err), snapshot);
+        }
+
+        let administratorship_type = match level {
+            UserAdminLevel::Regular => return (Ok(()), snapshot),
+            UserAdminLevel::CeAdmin => "ce-administratorship",
+            UserAdminLevel::SuperAdmin => "super-administratorship",
+        };
+        let put_query = format!(
+            r#"
+            given ${V_USER_NAME}: string;
+            match $u isa user, has name == ${V_USER_NAME};
+            put $administratorship isa {administratorship_type}, links (admin: $u);
+            "#
+        );
+        let given_rows = given_rows_from([(V_USER_NAME, string_entry(username.to_owned()))]);
+        let (result, snapshot) = execute_write_query(snapshot, txn_managers, put_query, given_rows);
         (result.map(|_| ()), snapshot)
     }
 

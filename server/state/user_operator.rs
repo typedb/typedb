@@ -14,7 +14,7 @@ use async_trait::async_trait;
 use database::{database::DatabaseId, database_manager::DatabaseManager};
 use resource::constants::server::DEFAULT_USER_NAME;
 use system::concepts::{
-    Credential, DatabasePermission, DatabaseRBACRole, Grantee, IsSuperAdmin, ServerPermission, User, UserGroup,
+    Credential, DatabasePermission, DatabaseRBACRole, Grantee, ServerPermission, User, UserGroup, UserAdminLevel,
 };
 use tracing::{Level, event};
 use user::{permission_manager::PermissionManager, user_group_manager::UserGroupManager, user_manager::UserManager};
@@ -28,7 +28,7 @@ use crate::{
         session::{UserDatabasePermissions, UserPermissionCache, UserServerPermissions},
         token_manager::TokenManager,
     },
-    error::{ArcServerStateError, LocalServerStateError, arc_server_state_err},
+    error::{ArcServerStateError, LocalServerStateError, PermissionRequirement, arc_server_state_err},
     system_init,
     system_init::SYSTEM_DB,
 };
@@ -62,7 +62,15 @@ pub trait UserOperator: Debug + Send + Sync {
 
     async fn delete(&self, accessor: &AccessorServerPermissions, username: &str) -> Result<(), ArcServerStateError>;
 
-    async fn verify_password(&self, username: &str, password: &str) -> Result<IsSuperAdmin, ArcServerStateError>;
+    /// Only a super admin (including the System accessor) may change a user's admin level.
+    async fn modify_administratorship(
+        &self,
+        accessor: &AccessorServerPermissions,
+        username: &str,
+        level: UserAdminLevel,
+    ) -> Result<(), ArcServerStateError>;
+
+    async fn verify_password(&self, username: &str, password: &str) -> Result<UserAdminLevel, ArcServerStateError>;
 
     async fn token_create(&self, username: String, password: String) -> Result<String, ArcServerStateError>;
 
@@ -351,9 +359,8 @@ impl UserOperator for LocalUserOperator {
         let user_manager = self.get_user_manager().map_err(arc_server_state_err)?;
         let user_uuid = user_uuid.unwrap_or_else(Uuid::new_v4);
         let credential_uuid = credential_uuid.unwrap_or_else(Uuid::new_v4);
-        let is_super_admin = IsSuperAdmin(user.name == DEFAULT_USER_NAME);
         user_manager
-            .create(&user, &credential, is_super_admin, user_uuid, credential_uuid)
+            .create(&user, &credential, user_uuid, credential_uuid)
             .map_err(|typedb_source| arc_server_state_err(LocalServerStateError::UserCannotBeCreated { typedb_source }))
     }
 
@@ -377,6 +384,25 @@ impl UserOperator for LocalUserOperator {
         Ok(())
     }
 
+    async fn modify_administratorship(
+        &self,
+        accessor: &AccessorServerPermissions,
+        username: &str,
+        level: UserAdminLevel,
+    ) -> Result<(), ArcServerStateError> {
+        // TODO: Revise
+        if !accessor.is_super_admin() {
+            return Err(arc_server_state_err(LocalServerStateError::PermissionDenied {
+                accessor: accessor.username().to_owned(),
+                permission: PermissionRequirement::SuperAdmin,
+            }));
+        }
+        let user_manager = self.get_user_manager().map_err(arc_server_state_err)?;
+        user_manager
+            .modify_administratorship(username, level)
+            .map_err(|typedb_source| arc_server_state_err(LocalServerStateError::UserCannotBeUpdated { typedb_source }))
+    }
+
     async fn delete(&self, accessor: &AccessorServerPermissions, username: &str) -> Result<(), ArcServerStateError> {
         accessor.validate_has_permission(&ServerPermission::ManageUsers)?;
 
@@ -390,10 +416,10 @@ impl UserOperator for LocalUserOperator {
         Ok(())
     }
 
-    async fn verify_password(&self, username: &str, password: &str) -> Result<IsSuperAdmin, ArcServerStateError> {
+    async fn verify_password(&self, username: &str, password: &str) -> Result<UserAdminLevel, ArcServerStateError> {
         match self.get_credential_verifier() {
             Ok(credential_verifier) => match credential_verifier.verify_password(username, password) {
-                Ok(is_super_admin) => Ok(is_super_admin),
+                Ok(admin_level) => Ok(admin_level),
                 Err(typedb_source) => Err(Arc::new(LocalServerStateError::AuthenticationError { typedb_source })),
             },
             Err(err) => Err(Arc::new(err)),
@@ -401,11 +427,13 @@ impl UserOperator for LocalUserOperator {
     }
 
     async fn token_create(&self, username: String, password: String) -> Result<String, ArcServerStateError> {
-        let is_super_admin = self.verify_password(&username, &password).await?;
-        let accessor = if is_super_admin.0 || username == DEFAULT_USER_NAME {
-            Accessor::SuperAdmin { username }
-        } else {
-            Accessor::Permissioned { username, permissions: Arc::new(UserPermissionCache::new()) }
+        let admin_level = self.verify_password(&username, &password).await?;
+        let accessor = match admin_level {
+            UserAdminLevel::SuperAdmin => Accessor::SuperAdmin { username },
+            UserAdminLevel::CeAdmin => Accessor::CeAdmin { username },
+            UserAdminLevel::Regular => {
+                Accessor::Permissioned { username, permissions: Arc::new(UserPermissionCache::new()) }
+            }
         };
         Ok(self.token_manager.new_token(UserSession::new(accessor)).await)
     }
@@ -423,6 +451,7 @@ impl UserOperator for LocalUserOperator {
             Accessor::SuperAdmin { username } => {
                 Ok(AccessorServerPermissions::SuperAdmin { username: username.clone() })
             }
+            Accessor::CeAdmin { username } => Ok(AccessorServerPermissions::CeAdmin { username: username.clone() }),
             Accessor::Permissioned { username, permissions } => {
                 let username = username.clone();
                 let permissions = permissions.get_server_permissions(|| {
@@ -450,6 +479,7 @@ impl UserOperator for LocalUserOperator {
             Accessor::SuperAdmin { username } => {
                 Ok(AccessorDatabasePermissions::SuperAdmin { username: username.clone() })
             }
+            Accessor::CeAdmin { username } => Ok(AccessorDatabasePermissions::CeAdmin { username: username.clone() }),
             Accessor::Permissioned { username, permissions } => {
                 let username = username.clone();
                 let database_id = self.resolve_database_for_permissions(database)?;

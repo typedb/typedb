@@ -10,12 +10,10 @@ define
     attribute name value string;
     attribute uuid value string;
     attribute hash value string;
-    attribute is-super-admin, value boolean;
 
     entity user,
         owns uuid @unique @card(1),
         owns name @unique @card(1),
-        owns is-super-admin @card(1),
         plays user-credentials:user;
 
     entity credentials,
@@ -28,6 +26,12 @@ define
     relation user-credentials,
         relates user @card(1),
         relates credentials @card(1..);
+
+    # Administratorship
+    relation administratorship @abstract, relates admin;
+    relation super-administratorship sub administratorship;
+    relation ce-administratorship sub administratorship;
+    user plays administratorship:admin @card(0..1);
 
     # databases
     attribute database-id, value integer;

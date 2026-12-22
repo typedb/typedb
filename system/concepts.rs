@@ -53,7 +53,11 @@ impl PasswordHash {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct IsSuperAdmin(pub bool);
+pub enum UserAdminLevel {
+    Regular,
+    CeAdmin,
+    SuperAdmin,
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UserGroup {

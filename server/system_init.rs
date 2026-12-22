@@ -17,7 +17,7 @@ use resource::{
 };
 use storage::durability_client::WALClient;
 use system::{
-    concepts::{Credential, PasswordHash, User},
+    concepts::{Credential, PasswordHash, User, UserAdminLevel},
     repositories::SCHEMA,
     util::{
         query_util::execute_write_pipeline,
@@ -77,7 +77,8 @@ pub async fn initialise_default_user(server_state: &ServerState) -> Result<(), A
             )
             .await?;
     }
-    Ok(())
+    server_state.users().modify_administratorship(&accessor, DEFAULT_USER_NAME, UserAdminLevel::SuperAdmin).await
+
 }
 
 pub fn is_schema_up_to_date(db: Arc<Database<WALClient>>) -> Result<bool, ArcServerStateError> {
@@ -110,8 +111,8 @@ fn get_system_database_schema_commit_intent(
                 panic!("Unexpected error occurred when defining the schema for the {SYSTEM_DB} database: {error:?}")
             });
         let existing_user_migration_query = r#"
-                match $u isa user;
-                update $u has is-super-admin true;
+                match $u isa user; not { $_ isa administratorship, links (admin: $u); };
+                put $_ isa ce-administratorship, links (admin: $u);
             "#;
         let (existing_user_migration_result, snapshot) =
             execute_write_pipeline(snapshot, &txn_managers, existing_user_migration_query, None);
