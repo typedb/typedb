@@ -7,11 +7,11 @@
 use std::sync::Arc;
 
 use database::Database;
-use storage::durability_client::WALClient;
+use storage::{durability_client::WALClient, snapshot::WriteSnapshot};
 use system::{
-    concepts::{User, UserGroup},
-    repositories::{SystemDBError, user_group_repository, user_repository},
-    util::transaction_util::TransactionUtil,
+    concepts::{Grantee, ResolvedGrantee, User, UserGroup},
+    repositories::{SystemDBError, WrittenRowCount, rbac_repository, user_group_repository},
+    util::transaction_util::{TransactionUtil, TxnManagers},
 };
 
 use crate::errors::{UserGroupCreateError, UserGroupDeleteError, UserGroupGetError, UserGroupMemberError};
@@ -71,10 +71,8 @@ impl UserGroupManager {
             .write_transaction(|snapshot, txn_managers| {
                 let (result, snapshot) =
                     user_group_repository::delete_all_group_relations(snapshot, &txn_managers, group_name);
-                let snapshot =
-                    Arc::try_unwrap(snapshot).unwrap_or_else(|_| panic!("Expected unique ownership of snapshot"));
                 if let Err(err) = result {
-                    return (Err(err), Arc::new(snapshot));
+                    return (Err(err), snapshot);
                 }
                 user_group_repository::delete_group(snapshot, &txn_managers, group_name)
             })
@@ -87,46 +85,53 @@ impl UserGroupManager {
     }
 
     pub fn add_member(&self, group_name: &str, username: &str) -> Result<(), UserGroupMemberError> {
-        let result = self
-            .transaction_util
-            .write_transaction(|snapshot, txn_managers| {
-                user_group_repository::add_member(snapshot, &txn_managers, group_name, username)
-            })
-            .1;
-        match result {
-            Ok(Ok(count)) if *count == 0 => {
-                // The put matched nothing — diagnose which entity is missing.
-                if !self.contains(group_name).map_err(|_| UserGroupMemberError::Unexpected {})? {
-                    return Err(UserGroupMemberError::GroupNotFound {});
-                }
-                let user_exists = self
-                    .transaction_util
-                    .read_transaction(|tx| user_repository::exists(tx, username))
-                    .map_err(|_| UserGroupMemberError::Unexpected {})?;
-                if !user_exists {
-                    return Err(UserGroupMemberError::UserNotFound {});
-                }
-                Ok(())
-            }
-            Ok(Ok(_)) => Ok(()),
-            Ok(Err(SystemDBError::IllegalQueryInput { .. })) => Err(UserGroupMemberError::IllegalName {}),
-            Ok(Err(_)) | Err(_) => Err(UserGroupMemberError::Unexpected {}),
+        match self.resolve_and_write_membership(group_name, username, user_group_repository::add_member)? {
+            count if *count == 0 => Err(UserGroupMemberError::Unexpected {}),
+            _ => Ok(()),
         }
     }
 
     pub fn remove_member(&self, group_name: &str, username: &str) -> Result<(), UserGroupMemberError> {
-        let result = self
-            .transaction_util
-            .write_transaction(|snapshot, txn_managers| {
-                user_group_repository::remove_member(snapshot, &txn_managers, group_name, username)
-            })
-            .1;
-        match result {
-            Ok(Ok(count)) if *count == 0 => Err(UserGroupMemberError::NotAMember {}),
-            Ok(Ok(_)) => Ok(()),
-            Ok(Err(SystemDBError::IllegalQueryInput { .. })) => Err(UserGroupMemberError::IllegalName {}),
-            Ok(Err(_)) | Err(_) => Err(UserGroupMemberError::Unexpected {}),
+        match self.resolve_and_write_membership(group_name, username, user_group_repository::remove_member)? {
+            count if *count == 0 => Err(UserGroupMemberError::NotAMember {}),
+            _ => Ok(()),
         }
+    }
+
+    fn resolve_and_write_membership(
+        &self,
+        group_name: &str,
+        username: &str,
+        operation: impl FnOnce(
+            WriteSnapshot<WALClient>,
+            &TxnManagers,
+            &ResolvedGrantee,
+            &ResolvedGrantee,
+        ) -> (Result<WrittenRowCount, SystemDBError>, WriteSnapshot<WALClient>),
+    ) -> Result<WrittenRowCount, UserGroupMemberError> {
+        let group = Grantee::UserGroup(UserGroup { name: group_name.to_owned() });
+        let user = Grantee::User(User::new(username.to_owned()));
+        self.transaction_util
+            .write_transaction(|snapshot, txn_managers| {
+                let (resolved_group, snapshot) =
+                    rbac_repository::resolve_grantee_in_write(snapshot, &txn_managers, &group);
+                let resolved_group = match resolved_group {
+                    Ok(Some(resolved)) => resolved,
+                    Ok(None) => return (Err(UserGroupMemberError::GroupNotFound {}), snapshot),
+                    Err(err) => return (Err(map_system_db_error(err)), snapshot),
+                };
+                let (resolved_user, snapshot) =
+                    rbac_repository::resolve_grantee_in_write(snapshot, &txn_managers, &user);
+                let resolved_user = match resolved_user {
+                    Ok(Some(resolved)) => resolved,
+                    Ok(None) => return (Err(UserGroupMemberError::UserNotFound {}), snapshot),
+                    Err(err) => return (Err(map_system_db_error(err)), snapshot),
+                };
+                let (result, snapshot) = operation(snapshot, &txn_managers, &resolved_group, &resolved_user);
+                (result.map_err(map_system_db_error), snapshot)
+            })
+            .1
+            .map_err(|_| UserGroupMemberError::Unexpected {})?
     }
 
     pub fn list_members(&self, group_name: &str) -> Result<Vec<User>, UserGroupMemberError> {
@@ -145,5 +150,12 @@ impl UserGroupManager {
                 _ => UserGroupMemberError::Unexpected {},
             })
         })
+    }
+}
+
+fn map_system_db_error(err: SystemDBError) -> UserGroupMemberError {
+    match err {
+        SystemDBError::IllegalQueryInput { .. } => UserGroupMemberError::IllegalName {},
+        SystemDBError::EmptyUpdate { .. } | SystemDBError::QueryFailed { .. } => UserGroupMemberError::Unexpected {},
     }
 }

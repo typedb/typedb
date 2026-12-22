@@ -3,7 +3,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
-use std::{borrow::Cow, collections::HashMap, sync::Arc};
+use std::{borrow::Cow, collections::HashMap};
 
 use answer::{Thing, variable_value::VariableValue};
 use database::transaction::TransactionRead;
@@ -92,7 +92,7 @@ fn execute_write_query(
     txn_managers: &TxnManagers,
     query_string: String,
     given_rows: GivenRowsSimple,
-) -> (Result<WrittenRowCount, SystemDBError>, Arc<WriteSnapshot<WALClient>>) {
+) -> (Result<WrittenRowCount, SystemDBError>, WriteSnapshot<WALClient>) {
     let query = parse_query(query_string.as_str()).expect("Unexpected parse error in system database write query");
     let (result, snapshot) = execute_write_pipeline_with_given(
         snapshot,
@@ -108,8 +108,6 @@ fn execute_write_query(
 }
 
 pub mod user_repository {
-    use std::sync::Arc;
-
     use database::transaction::TransactionRead;
     use storage::{durability_client::WALClient, snapshot::WriteSnapshot};
     use typeql::parse_query;
@@ -192,9 +190,9 @@ pub mod user_repository {
         credentials: &Credential,
         user_uuid: Uuid,
         credential_uuid: Uuid,
-    ) -> (Result<(), SystemDBError>, Arc<WriteSnapshot<WALClient>>) {
+    ) -> (Result<(), SystemDBError>, WriteSnapshot<WALClient>) {
         if !is_valid_username(&user.name) {
-            return (Err(SystemDBError::IllegalQueryInput {}), Arc::new(snapshot));
+            return (Err(SystemDBError::IllegalQueryInput {}), snapshot);
         }
         let username = user.name.as_str();
         let Credential::PasswordType { password_hash: PasswordHash { value: hash } } = credentials;
@@ -231,11 +229,11 @@ pub mod user_repository {
         username: &str,
         _user: &Option<User>,
         credential: &Option<Credential>,
-    ) -> (Result<(), SystemDBError>, Arc<WriteSnapshot<WALClient>>) {
+    ) -> (Result<(), SystemDBError>, WriteSnapshot<WALClient>) {
         match credential {
             Some(Credential::PasswordType { password_hash: PasswordHash { value: hash } }) => {
                 if !is_valid_username(username) {
-                    return (Err(SystemDBError::IllegalQueryInput {}), Arc::new(snapshot));
+                    return (Err(SystemDBError::IllegalQueryInput {}), snapshot);
                 }
                 let given_rows = given_rows_from([
                     (V_USER_NAME, string_entry(username.to_owned())),
@@ -262,7 +260,7 @@ pub mod user_repository {
                 );
                 (Ok(()), snapshot)
             }
-            None => (Err(SystemDBError::EmptyUpdate {}), Arc::new(snapshot)),
+            None => (Err(SystemDBError::EmptyUpdate {}), snapshot),
         }
     }
 
@@ -271,9 +269,9 @@ pub mod user_repository {
         snapshot: WriteSnapshot<WALClient>,
         txn_managers: &TxnManagers,
         username: &str,
-    ) -> (Result<WrittenRowCount, SystemDBError>, Arc<WriteSnapshot<WALClient>>) {
+    ) -> (Result<WrittenRowCount, SystemDBError>, WriteSnapshot<WALClient>) {
         if !is_valid_username(username) {
-            return (Err(SystemDBError::IllegalQueryInput {}), Arc::new(snapshot));
+            return (Err(SystemDBError::IllegalQueryInput {}), snapshot);
         }
         let given_rows = given_rows_from([(V_USER_NAME, string_entry(username.to_owned()))]);
         let query_string = format!(
@@ -305,9 +303,9 @@ pub mod user_repository {
         snapshot: WriteSnapshot<WALClient>,
         txn_managers: &TxnManagers,
         username: &str,
-    ) -> (Result<(), SystemDBError>, Arc<WriteSnapshot<WALClient>>) {
+    ) -> (Result<(), SystemDBError>, WriteSnapshot<WALClient>) {
         if !is_valid_username(username) {
-            return (Err(SystemDBError::IllegalQueryInput {}), Arc::new(snapshot));
+            return (Err(SystemDBError::IllegalQueryInput {}), snapshot);
         }
         let given_rows = given_rows_from([(V_USER_NAME, string_entry(username.to_owned()))]);
         let query_string = format!(
@@ -339,10 +337,7 @@ pub mod user_repository {
 }
 
 pub mod rbac_repository {
-    use std::{
-        collections::{HashMap, HashSet},
-        sync::Arc,
-    };
+    use std::collections::{HashMap, HashSet};
 
     use answer::{Thing, variable_value::VariableValue};
     use database::{database::DatabaseId, transaction::TransactionRead};
@@ -377,7 +372,7 @@ pub mod rbac_repository {
         ($expr:expr, $snapshot:expr) => {
             match $expr {
                 Ok(val) => val,
-                Err(err) => return (Err(err), ::std::sync::Arc::new($snapshot)),
+                Err(err) => return (Err(err), $snapshot),
             }
         };
     }
@@ -429,7 +424,7 @@ pub mod rbac_repository {
         snapshot: WriteSnapshot<WALClient>,
         txn_managers: &TxnManagers,
         grantee: &Grantee,
-    ) -> (Result<Option<ResolvedGrantee>, SystemDBError>, Arc<WriteSnapshot<WALClient>>) {
+    ) -> (Result<Option<ResolvedGrantee>, SystemDBError>, WriteSnapshot<WALClient>) {
         let (query_string, given_rows) = return_packed_on_err!(resolve_grantee_query(grantee), snapshot);
         let query = parse_query(query_string.as_str()).expect("Unexpected parse error in resolve grantee");
         let (result, snapshot) = execute_write_pipeline_with_given(
@@ -532,7 +527,7 @@ pub mod rbac_repository {
         txn_managers: &TxnManagers,
         grantee: &ResolvedGrantee,
         granted_permission: &ServerPermission,
-    ) -> (Result<WrittenRowCount, SystemDBError>, Arc<WriteSnapshot<WALClient>>) {
+    ) -> (Result<WrittenRowCount, SystemDBError>, WriteSnapshot<WALClient>) {
         let permission_type = granted_permission.to_typeql_label();
         let grantee_type = grantee.type_to_typeql_value_string();
         let given_rows = given_rows_from([(I_EXACT_GRANTEE, grantee_entry(grantee))]);
@@ -552,7 +547,7 @@ pub mod rbac_repository {
         grantee: &ResolvedGrantee,
         database: &DatabaseId,
         granted_permission: &DatabasePermission,
-    ) -> (Result<WrittenRowCount, SystemDBError>, Arc<WriteSnapshot<WALClient>>) {
+    ) -> (Result<WrittenRowCount, SystemDBError>, WriteSnapshot<WALClient>) {
         let permission_type = granted_permission.to_typeql_label();
         let grantee_type = grantee.type_to_typeql_value_string();
         let given_rows = given_rows_from([
@@ -575,7 +570,7 @@ pub mod rbac_repository {
         txn_managers: &TxnManagers,
         grantee: &ResolvedGrantee,
         role: &DatabaseRBACRole,
-    ) -> (Result<WrittenRowCount, SystemDBError>, Arc<WriteSnapshot<WALClient>>) {
+    ) -> (Result<WrittenRowCount, SystemDBError>, WriteSnapshot<WALClient>) {
         let grantee_type = grantee.type_to_typeql_value_string();
         let given_rows = given_rows_from([
             (I_EXACT_GRANTEE, grantee_entry(grantee)),
@@ -603,7 +598,7 @@ pub mod rbac_repository {
         snapshot: WriteSnapshot<WALClient>,
         txn_managers: &TxnManagers,
         database: &DatabaseId,
-    ) -> (Result<WrittenRowCount, SystemDBError>, Arc<WriteSnapshot<WALClient>>) {
+    ) -> (Result<WrittenRowCount, SystemDBError>, WriteSnapshot<WALClient>) {
         let given_rows = given_rows_from([(V_DATABASE_ID, integer_entry(database.as_u64() as i64))]);
         let query_string = format!(
             r#"
@@ -623,7 +618,7 @@ pub mod rbac_repository {
         txn_managers: &TxnManagers,
         grantee: &ResolvedGrantee,
         permission: &ServerPermission,
-    ) -> (Result<WrittenRowCount, SystemDBError>, Arc<WriteSnapshot<WALClient>>) {
+    ) -> (Result<WrittenRowCount, SystemDBError>, WriteSnapshot<WALClient>) {
         let permission_type = permission.to_typeql_label();
         let grantee_type = grantee.type_to_typeql_value_string();
         let given_rows = given_rows_from([(I_EXACT_GRANTEE, grantee_entry(grantee))]);
@@ -645,7 +640,7 @@ pub mod rbac_repository {
         grantee: &ResolvedGrantee,
         database: &DatabaseId,
         permission: &DatabasePermission,
-    ) -> (Result<WrittenRowCount, SystemDBError>, Arc<WriteSnapshot<WALClient>>) {
+    ) -> (Result<WrittenRowCount, SystemDBError>, WriteSnapshot<WALClient>) {
         let permission_type = permission.to_typeql_label();
         let grantee_type = grantee.type_to_typeql_value_string();
         let given_rows = given_rows_from([
@@ -670,7 +665,7 @@ pub mod rbac_repository {
         txn_managers: &TxnManagers,
         grantee: &ResolvedGrantee,
         role: &DatabaseRBACRole,
-    ) -> (Result<WrittenRowCount, SystemDBError>, Arc<WriteSnapshot<WALClient>>) {
+    ) -> (Result<WrittenRowCount, SystemDBError>, WriteSnapshot<WALClient>) {
         let grantee_type = grantee.type_to_typeql_value_string();
         let given_rows = given_rows_from([
             (I_EXACT_GRANTEE, grantee_entry(grantee)),
@@ -732,8 +727,6 @@ pub mod rbac_repository {
 }
 
 pub mod user_group_repository {
-    use std::sync::Arc;
-
     use database::transaction::TransactionRead;
     use storage::{durability_client::WALClient, snapshot::WriteSnapshot};
     use typeql::parse_query;
@@ -783,10 +776,10 @@ pub mod user_group_repository {
         snapshot: WriteSnapshot<WALClient>,
         txn_managers: &TxnManagers,
         group_name: &str,
-    ) -> (Result<(), SystemDBError>, Arc<WriteSnapshot<WALClient>>) {
+    ) -> (Result<(), SystemDBError>, WriteSnapshot<WALClient>) {
         let group_name = match check_valid_value(group_name.to_owned()) {
             Ok(v) => v,
-            Err(e) => return (Err(e), Arc::new(snapshot)),
+            Err(e) => return (Err(e), snapshot),
         };
         let given_rows = given_rows_from([(V_GROUP_NAME, string_entry(group_name))]);
         let query_string = format!(
@@ -814,10 +807,10 @@ pub mod user_group_repository {
         snapshot: WriteSnapshot<WALClient>,
         txn_managers: &TxnManagers,
         group_name: &str,
-    ) -> (Result<WrittenRowCount, SystemDBError>, Arc<WriteSnapshot<WALClient>>) {
+    ) -> (Result<WrittenRowCount, SystemDBError>, WriteSnapshot<WALClient>) {
         let group_name = match check_valid_value(group_name.to_owned()) {
             Ok(v) => v,
-            Err(e) => return (Err(e), Arc::new(snapshot)),
+            Err(e) => return (Err(e), snapshot),
         };
         let given_rows = given_rows_from([(V_GROUP_NAME, string_entry(group_name))]);
         let query_string = format!(
@@ -838,10 +831,10 @@ pub mod user_group_repository {
         snapshot: WriteSnapshot<WALClient>,
         txn_managers: &TxnManagers,
         group_name: &str,
-    ) -> (Result<(), SystemDBError>, Arc<WriteSnapshot<WALClient>>) {
+    ) -> (Result<(), SystemDBError>, WriteSnapshot<WALClient>) {
         let group_name = match check_valid_value(group_name.to_owned()) {
             Ok(v) => v,
-            Err(e) => return (Err(e), Arc::new(snapshot)),
+            Err(e) => return (Err(e), snapshot),
         };
         let given_rows = given_rows_from([(V_GROUP_NAME, string_entry(group_name))]);
         let query_string = format!(
@@ -860,7 +853,7 @@ pub mod user_group_repository {
         txn_managers: &TxnManagers,
         group: &ResolvedGrantee,
         user: &ResolvedGrantee,
-    ) -> (Result<WrittenRowCount, SystemDBError>, Arc<WriteSnapshot<WALClient>>) {
+    ) -> (Result<WrittenRowCount, SystemDBError>, WriteSnapshot<WALClient>) {
         let given_rows = given_rows_from([(I_GROUP, grantee_entry(group)), (I_USER, grantee_entry(user))]);
         let query_string = format!(
             r#"
@@ -876,7 +869,7 @@ pub mod user_group_repository {
         txn_managers: &TxnManagers,
         group: &ResolvedGrantee,
         user: &ResolvedGrantee,
-    ) -> (Result<WrittenRowCount, SystemDBError>, Arc<WriteSnapshot<WALClient>>) {
+    ) -> (Result<WrittenRowCount, SystemDBError>, WriteSnapshot<WALClient>) {
         let given_rows = given_rows_from([(I_GROUP, grantee_entry(group)), (I_USER, grantee_entry(user))]);
         let query_string = format!(
             r#"

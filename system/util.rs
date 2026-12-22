@@ -80,7 +80,7 @@ pub mod transaction_util {
 
         pub fn write_transaction<T>(
             &self,
-            fn_: impl FnOnce(WriteSnapshot<WALClient>, TxnManagers) -> (T, Arc<WriteSnapshot<WALClient>>),
+            fn_: impl FnOnce(WriteSnapshot<WALClient>, TxnManagers) -> (T, WriteSnapshot<WALClient>),
         ) -> (TransactionProfile, Result<T, DataCommitError>) {
             let TransactionWrite {
                 snapshot,
@@ -102,7 +102,7 @@ pub mod transaction_util {
                 Arc::try_unwrap(snapshot).unwrap_or_else(|_| panic!("Expected unique ownership of snapshot"));
             let (result, snapshot) = fn_(snapshot, txn_managers);
             let tx = TransactionWrite::from_parts(
-                snapshot,
+                Arc::new(snapshot),
                 type_manager,
                 thing_manager,
                 function_manager,
@@ -147,7 +147,7 @@ pub mod query_util {
         txn_managers: &TxnManagers,
         pipeline: Pipeline,
         source_query: &str,
-    ) -> (Result<Vec<HashMap<String, VariableValue<'static>>>, Box<QueryError>>, Arc<WriteSnapshot<WALClient>>) {
+    ) -> (Result<Vec<HashMap<String, VariableValue<'static>>>, Box<QueryError>>, WriteSnapshot<WALClient>) {
         execute_write_pipeline_with_given(snapshot, txn_managers, pipeline, source_query, None)
     }
 
@@ -198,13 +198,17 @@ pub mod query_util {
         }
     }
 
+    fn unwrap_snapshot(snapshot: Arc<WriteSnapshot<WALClient>>) -> WriteSnapshot<WALClient> {
+        Arc::try_unwrap(snapshot).unwrap_or_else(|_| panic!("Expected unique ownership of snapshot"))
+    }
+
     pub fn execute_write_pipeline_with_given(
         snapshot: WriteSnapshot<WALClient>,
         txn_managers: &TxnManagers,
         pipeline: Pipeline,
         source_query: &str,
         given_rows: Option<GivenRowsSimple>,
-    ) -> (Result<Vec<HashMap<String, VariableValue<'static>>>, Box<QueryError>>, Arc<WriteSnapshot<WALClient>>) {
+    ) -> (Result<Vec<HashMap<String, VariableValue<'static>>>, Box<QueryError>>, WriteSnapshot<WALClient>) {
         let prepared_pipeline = match txn_managers.query_manager.prepare_write_pipeline(
             snapshot,
             &txn_managers.type_manager,
@@ -216,7 +220,7 @@ pub mod query_util {
             None,
         ) {
             Ok(pipeline) => pipeline,
-            Err((snapshot, err)) => return (Err(err), Arc::new(snapshot)),
+            Err((snapshot, err)) => return (Err(err), snapshot),
         };
 
         let named_outputs = prepared_pipeline.rows_positions().unwrap().clone();
@@ -230,11 +234,12 @@ pub mod query_util {
                             source_query: source_query.to_string(),
                             typedb_source,
                         })),
-                        snapshot,
+                        unwrap_snapshot(snapshot),
                     );
                 }
             };
 
+        let snapshot = unwrap_snapshot(snapshot);
         match result_as_batch {
             Ok(batch) => (Ok(collect_answer(batch, named_outputs)), snapshot),
             Err(typedb_source) => (

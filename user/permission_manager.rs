@@ -91,15 +91,13 @@ impl PermissionManager {
             WriteSnapshot<WALClient>,
             &TxnManagers,
             &ResolvedGrantee,
-        ) -> (Result<WrittenRowCount, SystemDBError>, Arc<WriteSnapshot<WALClient>>),
+        ) -> (Result<WrittenRowCount, SystemDBError>, WriteSnapshot<WALClient>),
     ) -> Result<Result<WrittenRowCount, PermissionManagementError>, DataCommitError> {
         self.transaction_util
             .write_transaction(|snapshot, txn_managers| {
                 let (resolved, snapshot) = rbac_repository::resolve_grantee_in_write(snapshot, &txn_managers, grantee);
                 match resolved {
                     Ok(Some(resolved)) => {
-                        let snapshot = Arc::try_unwrap(snapshot)
-                            .unwrap_or_else(|_| panic!("Expected unique ownership of snapshot"));
                         let (result, snapshot) = operation(snapshot, &txn_managers, &resolved);
                         let result = result
                             .map_err(|typedb_source| PermissionManagementError::UnexpectedSystemDB { typedb_source });

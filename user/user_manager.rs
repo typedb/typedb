@@ -101,10 +101,8 @@ impl UserManager {
             .transaction_util
             .write_transaction(|snapshot, txn_managers| {
                 let (result, snapshot) = user_repository::delete_all_user_relations(snapshot, &txn_managers, username);
-                let snapshot =
-                    Arc::try_unwrap(snapshot).unwrap_or_else(|_| panic!("Expected unique ownership of snapshot"));
                 if let Err(err) = result {
-                    return (Err(err), Arc::new(snapshot));
+                    return (Err(err), snapshot);
                 }
                 user_repository::delete(snapshot, &txn_managers, username)
             })
