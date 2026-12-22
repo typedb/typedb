@@ -418,20 +418,20 @@ pub(crate) mod user_group_manager {
 }
 
 pub(crate) mod permissions {
-    use system::concepts::{DatabasePermission, SystemPermission};
+    use system::concepts::{DatabasePermission, ServerPermission};
     use typedb_protocol::permissions::{self, permission};
 
     fn database(name: String) -> typedb_protocol::Database {
         typedb_protocol::Database { name }
     }
 
-    pub(crate) fn server_permission_to_proto(perm: SystemPermission) -> permissions::Permission {
+    pub(crate) fn server_permission_to_proto(perm: ServerPermission) -> permissions::Permission {
         let p = match perm {
-            SystemPermission::ManageUsers => permission::Permission::ManageUsers(permission::ManageUsers {}),
-            SystemPermission::ManageDatabases => {
+            ServerPermission::ManageUsers => permission::Permission::ManageUsers(permission::ManageUsers {}),
+            ServerPermission::ManageDatabases => {
                 permission::Permission::ManageDatabases(permission::ManageDatabases {})
             }
-            SystemPermission::ManagePermissions => {
+            ServerPermission::ManagePermissions => {
                 permission::Permission::ManagePermissions(permission::ManagePermissions {})
             }
         };

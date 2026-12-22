@@ -7,7 +7,7 @@
 use std::{pin::Pin, sync::Arc, time::Instant};
 
 use diagnostics::metrics::ActionKind;
-use system::concepts::{DatabasePermission, SystemPermission};
+use system::concepts::{DatabasePermission, ServerPermission};
 use tokio::sync::mpsc::channel;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status, Streaming};
@@ -236,7 +236,7 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
                 let accessor = Accessor::from_extensions(&request.extensions()).map_err(|typedb_source| {
                     LocalServerStateError::AuthenticationError { typedb_source }.into_status()
                 })?;
-                let system_accessor = self
+                let server_accessor = self
                     .server_state
                     .users()
                     .accessor_server_permissions(&accessor)
@@ -245,7 +245,7 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
                 let name = request.into_inner().name;
                 self.server_state
                     .users()
-                    .get(&system_accessor, &name)
+                    .get(&server_accessor, &name)
                     .await
                     .map(|user| Ok(Response::new(users_get_res(user))))
                     .map_err(|err| err.into_status())?
@@ -263,7 +263,7 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
                 let accessor = Accessor::from_extensions(&request.extensions()).map_err(|typedb_source| {
                     LocalServerStateError::AuthenticationError { typedb_source }.into_status()
                 })?;
-                let system_accessor = self
+                let server_accessor = self
                     .server_state
                     .users()
                     .accessor_server_permissions(&accessor)
@@ -271,7 +271,7 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
                     .map_err(|e| e.into_status())?;
                 self.server_state
                     .users()
-                    .all(&system_accessor)
+                    .all(&server_accessor)
                     .await
                     .map(|users| Ok(Response::new(users_all_res(users))))
                     .map_err(|err| err.into_status())?
@@ -290,7 +290,7 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
                 let accessor = Accessor::from_extensions(&request.extensions()).map_err(|typedb_source| {
                     LocalServerStateError::AuthenticationError { typedb_source }.into_status()
                 })?;
-                let system_accessor = self
+                let server_accessor = self
                     .server_state
                     .users()
                     .accessor_server_permissions(&accessor)
@@ -299,7 +299,7 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
                 let name = request.into_inner().name;
                 self.server_state
                     .users()
-                    .contains(&system_accessor, name.as_str())
+                    .contains(&server_accessor, name.as_str())
                     .await
                     .map(|contains| Response::new(users_contains_res(contains)))
                     .map_err(|err| err.into_status())
@@ -321,7 +321,7 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
                 let accessor = Accessor::from_extensions(&request.extensions()).map_err(|typedb_source| {
                     LocalServerStateError::AuthenticationError { typedb_source }.into_status()
                 })?;
-                let system_accessor = self
+                let server_accessor = self
                     .server_state
                     .users()
                     .accessor_server_permissions(&accessor)
@@ -333,7 +333,7 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
 
                 self.server_state
                     .users()
-                    .create(&system_accessor, user, credential, None, None)
+                    .create(&server_accessor, user, credential, None, None)
                     .await
                     .map(|_| Response::new(user_create_res()))
                     .map_err(|err| err.into_status())
@@ -352,7 +352,7 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
                 let accessor = Accessor::from_extensions(&request.extensions()).map_err(|typedb_source| {
                     LocalServerStateError::AuthenticationError { typedb_source }.into_status()
                 })?;
-                let system_accessor = self
+                let server_accessor = self
                     .server_state
                     .users()
                     .accessor_server_permissions(&accessor)
@@ -365,7 +365,7 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
 
                 self.server_state
                     .users()
-                    .update(&system_accessor, &username, user_update, credential_update)
+                    .update(&server_accessor, &username, user_update, credential_update)
                     .await
                     .map(|_| Response::new(user_update_res()))
                     .map_err(|err| err.into_status())
@@ -384,7 +384,7 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
                 let accessor = Accessor::from_extensions(&request.extensions()).map_err(|typedb_source| {
                     LocalServerStateError::AuthenticationError { typedb_source }.into_status()
                 })?;
-                let system_accessor = self
+                let server_accessor = self
                     .server_state
                     .users()
                     .accessor_server_permissions(&accessor)
@@ -394,7 +394,7 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
 
                 self.server_state
                     .users()
-                    .delete(&system_accessor, &name)
+                    .delete(&server_accessor, &name)
                     .await
                     .map(|_| Response::new(users_delete_res()))
                     .map_err(|err| err.into_status())
@@ -412,7 +412,7 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
         let message = request.into_inner();
         self.new_action(ActionKind::ManagePermissions, origin)
             .run(|| async {
-                let system_accessor = self
+                let server_accessor = self
                     .server_state
                     .users()
                     .accessor_server_permissions(&accessor)
@@ -447,19 +447,19 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
                     Some(ManageUsers(_)) => self
                         .server_state
                         .users()
-                        .grant_server_permission(&system_accessor, grantee, SystemPermission::ManageUsers)
+                        .grant_server_permission(&server_accessor, grantee, ServerPermission::ManageUsers)
                         .await
                         .map_err(|e| e.into_status()),
                     Some(ManageDatabases(_)) => self
                         .server_state
                         .users()
-                        .grant_server_permission(&system_accessor, grantee, SystemPermission::ManageDatabases)
+                        .grant_server_permission(&server_accessor, grantee, ServerPermission::ManageDatabases)
                         .await
                         .map_err(|e| e.into_status()),
                     Some(ManagePermissions(_)) => self
                         .server_state
                         .users()
-                        .grant_server_permission(&system_accessor, grantee, SystemPermission::ManagePermissions)
+                        .grant_server_permission(&server_accessor, grantee, ServerPermission::ManagePermissions)
                         .await
                         .map_err(|e| e.into_status()),
                     Some(TxRead(p)) => {
@@ -467,7 +467,7 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
                         self.server_state
                             .users()
                             .grant_database_permission(
-                                &system_accessor,
+                                &server_accessor,
                                 grantee,
                                 &db_name,
                                 DatabasePermission::TransactionRead,
@@ -480,7 +480,7 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
                         self.server_state
                             .users()
                             .grant_database_permission(
-                                &system_accessor,
+                                &server_accessor,
                                 grantee,
                                 &db_name,
                                 DatabasePermission::TransactionWrite,
@@ -493,7 +493,7 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
                         self.server_state
                             .users()
                             .grant_database_permission(
-                                &system_accessor,
+                                &server_accessor,
                                 grantee,
                                 &db_name,
                                 DatabasePermission::TransactionSchema,
@@ -506,7 +506,7 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
                         self.server_state
                             .users()
                             .grant_database_permission(
-                                &system_accessor,
+                                &server_accessor,
                                 grantee,
                                 &db_name,
                                 DatabasePermission::ManageRoles,
@@ -535,7 +535,7 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
         let message = request.into_inner();
         self.new_action(ActionKind::ManagePermissions, origin)
             .run(|| async {
-                let system_accessor = self
+                let server_accessor = self
                     .server_state
                     .users()
                     .accessor_server_permissions(&accessor)
@@ -570,19 +570,19 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
                     Some(ManageUsers(_)) => self
                         .server_state
                         .users()
-                        .revoke_server_permission(&system_accessor, grantee, SystemPermission::ManageUsers)
+                        .revoke_server_permission(&server_accessor, grantee, ServerPermission::ManageUsers)
                         .await
                         .map_err(|e| e.into_status()),
                     Some(ManageDatabases(_)) => self
                         .server_state
                         .users()
-                        .revoke_server_permission(&system_accessor, grantee, SystemPermission::ManageDatabases)
+                        .revoke_server_permission(&server_accessor, grantee, ServerPermission::ManageDatabases)
                         .await
                         .map_err(|e| e.into_status()),
                     Some(ManagePermissions(_)) => self
                         .server_state
                         .users()
-                        .revoke_server_permission(&system_accessor, grantee, SystemPermission::ManagePermissions)
+                        .revoke_server_permission(&server_accessor, grantee, ServerPermission::ManagePermissions)
                         .await
                         .map_err(|e| e.into_status()),
                     Some(TxRead(p)) => {
@@ -590,7 +590,7 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
                         self.server_state
                             .users()
                             .revoke_database_permission(
-                                &system_accessor,
+                                &server_accessor,
                                 grantee,
                                 &db_name,
                                 DatabasePermission::TransactionRead,
@@ -603,7 +603,7 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
                         self.server_state
                             .users()
                             .revoke_database_permission(
-                                &system_accessor,
+                                &server_accessor,
                                 grantee,
                                 &db_name,
                                 DatabasePermission::TransactionWrite,
@@ -616,7 +616,7 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
                         self.server_state
                             .users()
                             .revoke_database_permission(
-                                &system_accessor,
+                                &server_accessor,
                                 grantee,
                                 &db_name,
                                 DatabasePermission::TransactionSchema,
@@ -629,7 +629,7 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
                         self.server_state
                             .users()
                             .revoke_database_permission(
-                                &system_accessor,
+                                &server_accessor,
                                 grantee,
                                 &db_name,
                                 DatabasePermission::ManageRoles,
@@ -658,7 +658,7 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
         let message = request.into_inner();
         self.new_action(ActionKind::ListPermissions, origin)
             .run(|| async {
-                let system_accessor = self
+                let server_accessor = self
                     .server_state
                     .users()
                     .accessor_server_permissions(&accessor)
@@ -678,7 +678,7 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
                 let sys_perms = self
                     .server_state
                     .users()
-                    .list_server_permissions(&system_accessor, &grantee)
+                    .list_server_permissions(&server_accessor, &grantee)
                     .await
                     .map_err(|e| e.into_status())?;
                 granted.extend(sys_perms.into_iter().map(server_permission_to_proto));
@@ -688,7 +688,7 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
                     let db_perms = self
                         .server_state
                         .users()
-                        .list_database_permissions(&system_accessor, &grantee, db_name)
+                        .list_database_permissions(&server_accessor, &grantee, db_name)
                         .await
                         .map_err(|e| e.into_status())?;
                     granted.extend(db_perms.into_iter().map(|p| database_permission_to_proto(p, db_name.clone())));
@@ -863,7 +863,7 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
                 let accessor = Accessor::from_extensions(&request.extensions()).map_err(|typedb_source| {
                     LocalServerStateError::AuthenticationError { typedb_source }.into_status()
                 })?;
-                let system_accessor = self
+                let server_accessor = self
                     .server_state
                     .users()
                     .accessor_server_permissions(&accessor)
@@ -878,7 +878,7 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
                     .name;
                 self.server_state
                     .users()
-                    .create_group(&system_accessor, &group_name)
+                    .create_group(&server_accessor, &group_name)
                     .await
                     .map(|_| Response::new(manage_user_groups_res()))
                     .map_err(|e| e.into_status())
@@ -896,7 +896,7 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
                 let accessor = Accessor::from_extensions(&request.extensions()).map_err(|typedb_source| {
                     LocalServerStateError::AuthenticationError { typedb_source }.into_status()
                 })?;
-                let system_accessor = self
+                let server_accessor = self
                     .server_state
                     .users()
                     .accessor_server_permissions(&accessor)
@@ -911,7 +911,7 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
                     .name;
                 self.server_state
                     .users()
-                    .delete_group(&system_accessor, &group_name)
+                    .delete_group(&server_accessor, &group_name)
                     .await
                     .map(|_| Response::new(manage_user_groups_res()))
                     .map_err(|e| e.into_status())
@@ -929,7 +929,7 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
                 let accessor = Accessor::from_extensions(&request.extensions()).map_err(|typedb_source| {
                     LocalServerStateError::AuthenticationError { typedb_source }.into_status()
                 })?;
-                let system_accessor = self
+                let server_accessor = self
                     .server_state
                     .users()
                     .accessor_server_permissions(&accessor)
@@ -950,7 +950,7 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
                     .name;
                 self.server_state
                     .users()
-                    .add_group_member(&system_accessor, &group_name, &username)
+                    .add_group_member(&server_accessor, &group_name, &username)
                     .await
                     .map(|_| Response::new(manage_user_group_members_res()))
                     .map_err(|e| e.into_status())
@@ -968,7 +968,7 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
                 let accessor = Accessor::from_extensions(&request.extensions()).map_err(|typedb_source| {
                     LocalServerStateError::AuthenticationError { typedb_source }.into_status()
                 })?;
-                let system_accessor = self
+                let server_accessor = self
                     .server_state
                     .users()
                     .accessor_server_permissions(&accessor)
@@ -989,7 +989,7 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
                     .name;
                 self.server_state
                     .users()
-                    .remove_group_member(&system_accessor, &group_name, &username)
+                    .remove_group_member(&server_accessor, &group_name, &username)
                     .await
                     .map(|_| Response::new(manage_user_group_members_res()))
                     .map_err(|e| e.into_status())
@@ -1007,7 +1007,7 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
                 let accessor = Accessor::from_extensions(&request.extensions()).map_err(|typedb_source| {
                     LocalServerStateError::AuthenticationError { typedb_source }.into_status()
                 })?;
-                let system_accessor = self
+                let server_accessor = self
                     .server_state
                     .users()
                     .accessor_server_permissions(&accessor)
@@ -1015,7 +1015,7 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
                     .map_err(|e| e.into_status())?;
                 self.server_state
                     .users()
-                    .all_groups(&system_accessor)
+                    .all_groups(&server_accessor)
                     .await
                     .map(|groups| Response::new(list_user_groups_res(groups)))
                     .map_err(|e| e.into_status())
@@ -1033,7 +1033,7 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
                 let accessor = Accessor::from_extensions(&request.extensions()).map_err(|typedb_source| {
                     LocalServerStateError::AuthenticationError { typedb_source }.into_status()
                 })?;
-                let system_accessor = self
+                let server_accessor = self
                     .server_state
                     .users()
                     .accessor_server_permissions(&accessor)
@@ -1048,7 +1048,7 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
                     .name;
                 self.server_state
                     .users()
-                    .list_group_membership(&system_accessor, &username)
+                    .list_group_membership(&server_accessor, &username)
                     .await
                     .map(|groups| Response::new(list_user_group_membership_res(groups)))
                     .map_err(|e| e.into_status())
@@ -1066,7 +1066,7 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
                 let accessor = Accessor::from_extensions(&request.extensions()).map_err(|typedb_source| {
                     LocalServerStateError::AuthenticationError { typedb_source }.into_status()
                 })?;
-                let system_accessor = self
+                let server_accessor = self
                     .server_state
                     .users()
                     .accessor_server_permissions(&accessor)
@@ -1082,7 +1082,7 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
                     .name;
                 self.server_state
                     .users()
-                    .list_group_members(&system_accessor, &group_name)
+                    .list_group_members(&server_accessor, &group_name)
                     .await
                     .map(|users| Response::new(list_user_group_members_res(users)))
                     .map_err(|e| e.into_status())
@@ -1151,7 +1151,7 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
         self.new_action(ActionKind::DatabasesCreate, origin)
             .with_database(name.clone())
             .run(|| async {
-                let system_accessor = self
+                let server_accessor = self
                     .server_state
                     .users()
                     .accessor_server_permissions(&accessor)
@@ -1159,7 +1159,7 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
                     .map_err(|e| e.into_status())?;
                 self.server_state
                     .databases()
-                    .create(&system_accessor, &name)
+                    .create(&server_accessor, &name)
                     .await
                     .map(|_| Response::new(database_create_res(name)))
                     .map_err(|err| err.into_status())
@@ -1256,7 +1256,7 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
         self.new_action(ActionKind::DatabaseDelete, origin)
             .with_database(name.clone())
             .run(|| async {
-                let system_accessor = self
+                let server_accessor = self
                     .server_state
                     .users()
                     .accessor_server_permissions(&accessor)
@@ -1264,7 +1264,7 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
                     .map_err(|e| e.into_status())?;
                 self.server_state
                     .databases()
-                    .delete(&system_accessor, &name, self.server_state.users())
+                    .delete(&server_accessor, &name, self.server_state.users())
                     .await
                     .map(|_| Response::new(database_delete_res()))
                     .map_err(|err| err.into_status())

@@ -10,20 +10,20 @@ use std::{
 };
 
 use database::database::DatabaseId;
-use system::concepts::{DatabasePermission, DatabaseRBACRole, SystemPermission};
+use system::concepts::{DatabasePermission, DatabaseRBACRole, ServerPermission};
 use user::permission_manager::PermissionStalenessChecker;
 
 use crate::error::ArcServerStateError;
 
 #[derive(Debug)]
-pub(crate) struct UserServerPermissions {
+pub struct UserServerPermissions {
     pub(crate) cached_at_version: u64,
     pub(crate) staleness_checker: Arc<PermissionStalenessChecker>,
-    pub(crate) permissions: HashSet<SystemPermission>,
+    pub(crate) permissions: HashSet<ServerPermission>,
 }
 
 #[derive(Debug)]
-pub(crate) struct UserDatabasePermissions {
+pub struct UserDatabasePermissions {
     pub(crate) cached_at_version: u64,
     pub(crate) staleness_checker: Arc<PermissionStalenessChecker>,
     pub(crate) permissions: HashSet<DatabasePermission>,
@@ -31,7 +31,7 @@ pub(crate) struct UserDatabasePermissions {
 }
 
 #[derive(Debug)]
-pub(crate) struct UserPermissionCache {
+pub struct UserPermissionCache {
     server_permissions: RwLock<Option<Arc<UserServerPermissions>>>,
     database_permissions: RwLock<HashMap<DatabaseId, Arc<UserDatabasePermissions>>>,
 }

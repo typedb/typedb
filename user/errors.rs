@@ -6,7 +6,7 @@
 use database::transaction::DataCommitError;
 use error::typedb_error;
 use system::{
-    concepts::{DatabasePermission, DatabaseRBACRole, Grantee, SystemPermission},
+    concepts::{DatabasePermission, DatabaseRBACRole, Grantee, ServerPermission},
     repositories::SystemDBError,
 };
 
@@ -91,7 +91,7 @@ typedb_error! {
         RoleNotFound(5, "The referenced role '{role}' was not found in the database '{database}'.", database: String, role: String),
         GranteeNotFound(6, "The grantee '{grantee}' was not found.", grantee: Grantee),
 
-        GranteeDidNotHaveRevokedSystemPermission(7, "Grantee did not have the revoked system permission.", grantee: Grantee, permission: SystemPermission),
+        GranteeDidNotHaveRevokedServerPermission(7, "Grantee did not have the revoked server permission.", grantee: Grantee, permission: ServerPermission),
         GranteeDidNotHaveRevokedDatabasePermission(8, "Grantee did not have the revoked database permission.", grantee: Grantee, permission: DatabasePermission),
         GranteeDidNotHaveRevokedRole(9, "Grantee did not have the revoked role.", grantee: Grantee, role: DatabaseRBACRole),
     }

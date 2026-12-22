@@ -5,7 +5,7 @@
  */
 use std::{borrow::Cow, collections::HashMap, sync::Arc};
 
-use answer::variable_value::VariableValue;
+use answer::{Thing, variable_value::VariableValue};
 use database::transaction::TransactionRead;
 use encoding::value::value::Value;
 use error::typedb_error;
@@ -16,9 +16,12 @@ use query::{
 use storage::{durability_client::WALClient, snapshot::WriteSnapshot};
 use typeql::parse_query;
 
-use crate::util::{
+use crate::{
+    concepts::ResolvedGrantee,
+    util::{
     query_util::{execute_read_pipeline_with_given, execute_write_pipeline_with_given},
-    transaction_util::TxnManagers,
+        transaction_util::TxnManagers,
+    },
 };
 
 pub const SCHEMA: &str = include_str!("schema.tql");
@@ -63,6 +66,12 @@ typedb_error! {
         EmptyUpdate(1, "There is nothing to update"),
         IllegalQueryInput(2, "The specified input contains one or more illegal character(s)"),
         QueryFailed(3, "System database query could not be executed. The system database may not be fully initialised yet.", typedb_source: Box<QueryError>),
+    }
+}
+
+fn grantee_entry(grantee: &ResolvedGrantee) -> GivenRowEntry {
+    match grantee {
+        ResolvedGrantee::User(entity) | ResolvedGrantee::Group(entity) => GivenRowEntry::Thing(Thing::Entity(*entity)),
     }
 }
 
@@ -338,15 +347,15 @@ pub mod rbac_repository {
     use answer::{Thing, variable_value::VariableValue};
     use database::{database::DatabaseId, transaction::TransactionRead};
     use encoding::graph::rbac::RBACRoleId;
-    use query::given_rows::{GivenRowEntry, GivenRowsSimple};
+    use query::given_rows::GivenRowsSimple;
     use storage::{durability_client::WALClient, snapshot::WriteSnapshot};
     use typeql::parse_query;
 
     use crate::{
-        concepts::{DatabasePermission, DatabaseRBACRole, Grantee, ResolvedGrantee, SystemPermission},
+        concepts::{DatabasePermission, DatabaseRBACRole, Grantee, ResolvedGrantee, ServerPermission},
         repositories::{
             SystemDBError, WrittenRowCount, check_valid_value, execute_read_query, execute_write_query,
-            given_rows_from, integer_entry, string_entry,
+            given_rows_from, grantee_entry, integer_entry, string_entry,
         },
         util::{query_util::execute_write_pipeline_with_given, transaction_util::TxnManagers},
     };
@@ -373,13 +382,6 @@ pub mod rbac_repository {
         };
     }
 
-    fn grantee_entry(grantee: &ResolvedGrantee) -> GivenRowEntry {
-        match grantee {
-            ResolvedGrantee::User(entity) | ResolvedGrantee::Group(entity) => {
-                GivenRowEntry::Thing(Thing::Entity(*entity))
-            }
-        }
-    }
 
     fn resolve_grantee_query(grantee: &Grantee) -> Result<(String, GivenRowsSimple), SystemDBError> {
         let grantee_type = check_valid_value(grantee.type_to_typeql_value_string())?;
@@ -446,7 +448,7 @@ pub mod rbac_repository {
     pub fn list_server_permissions(
         tx: TransactionRead<WALClient>,
         grantee: &ResolvedGrantee,
-    ) -> Result<HashSet<SystemPermission>, SystemDBError> {
+    ) -> Result<HashSet<ServerPermission>, SystemDBError> {
         let grantee_type = grantee.type_to_typeql_value_string();
         let given_rows = given_rows_from([(I_EXACT_GRANTEE, grantee_entry(grantee))]);
         let match_extended_grantee_pattern = match_extended_grantee(grantee);
@@ -529,7 +531,7 @@ pub mod rbac_repository {
         snapshot: WriteSnapshot<WALClient>,
         txn_managers: &TxnManagers,
         grantee: &ResolvedGrantee,
-        granted_permission: &SystemPermission,
+        granted_permission: &ServerPermission,
     ) -> (Result<WrittenRowCount, SystemDBError>, Arc<WriteSnapshot<WALClient>>) {
         let permission_type = granted_permission.to_typeql_label();
         let grantee_type = grantee.type_to_typeql_value_string();
@@ -620,7 +622,7 @@ pub mod rbac_repository {
         snapshot: WriteSnapshot<WALClient>,
         txn_managers: &TxnManagers,
         grantee: &ResolvedGrantee,
-        permission: &SystemPermission,
+        permission: &ServerPermission,
     ) -> (Result<WrittenRowCount, SystemDBError>, Arc<WriteSnapshot<WALClient>>) {
         let permission_type = permission.to_typeql_label();
         let grantee_type = grantee.type_to_typeql_value_string();
@@ -693,9 +695,9 @@ pub mod rbac_repository {
         execute_write_query(snapshot, txn_managers, query_string, given_rows)
     }
 
-    fn try_server_permission_from_row(row: HashMap<String, VariableValue>) -> Option<SystemPermission> {
+    fn try_server_permission_from_row(row: HashMap<String, VariableValue>) -> Option<ServerPermission> {
         let entry = row.get(V_PERMISSION_LABEL).expect("Expected permission label value");
-        SystemPermission::try_from_typeql_label(entry.as_value().unwrap_string_ref())
+        ServerPermission::try_from_typeql_label(entry.as_value().unwrap_string_ref())
     }
 
     fn try_database_permission_from_row(row: HashMap<String, VariableValue>) -> Option<DatabasePermission> {
@@ -737,10 +739,10 @@ pub mod user_group_repository {
     use typeql::parse_query;
 
     use crate::{
-        concepts::{User, UserGroup},
+        concepts::{ResolvedGrantee, User, UserGroup},
         repositories::{
             SystemDBError, WrittenRowCount, check_valid_value, execute_read_query, execute_write_query,
-            given_rows_from, string_entry,
+            given_rows_from, grantee_entry, string_entry,
         },
         util::{
             answer_util::get_string,
@@ -856,25 +858,13 @@ pub mod user_group_repository {
     pub fn add_member(
         snapshot: WriteSnapshot<WALClient>,
         txn_managers: &TxnManagers,
-        group_name: &str,
-        username: &str,
+        group: &ResolvedGrantee,
+        user: &ResolvedGrantee,
     ) -> (Result<WrittenRowCount, SystemDBError>, Arc<WriteSnapshot<WALClient>>) {
-        let group_name = match check_valid_value(group_name.to_owned()) {
-            Ok(v) => v,
-            Err(e) => return (Err(e), Arc::new(snapshot)),
-        };
-        let username = match check_valid_value(username.to_owned()) {
-            Ok(v) => v,
-            Err(e) => return (Err(e), Arc::new(snapshot)),
-        };
-        let given_rows =
-            given_rows_from([(V_GROUP_NAME, string_entry(group_name)), (V_USER_NAME, string_entry(username))]);
+        let given_rows = given_rows_from([(I_GROUP, grantee_entry(group)), (I_USER, grantee_entry(user))]);
         let query_string = format!(
             r#"
-            given ${V_GROUP_NAME}: string, ${V_USER_NAME}: string;
-            match
-                ${I_GROUP} isa user-group, has name == ${V_GROUP_NAME};
-                ${I_USER} isa user, has name == ${V_USER_NAME};
+            given ${I_GROUP}: user-group, ${I_USER}: user;
             put ${I_MEMBERSHIP} isa group-membership, links (group: ${I_GROUP}, user: ${I_USER});
             "#
         );
@@ -884,25 +874,14 @@ pub mod user_group_repository {
     pub fn remove_member(
         snapshot: WriteSnapshot<WALClient>,
         txn_managers: &TxnManagers,
-        group_name: &str,
-        username: &str,
+        group: &ResolvedGrantee,
+        user: &ResolvedGrantee,
     ) -> (Result<WrittenRowCount, SystemDBError>, Arc<WriteSnapshot<WALClient>>) {
-        let group_name = match check_valid_value(group_name.to_owned()) {
-            Ok(v) => v,
-            Err(e) => return (Err(e), Arc::new(snapshot)),
-        };
-        let username = match check_valid_value(username.to_owned()) {
-            Ok(v) => v,
-            Err(e) => return (Err(e), Arc::new(snapshot)),
-        };
-        let given_rows =
-            given_rows_from([(V_GROUP_NAME, string_entry(group_name)), (V_USER_NAME, string_entry(username))]);
+        let given_rows = given_rows_from([(I_GROUP, grantee_entry(group)), (I_USER, grantee_entry(user))]);
         let query_string = format!(
             r#"
-            given ${V_GROUP_NAME}: string, ${V_USER_NAME}: string;
+            given ${I_GROUP}: user-group, ${I_USER}: user;
             match
-                ${I_GROUP} isa user-group, has name == ${V_GROUP_NAME};
-                ${I_USER} isa user, has name == ${V_USER_NAME};
                 ${I_MEMBERSHIP} isa group-membership, links (group: ${I_GROUP}, user: ${I_USER});
             delete ${I_MEMBERSHIP};
             "#

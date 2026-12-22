@@ -5,7 +5,7 @@
  */
 
 use serde::{Deserialize, Serialize};
-use system::concepts::{DatabasePermission, SystemPermission};
+use system::concepts::{DatabasePermission, ServerPermission};
 
 use crate::service::http::message::from_request_parts_impl;
 
@@ -39,11 +39,11 @@ pub struct PermissionsResponse {
     pub permissions: Vec<PermissionPayload>,
 }
 
-pub(crate) fn encode_server_permission(permission: SystemPermission) -> PermissionPayload {
+pub(crate) fn encode_server_permission(permission: ServerPermission) -> PermissionPayload {
     match permission {
-        SystemPermission::ManageUsers => PermissionPayload::ManageUsers,
-        SystemPermission::ManageDatabases => PermissionPayload::ManageDatabases,
-        SystemPermission::ManagePermissions => PermissionPayload::ManagePermissions,
+        ServerPermission::ManageUsers => PermissionPayload::ManageUsers,
+        ServerPermission::ManageDatabases => PermissionPayload::ManageDatabases,
+        ServerPermission::ManagePermissions => PermissionPayload::ManagePermissions,
     }
 }
 

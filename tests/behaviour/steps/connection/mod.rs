@@ -71,12 +71,12 @@ pub async fn connection_has_count_databases(context: &mut Context, count: usize)
 async fn create_user(context: &mut Context, username: String, password: String, may_error: MayError) {
     let accessor = context.active_connection().cloned().expect("Expected active connection");
     let server_state = context.server_state();
-    let system_accessor =
+    let server_accessor =
         server_state.users().accessor_server_permissions(&accessor).await.expect("Failed to get system accessor");
     may_error.check(
         server_state
             .users()
-            .create(&system_accessor, User::new(username), Credential::new_password(&password), None, None)
+            .create(&server_accessor, User::new(username), Credential::new_password(&password), None, None)
             .await,
     );
 }
@@ -86,9 +86,9 @@ async fn create_user(context: &mut Context, username: String, password: String, 
 async fn delete_user(context: &mut Context, username: String, may_error: MayError) {
     let accessor = context.active_connection().cloned().expect("Expected active connection");
     let server_state = context.server_state();
-    let system_accessor =
+    let server_accessor =
         server_state.users().accessor_server_permissions(&accessor).await.expect("Failed to get system accessor");
-    may_error.check(server_state.users().delete(&system_accessor, &username).await);
+    may_error.check(server_state.users().delete(&server_accessor, &username).await);
 }
 
 #[derive(Debug, Clone)]

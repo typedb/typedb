@@ -345,7 +345,7 @@ impl FromStr for BDDPermission {
                 "manage-users" => PermissionPayload::ManageUsers,
                 "manage-databases" => PermissionPayload::ManageDatabases,
                 "manage-permissions" => PermissionPayload::ManagePermissions,
-                other => return Err(format!("Unknown system permission: {other}")),
+                other => return Err(format!("Unknown server permission: {other}")),
             },
             Some((kind, database)) => {
                 let database = database.to_owned();

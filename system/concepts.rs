@@ -64,7 +64,7 @@ pub enum Grantee {
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
-pub enum SystemPermission {
+pub enum ServerPermission {
     ManageDatabases,
     ManageUsers,
     ManagePermissions,
@@ -109,18 +109,18 @@ impl fmt::Display for Grantee {
     }
 }
 
-impl fmt::Display for SystemPermission {
+impl fmt::Display for ServerPermission {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.to_typeql_label())
     }
 }
 
-impl SystemPermission {
-    pub fn try_from_typeql_label(label: &str) -> Option<SystemPermission> {
+impl ServerPermission {
+    pub fn try_from_typeql_label(label: &str) -> Option<ServerPermission> {
         match label {
-            "manage-databases" => Some(SystemPermission::ManageDatabases),
-            "manage-users" => Some(SystemPermission::ManageUsers),
-            "manage-permissions" => Some(SystemPermission::ManagePermissions),
+            "manage-databases" => Some(ServerPermission::ManageDatabases),
+            "manage-users" => Some(ServerPermission::ManageUsers),
+            "manage-permissions" => Some(ServerPermission::ManagePermissions),
             other => {
                 tracing::warn!("Unrecognised label for server-permission: {other}");
                 None
@@ -130,9 +130,9 @@ impl SystemPermission {
 
     pub(crate) fn to_typeql_label(&self) -> &str {
         match self {
-            SystemPermission::ManageDatabases => "manage-databases",
-            SystemPermission::ManageUsers => "manage-users",
-            SystemPermission::ManagePermissions => "manage-permissions",
+            ServerPermission::ManageDatabases => "manage-databases",
+            ServerPermission::ManageUsers => "manage-users",
+            ServerPermission::ManagePermissions => "manage-permissions",
         }
     }
 }

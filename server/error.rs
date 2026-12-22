@@ -26,7 +26,7 @@ use error::{TypeDBError, typedb_error};
 use function::FunctionError;
 use ir::pipeline::FunctionReadError;
 use storage::{StorageCommitError, snapshot::SnapshotError};
-use system::concepts::{DatabasePermission, Grantee, SystemPermission};
+use system::concepts::{DatabasePermission, Grantee, ServerPermission};
 use tokio_rustls::rustls::{
     pki_types::pem::Error as RustlsCertError, server::VerifierBuilderError as RustlsVerifierError,
 };
@@ -153,8 +153,8 @@ typedb_error! {
         ConcurrentImportLimitReached(27, "Too many concurrent imports (limit {limit}). Retry later.", limit: usize),
 
         ServerPermissionsCannotBeListed(28, "Unable to list server permissions of '{grantee}'.", typedb_source: PermissionManagementError, grantee: Grantee),
-        SystemPermissionCannotBeGranted(29, "Unable to grant the system permission '{permission}' to '{grantee}'.", typedb_source: PermissionManagementError, grantee: Grantee, permission: SystemPermission),
-        SystemPermissionCannotBeRevoked(30, "Unable to revoke system permission '{permission}' from '{grantee}'.", typedb_source: PermissionManagementError, grantee: Grantee, permission: SystemPermission),
+        ServerPermissionCannotBeGranted(29, "Unable to grant the server permission '{permission}' to '{grantee}'.", typedb_source: PermissionManagementError, grantee: Grantee, permission: ServerPermission),
+        ServerPermissionCannotBeRevoked(30, "Unable to revoke server permission '{permission}' from '{grantee}'.", typedb_source: PermissionManagementError, grantee: Grantee, permission: ServerPermission),
         DatabasePermissionsCannotBeListed(31, "Unable to list database permissions of '{grantee}' on database '{database}'.", typedb_source: PermissionManagementError, grantee: Grantee, database: String),
         DatabasePermissionCannotBeGranted(32, "Unable to grant database permission '{permission}' on database '{database}' to '{grantee}'.", typedb_source: PermissionManagementError, grantee: Grantee, database: String, permission: DatabasePermission),
         DatabasePermissionCannotBeRevoked(33, "Unable to revoke database permission '{permission}' on database '{database}' from '{grantee}'.", typedb_source: PermissionManagementError, grantee: Grantee, database: String, permission: DatabasePermission),
@@ -171,7 +171,7 @@ typedb_error! {
         UserGroupMembershipCannotBeListed(43, "Unable to list group membership of '{username}'.", typedb_source: UserGroupMemberError, username: String),
 
         PermissionReadError(100, "An error occurred while reading permissions.", typedb_source: PermissionManagementError),
-        PermissionDenied(101, "The user '{accessor}' does not have the required permission '{permission}' to perform this operation. You may need to re-authenticate for changes to take effect.", accessor: String, permission: PermissionRequirement),
+        PermissionDenied(101, "The user '{accessor}' does not have the required permission '{permission}' to perform this operation.", accessor: String, permission: PermissionRequirement),
         ErrorCheckingSchemaVersion(102, "An error occurred while checking the system schema version.", typedb_source: Box<ConceptReadError>),
     }
 }
@@ -223,9 +223,9 @@ impl ServerStateError for LocalServerStateError {
             | Self::DatabaseImportPrepareFailed { .. }
             | Self::DatabaseImportFinaliseFailed { .. }
             | Self::DatabaseImportDiscardFailed { .. }
-            | Self::SystemPermissionCannotBeGranted { .. }
+            | Self::ServerPermissionCannotBeGranted { .. }
             | Self::ServerPermissionsCannotBeListed { .. }
-            | Self::SystemPermissionCannotBeRevoked { .. }
+            | Self::ServerPermissionCannotBeRevoked { .. }
             | Self::DatabasePermissionCannotBeGranted { .. }
             | Self::DatabasePermissionsCannotBeListed { .. }
             | Self::DatabasePermissionCannotBeRevoked { .. }
@@ -354,9 +354,9 @@ impl ServerStateError for LocalServerStateError {
                 DatabaseExportError::ShutdownInterrupt { .. }
                 | DatabaseExportError::TransactionCloseInterrupt { .. } => System,
             },
-            Self::SystemPermissionCannotBeGranted { typedb_source, .. }
+            Self::ServerPermissionCannotBeGranted { typedb_source, .. }
             | Self::ServerPermissionsCannotBeListed { typedb_source, .. }
-            | Self::SystemPermissionCannotBeRevoked { typedb_source, .. }
+            | Self::ServerPermissionCannotBeRevoked { typedb_source, .. }
             | Self::DatabasePermissionCannotBeGranted { typedb_source, .. }
             | Self::DatabasePermissionsCannotBeListed { typedb_source, .. }
             | Self::DatabasePermissionCannotBeRevoked { typedb_source, .. }
@@ -526,7 +526,7 @@ fn permission_management_origin(error: &PermissionManagementError) -> ErrorOrigi
         | PermissionManagementError::UnexpectedNoRowsUpdated { .. } => ErrorOrigin::System,
         PermissionManagementError::RoleNotFound { .. }
         | PermissionManagementError::GranteeNotFound { .. }
-        | PermissionManagementError::GranteeDidNotHaveRevokedSystemPermission { .. }
+        | PermissionManagementError::GranteeDidNotHaveRevokedServerPermission { .. }
         | PermissionManagementError::GranteeDidNotHaveRevokedDatabasePermission { .. }
         | PermissionManagementError::GranteeDidNotHaveRevokedRole { .. } => ErrorOrigin::Request,
     }
@@ -559,7 +559,7 @@ pub fn arc_server_state_err<E: ServerStateError + Send + Sync + 'static>(e: E) -
 #[derive(Debug, Clone)]
 pub enum PermissionRequirement {
     SuperAdmin,
-    System(SystemPermission),
+    Server(ServerPermission),
     Database(DatabasePermission),
 }
 
@@ -567,7 +567,7 @@ impl fmt::Display for PermissionRequirement {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
             PermissionRequirement::SuperAdmin => f.write_str("super-admin"),
-            PermissionRequirement::System(inner) => fmt::Display::fmt(inner, f),
+            PermissionRequirement::Server(inner) => fmt::Display::fmt(inner, f),
             PermissionRequirement::Database(inner) => fmt::Display::fmt(inner, f),
         }
     }

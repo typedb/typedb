@@ -12,7 +12,7 @@ use axum_extra::{
 };
 use error::typedb_error;
 use http::Extensions;
-use system::concepts::{DatabasePermission, Grantee, SystemPermission};
+use system::concepts::{DatabasePermission, Grantee, ServerPermission};
 use tonic::metadata::MetadataMap;
 
 use crate::{
@@ -71,24 +71,43 @@ pub(crate) async fn authenticate<T>(
 }
 
 const SYSTEM_ACCESSOR_NAME: &str = "_SYSTEM_ACCESSOR";
-#[derive(Debug, Clone)]
-pub enum Accessor {
+#[derive(Debug)]
+pub enum AccessorPermissions<P> {
     System,
     SuperAdmin { username: String },
-    Permissioned { username: String, permissions: Arc<UserPermissionCache> },
+    Permissioned { username: String, permissions: Arc<P> },
 }
 
-impl Accessor {
-    pub fn from_extensions(extensions: &Extensions) -> Result<Self, AuthenticationError> {
-        extensions.get::<Self>().cloned().ok_or_else(|| AuthenticationError::CorruptedAccessor {})
-    }
+pub type Accessor = AccessorPermissions<UserPermissionCache>;
+pub type AccessorServerPermissions = AccessorPermissions<UserServerPermissions>;
+pub type AccessorDatabasePermissions = AccessorPermissions<UserDatabasePermissions>;
 
+// Manual impl: derive would needlessly require P: Clone.
+impl<P> Clone for AccessorPermissions<P> {
+    fn clone(&self) -> Self {
+        match self {
+            Self::System => Self::System,
+            Self::SuperAdmin { username } => Self::SuperAdmin { username: username.clone() },
+            Self::Permissioned { username, permissions } => {
+                Self::Permissioned { username: username.clone(), permissions: permissions.clone() }
+            }
+        }
+    }
+}
+
+impl<P> AccessorPermissions<P> {
     pub fn username(&self) -> &str {
         match self {
             Self::System => SYSTEM_ACCESSOR_NAME,
             Self::SuperAdmin { username } => username.as_str(),
             Self::Permissioned { username, .. } => username.as_str(),
         }
+    }
+}
+
+impl Accessor {
+    pub fn from_extensions(extensions: &Extensions) -> Result<Self, AuthenticationError> {
+        extensions.get::<Self>().cloned().ok_or_else(|| AuthenticationError::CorruptedAccessor {})
     }
 }
 
@@ -102,22 +121,7 @@ typedb_error! {
     }
 }
 
-#[derive(Debug)]
-pub enum AccessorServerPermissions {
-    System,
-    SuperAdmin { username: String },
-    Permissioned { username: String, permissions: Arc<UserServerPermissions> },
-}
-
 impl AccessorServerPermissions {
-    fn username(&self) -> &str {
-        match self {
-            Self::System => SYSTEM_ACCESSOR_NAME,
-            Self::SuperAdmin { username } => username.as_str(),
-            Self::Permissioned { username, .. } => username.as_str(),
-        }
-    }
-
     fn is_self(&self, grantee: &Grantee) -> bool {
         match grantee {
             Grantee::User(user) => self.username() == user.name.as_str(),
@@ -147,7 +151,7 @@ impl AccessorServerPermissions {
     pub fn validate_self_or_has_permission(
         &self,
         grantee: &Grantee,
-        permission: &SystemPermission,
+        permission: &ServerPermission,
     ) -> Result<(), ArcServerStateError> {
         match grantee {
             Grantee::User(user) if self.username() == user.name.as_str() => Ok(()),
@@ -155,7 +159,7 @@ impl AccessorServerPermissions {
         }
     }
 
-    pub fn validate_has_permission(&self, permission: &SystemPermission) -> Result<(), ArcServerStateError> {
+    pub fn validate_has_permission(&self, permission: &ServerPermission) -> Result<(), ArcServerStateError> {
         let has_permission = match self {
             Self::System => true,
             Self::SuperAdmin { .. } => true,
@@ -166,28 +170,13 @@ impl AccessorServerPermissions {
         } else {
             Err(arc_server_state_err(LocalServerStateError::PermissionDenied {
                 accessor: self.username().to_owned(),
-                permission: PermissionRequirement::System(permission.clone()),
+                permission: PermissionRequirement::Server(permission.clone()),
             }))
         }
     }
 }
 
-#[derive(Debug)]
-pub enum AccessorDatabasePermissions {
-    System,
-    SuperAdmin { username: String },
-    Permissioned { username: String, permissions: Arc<UserDatabasePermissions> },
-}
-
 impl AccessorDatabasePermissions {
-    pub(crate) fn username(&self) -> &str {
-        match self {
-            Self::System => SYSTEM_ACCESSOR_NAME,
-            Self::SuperAdmin { username } => username.as_str(),
-            Self::Permissioned { username, .. } => username.as_str(),
-        }
-    }
-
     pub fn validate_has_permission(&self, permission: &DatabasePermission) -> Result<(), ArcServerStateError> {
         let has_permission = match self {
             Self::System => true,

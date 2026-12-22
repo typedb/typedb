@@ -22,7 +22,7 @@ async fn user_has_permission(
 ) {
     let grantee = Grantee::User(User::new(username));
     match &permission {
-        BDDPermission::System(expected) => {
+        BDDPermission::Server(expected) => {
             let permissions = context
                 .server_state()
                 .users()
@@ -54,14 +54,14 @@ async fn grant_user_permission(
     let accessor = context.active_connection().cloned().expect("Expected active connection");
     let grantee = Grantee::User(User::new(username));
     let server_state = context.server_state();
-    let system_accessor =
-        server_state.users().accessor_server_permissions(&accessor).await.expect("Failed to get system accessor");
+    let server_accessor =
+        server_state.users().accessor_server_permissions(&accessor).await.expect("Failed to get server accessor");
     let result = match permission {
-        BDDPermission::System(perm) => {
-            server_state.users().grant_server_permission(&system_accessor, grantee, perm).await
+        BDDPermission::Server(perm) => {
+            server_state.users().grant_server_permission(&server_accessor, grantee, perm).await
         }
         BDDPermission::Database { database, permission: perm } => {
-            server_state.users().grant_database_permission(&system_accessor, grantee, &database, perm).await
+            server_state.users().grant_database_permission(&server_accessor, grantee, &database, perm).await
         }
     };
     may_error.check(result);
@@ -78,14 +78,14 @@ async fn ungrant_user_permission(
     let accessor = context.active_connection().cloned().expect("Expected active connection");
     let grantee = Grantee::User(User::new(username));
     let server_state = context.server_state();
-    let system_accessor =
-        server_state.users().accessor_server_permissions(&accessor).await.expect("Failed to get system accessor");
+    let server_accessor =
+        server_state.users().accessor_server_permissions(&accessor).await.expect("Failed to get server accessor");
     let result = match permission {
-        BDDPermission::System(perm) => {
-            server_state.users().revoke_server_permission(&system_accessor, grantee, perm).await
+        BDDPermission::Server(perm) => {
+            server_state.users().revoke_server_permission(&server_accessor, grantee, perm).await
         }
         BDDPermission::Database { database, permission: perm } => {
-            server_state.users().revoke_database_permission(&system_accessor, grantee, &database, perm).await
+            server_state.users().revoke_database_permission(&server_accessor, grantee, &database, perm).await
         }
     };
     may_error.check(result);
@@ -155,9 +155,9 @@ async fn ungrant_user_database_role(
 async fn create_user_group(context: &mut Context, group_name: String, may_error: MayError) {
     let accessor = context.active_connection().cloned().expect("Expected active connection");
     let server_state = context.server_state();
-    let system_accessor =
-        server_state.users().accessor_server_permissions(&accessor).await.expect("Failed to get system accessor");
-    may_error.check(server_state.users().create_group(&system_accessor, &group_name).await);
+    let server_accessor =
+        server_state.users().accessor_server_permissions(&accessor).await.expect("Failed to get server accessor");
+    may_error.check(server_state.users().create_group(&server_accessor, &group_name).await);
 }
 
 #[apply(generic_step)]
@@ -165,9 +165,9 @@ async fn create_user_group(context: &mut Context, group_name: String, may_error:
 async fn delete_user_group(context: &mut Context, group_name: String, may_error: MayError) {
     let accessor = context.active_connection().cloned().expect("Expected active connection");
     let server_state = context.server_state();
-    let system_accessor =
-        server_state.users().accessor_server_permissions(&accessor).await.expect("Failed to get system accessor");
-    may_error.check(server_state.users().delete_group(&system_accessor, &group_name).await);
+    let server_accessor =
+        server_state.users().accessor_server_permissions(&accessor).await.expect("Failed to get server accessor");
+    may_error.check(server_state.users().delete_group(&server_accessor, &group_name).await);
 }
 
 #[apply(generic_step)]
@@ -205,9 +205,9 @@ async fn all_user_groups_does_not_contain(context: &mut Context, group_name: Str
 async fn add_user_to_group(context: &mut Context, username: String, group_name: String, may_error: MayError) {
     let accessor = context.active_connection().cloned().expect("Expected active connection");
     let server_state = context.server_state();
-    let system_accessor =
-        server_state.users().accessor_server_permissions(&accessor).await.expect("Failed to get system accessor");
-    may_error.check(server_state.users().add_group_member(&system_accessor, &group_name, &username).await);
+    let server_accessor =
+        server_state.users().accessor_server_permissions(&accessor).await.expect("Failed to get server accessor");
+    may_error.check(server_state.users().add_group_member(&server_accessor, &group_name, &username).await);
 }
 
 #[apply(generic_step)]
@@ -215,9 +215,9 @@ async fn add_user_to_group(context: &mut Context, username: String, group_name: 
 async fn remove_user_from_group(context: &mut Context, username: String, group_name: String, may_error: MayError) {
     let accessor = context.active_connection().cloned().expect("Expected active connection");
     let server_state = context.server_state();
-    let system_accessor =
-        server_state.users().accessor_server_permissions(&accessor).await.expect("Failed to get system accessor");
-    may_error.check(server_state.users().remove_group_member(&system_accessor, &group_name, &username).await);
+    let server_accessor =
+        server_state.users().accessor_server_permissions(&accessor).await.expect("Failed to get server accessor");
+    may_error.check(server_state.users().remove_group_member(&server_accessor, &group_name, &username).await);
 }
 
 #[apply(generic_step)]
@@ -291,14 +291,14 @@ async fn grant_user_group_permission(
     let accessor = context.active_connection().cloned().expect("Expected active connection");
     let grantee = Grantee::UserGroup(UserGroup { name: group_name });
     let server_state = context.server_state();
-    let system_accessor =
-        server_state.users().accessor_server_permissions(&accessor).await.expect("Failed to get system accessor");
+    let server_accessor =
+        server_state.users().accessor_server_permissions(&accessor).await.expect("Failed to get server accessor");
     let result = match permission {
-        BDDPermission::System(perm) => {
-            server_state.users().grant_server_permission(&system_accessor, grantee, perm).await
+        BDDPermission::Server(perm) => {
+            server_state.users().grant_server_permission(&server_accessor, grantee, perm).await
         }
         BDDPermission::Database { database, permission: perm } => {
-            server_state.users().grant_database_permission(&system_accessor, grantee, &database, perm).await
+            server_state.users().grant_database_permission(&server_accessor, grantee, &database, perm).await
         }
     };
     may_error.check(result);

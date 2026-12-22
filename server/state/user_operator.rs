@@ -13,7 +13,7 @@ use std::{
 use async_trait::async_trait;
 use database::{database::DatabaseId, database_manager::DatabaseManager};
 use resource::constants::server::DEFAULT_USER_NAME;
-use system::concepts::{Credential, DatabasePermission, DatabaseRBACRole, Grantee, SystemPermission, User, UserGroup};
+use system::concepts::{Credential, DatabasePermission, DatabaseRBACRole, Grantee, ServerPermission, User, UserGroup};
 use tracing::{Level, event};
 use user::{permission_manager::PermissionManager, user_group_manager::UserGroupManager, user_manager::UserManager};
 use uuid::Uuid;
@@ -81,20 +81,20 @@ pub trait UserOperator: Debug + Send + Sync {
         &self,
         accessor: &AccessorServerPermissions,
         grantee: &Grantee,
-    ) -> Result<HashSet<SystemPermission>, ArcServerStateError>;
+    ) -> Result<HashSet<ServerPermission>, ArcServerStateError>;
 
     async fn grant_server_permission(
         &self,
         accessor: &AccessorServerPermissions,
         grantee: Grantee,
-        permission: SystemPermission,
+        permission: ServerPermission,
     ) -> Result<(), ArcServerStateError>;
 
     async fn revoke_server_permission(
         &self,
         accessor: &AccessorServerPermissions,
         grantee: Grantee,
-        permission: SystemPermission,
+        permission: ServerPermission,
     ) -> Result<(), ArcServerStateError>;
 
     async fn list_database_permissions(
@@ -156,7 +156,7 @@ pub trait UserOperator: Debug + Send + Sync {
     fn list_server_permissions_unrestricted(
         &self,
         grantee: &Grantee,
-    ) -> Result<HashSet<SystemPermission>, ArcServerStateError>;
+    ) -> Result<HashSet<ServerPermission>, ArcServerStateError>;
 
     fn list_database_permissions_unrestricted(
         &self,
@@ -289,7 +289,7 @@ impl UserOperator for LocalUserOperator {
     }
 
     async fn all(&self, accessor: &AccessorServerPermissions) -> Result<Vec<User>, ArcServerStateError> {
-        accessor.validate_has_permission(&SystemPermission::ManageUsers)?;
+        accessor.validate_has_permission(&ServerPermission::ManageUsers)?;
         match self.get_user_manager() {
             Ok(user_manager) => Ok(user_manager.all()),
             Err(err) => Err(Arc::new(err)),
@@ -298,7 +298,7 @@ impl UserOperator for LocalUserOperator {
 
     async fn contains(&self, accessor: &AccessorServerPermissions, name: &str) -> Result<bool, ArcServerStateError> {
         let target_as_grantee = Grantee::User(User::new(name.to_owned()));
-        accessor.validate_self_or_has_permission(&target_as_grantee, &SystemPermission::ManageUsers)?;
+        accessor.validate_self_or_has_permission(&target_as_grantee, &ServerPermission::ManageUsers)?;
 
         match self.get_user_manager() {
             Ok(user_manager) => match user_manager.contains(name) {
@@ -311,7 +311,7 @@ impl UserOperator for LocalUserOperator {
 
     async fn get(&self, accessor: &AccessorServerPermissions, name: &str) -> Result<User, ArcServerStateError> {
         let target_as_grantee = Grantee::User(User::new(name.to_owned()));
-        accessor.validate_self_or_has_permission(&target_as_grantee, &SystemPermission::ManageUsers)?;
+        accessor.validate_self_or_has_permission(&target_as_grantee, &ServerPermission::ManageUsers)?;
 
         match self.get_user_manager() {
             Ok(user_manager) => match user_manager.get(name) {
@@ -333,7 +333,7 @@ impl UserOperator for LocalUserOperator {
         user_uuid: Option<Uuid>,
         credential_uuid: Option<Uuid>,
     ) -> Result<(), ArcServerStateError> {
-        accessor.validate_has_permission(&SystemPermission::ManageUsers)?;
+        accessor.validate_has_permission(&ServerPermission::ManageUsers)?;
 
         let user_manager = self.get_user_manager().map_err(arc_server_state_err)?;
         let user_uuid = user_uuid.unwrap_or_else(Uuid::new_v4);
@@ -364,7 +364,7 @@ impl UserOperator for LocalUserOperator {
     }
 
     async fn delete(&self, accessor: &AccessorServerPermissions, username: &str) -> Result<(), ArcServerStateError> {
-        accessor.validate_has_permission(&SystemPermission::ManageUsers)?;
+        accessor.validate_has_permission(&ServerPermission::ManageUsers)?;
 
         let user_manager = self.get_user_manager().map_err(arc_server_state_err)?;
         user_manager.delete(username).map_err(|typedb_source| {
@@ -462,8 +462,8 @@ impl UserOperator for LocalUserOperator {
         &self,
         accessor: &AccessorServerPermissions,
         grantee: &Grantee,
-    ) -> Result<HashSet<SystemPermission>, ArcServerStateError> {
-        accessor.validate_self_or_has_permission(grantee, &SystemPermission::ManagePermissions)?;
+    ) -> Result<HashSet<ServerPermission>, ArcServerStateError> {
+        accessor.validate_self_or_has_permission(grantee, &ServerPermission::ManagePermissions)?;
         self.list_server_permissions_unrestricted(grantee)
     }
 
@@ -471,12 +471,12 @@ impl UserOperator for LocalUserOperator {
         &self,
         accessor: &AccessorServerPermissions,
         grantee: Grantee,
-        permission: SystemPermission,
+        permission: ServerPermission,
     ) -> Result<(), ArcServerStateError> {
-        accessor.validate_has_permission(&SystemPermission::ManagePermissions)?;
+        accessor.validate_has_permission(&ServerPermission::ManagePermissions)?;
         let permission_manager = self.get_permission_manager().map_err(arc_server_state_err)?;
         permission_manager.grant_server_permission(&grantee, &permission).map_err(|typedb_source| {
-            arc_server_state_err(LocalServerStateError::SystemPermissionCannotBeGranted {
+            arc_server_state_err(LocalServerStateError::ServerPermissionCannotBeGranted {
                 typedb_source,
                 grantee,
                 permission,
@@ -488,12 +488,12 @@ impl UserOperator for LocalUserOperator {
         &self,
         accessor: &AccessorServerPermissions,
         grantee: Grantee,
-        permission: SystemPermission,
+        permission: ServerPermission,
     ) -> Result<(), ArcServerStateError> {
-        accessor.validate_has_permission(&SystemPermission::ManagePermissions)?;
+        accessor.validate_has_permission(&ServerPermission::ManagePermissions)?;
         let permission_manager = self.get_permission_manager().map_err(arc_server_state_err)?;
         permission_manager.revoke_server_permission(&grantee, &permission).map_err(|typedb_source| {
-            arc_server_state_err(LocalServerStateError::SystemPermissionCannotBeRevoked {
+            arc_server_state_err(LocalServerStateError::ServerPermissionCannotBeRevoked {
                 typedb_source,
                 grantee,
                 permission,
@@ -507,7 +507,7 @@ impl UserOperator for LocalUserOperator {
         grantee: &Grantee,
         database: &str,
     ) -> Result<HashSet<DatabasePermission>, ArcServerStateError> {
-        accessor.validate_self_or_has_permission(grantee, &SystemPermission::ManagePermissions)?;
+        accessor.validate_self_or_has_permission(grantee, &ServerPermission::ManagePermissions)?;
         self.list_database_permissions_unrestricted(&grantee, &database)
     }
 
@@ -518,7 +518,7 @@ impl UserOperator for LocalUserOperator {
         database: &str,
         permission: DatabasePermission,
     ) -> Result<(), ArcServerStateError> {
-        accessor.validate_has_permission(&SystemPermission::ManagePermissions)?;
+        accessor.validate_has_permission(&ServerPermission::ManagePermissions)?;
         let database_id = self.resolve_database_for_permissions(database)?;
         let permission_manager = self.get_permission_manager().map_err(arc_server_state_err)?;
         permission_manager.grant_database_permission(&grantee, &database_id, &permission).map_err(|typedb_source| {
@@ -538,7 +538,7 @@ impl UserOperator for LocalUserOperator {
         database: &str,
         permission: DatabasePermission,
     ) -> Result<(), ArcServerStateError> {
-        accessor.validate_has_permission(&SystemPermission::ManagePermissions)?;
+        accessor.validate_has_permission(&ServerPermission::ManagePermissions)?;
         let database_id = self.resolve_database_for_permissions(database)?;
         let permission_manager = self.get_permission_manager().map_err(arc_server_state_err)?;
         permission_manager.revoke_database_permission(&grantee, &database_id, &permission).map_err(|typedb_source| {
@@ -604,7 +604,7 @@ impl UserOperator for LocalUserOperator {
     fn list_server_permissions_unrestricted(
         &self,
         grantee: &Grantee,
-    ) -> Result<HashSet<SystemPermission>, ArcServerStateError> {
+    ) -> Result<HashSet<ServerPermission>, ArcServerStateError> {
         let permission_manager = self.get_permission_manager().map_err(arc_server_state_err)?;
         permission_manager.list_server_permissions(&grantee).map_err(|typedb_source| {
             arc_server_state_err(LocalServerStateError::ServerPermissionsCannotBeListed {
@@ -641,7 +641,7 @@ impl UserOperator for LocalUserOperator {
 
     async fn all_groups(&self, accessor: &AccessorServerPermissions) -> Result<Vec<UserGroup>, ArcServerStateError> {
         // UserGroups is under ManagePermissions to avoid privilege escalation.
-        accessor.validate_has_permission(&SystemPermission::ManagePermissions)?;
+        accessor.validate_has_permission(&ServerPermission::ManagePermissions)?;
         Ok(self.get_user_group_manager().map_err(arc_server_state_err)?.all())
     }
 
@@ -651,7 +651,7 @@ impl UserOperator for LocalUserOperator {
         group_name: &str,
     ) -> Result<(), ArcServerStateError> {
         // UserGroups is under ManagePermissions to avoid privilege escalation.
-        accessor.validate_has_permission(&SystemPermission::ManagePermissions)?;
+        accessor.validate_has_permission(&ServerPermission::ManagePermissions)?;
         self.get_user_group_manager().map_err(arc_server_state_err)?.create(group_name).map_err(|typedb_source| {
             arc_server_state_err(LocalServerStateError::UserGroupCannotBeCreated {
                 typedb_source,
@@ -665,7 +665,7 @@ impl UserOperator for LocalUserOperator {
         accessor: &AccessorServerPermissions,
         group_name: &str,
     ) -> Result<(), ArcServerStateError> {
-        accessor.validate_has_permission(&SystemPermission::ManagePermissions)?;
+        accessor.validate_has_permission(&ServerPermission::ManagePermissions)?;
         let members = self.list_group_members(accessor, group_name).await?;
         self.get_user_group_manager().map_err(arc_server_state_err)?.delete(group_name).map_err(|typedb_source| {
             arc_server_state_err(LocalServerStateError::UserGroupCannotBeDeleted {
@@ -685,7 +685,7 @@ impl UserOperator for LocalUserOperator {
         group_name: &str,
         username: &str,
     ) -> Result<(), ArcServerStateError> {
-        accessor.validate_has_permission(&SystemPermission::ManagePermissions)?;
+        accessor.validate_has_permission(&ServerPermission::ManagePermissions)?;
         self.get_user_group_manager().map_err(arc_server_state_err)?.add_member(group_name, username).map_err(
             |typedb_source| {
                 arc_server_state_err(LocalServerStateError::UserGroupMemberCannotBeAdded {
@@ -705,7 +705,7 @@ impl UserOperator for LocalUserOperator {
         group_name: &str,
         username: &str,
     ) -> Result<(), ArcServerStateError> {
-        accessor.validate_has_permission(&SystemPermission::ManagePermissions)?;
+        accessor.validate_has_permission(&ServerPermission::ManagePermissions)?;
         self.get_user_group_manager().map_err(arc_server_state_err)?.remove_member(group_name, username).map_err(
             |typedb_source| {
                 arc_server_state_err(LocalServerStateError::UserGroupMemberCannotBeRemoved {
@@ -724,7 +724,7 @@ impl UserOperator for LocalUserOperator {
         accessor: &AccessorServerPermissions,
         group_name: &str,
     ) -> Result<Vec<User>, ArcServerStateError> {
-        accessor.validate_has_permission(&SystemPermission::ManagePermissions)?;
+        accessor.validate_has_permission(&ServerPermission::ManagePermissions)?;
         self.get_user_group_manager().map_err(arc_server_state_err)?.list_members(group_name).map_err(|typedb_source| {
             arc_server_state_err(LocalServerStateError::UserGroupMembersCannotBeListed {
                 typedb_source,
@@ -740,7 +740,7 @@ impl UserOperator for LocalUserOperator {
     ) -> Result<Vec<UserGroup>, ArcServerStateError> {
         accessor.validate_self_or_has_permission(
             &Grantee::User(User::new(username.to_owned())),
-            &SystemPermission::ManagePermissions,
+            &ServerPermission::ManagePermissions,
         )?;
         self.get_user_group_manager().map_err(arc_server_state_err)?.list_membership(username).map_err(
             |typedb_source| {

@@ -32,7 +32,7 @@ use storage::{
     durability_client::{DurabilityClient, WALClient},
     snapshot::snapshot_id::SnapshotId,
 };
-use system::concepts::{DatabasePermission, SystemPermission};
+use system::concepts::{DatabasePermission, ServerPermission};
 use tokio::{
     sync::{RwLock, Semaphore, mpsc::Sender},
     task::JoinHandle,
@@ -288,7 +288,7 @@ impl DatabaseOperator for LocalDatabaseOperator {
     }
 
     async fn create(&self, accessor: &AccessorServerPermissions, name: &str) -> Result<(), ArcServerStateError> {
-        accessor.validate_has_permission(&SystemPermission::ManageDatabases)?;
+        accessor.validate_has_permission(&ServerPermission::ManageDatabases)?;
         self.database_manager
             .put_database(name)
             .map_err(|err| arc_server_state_err(LocalServerStateError::DatabaseCannotBeCreated { typedb_source: *err }))
@@ -306,7 +306,7 @@ impl DatabaseOperator for LocalDatabaseOperator {
         name: &str,
         user_operator: &dyn UserOperator,
     ) -> Result<(), ArcServerStateError> {
-        accessor.validate_has_permission(&SystemPermission::ManageDatabases)?;
+        accessor.validate_has_permission(&ServerPermission::ManageDatabases)?;
         let database_id = self.database_manager.database(name).map(|db| db.database_id());
         self.database_manager.delete_database(name).map_err(|err| {
             arc_server_state_err(LocalServerStateError::DatabaseCannotBeDeleted { typedb_source: err })

@@ -18,7 +18,7 @@ use database::{
 };
 use storage::{durability_client::WALClient, snapshot::WriteSnapshot};
 use system::{
-    concepts::{DatabasePermission, DatabaseRBACRole, Grantee, ResolvedGrantee, SystemPermission},
+    concepts::{DatabasePermission, DatabaseRBACRole, Grantee, ResolvedGrantee, ServerPermission},
     repositories::{SystemDBError, WrittenRowCount, rbac_repository},
     util::transaction_util::{TransactionUtil, TxnManagers},
 };
@@ -119,7 +119,7 @@ impl PermissionManager {
     pub fn list_server_permissions(
         &self,
         grantee: &Grantee,
-    ) -> Result<HashSet<SystemPermission>, PermissionManagementError> {
+    ) -> Result<HashSet<ServerPermission>, PermissionManagementError> {
         self.resolve_grantee_and_read(grantee, move |tx, resolved| {
             rbac_repository::list_server_permissions(tx, resolved)
         })
@@ -148,7 +148,7 @@ impl PermissionManager {
     pub fn grant_server_permission(
         &self,
         grantee: &Grantee,
-        granted_permission: &SystemPermission,
+        granted_permission: &ServerPermission,
     ) -> Result<(), PermissionManagementError> {
         let grant_result = self.resolve_grantee_and_write(grantee, move |snapshot, txn_managers, resolved| {
             rbac_repository::grant_server_permission(snapshot, txn_managers, resolved, granted_permission)
@@ -185,14 +185,14 @@ impl PermissionManager {
     pub fn revoke_server_permission(
         &self,
         grantee: &Grantee,
-        permission: &SystemPermission,
+        permission: &ServerPermission,
     ) -> Result<(), PermissionManagementError> {
         let revoke_result = self.resolve_grantee_and_write(grantee, move |snapshot, txn_managers, resolved| {
             rbac_repository::revoke_server_permission(snapshot, txn_managers, resolved, permission)
         });
         self.invalidate_server_permissions();
         map_write_error_diagnose_if_empty(revoke_result, || {
-            PermissionManagementError::GranteeDidNotHaveRevokedSystemPermission {
+            PermissionManagementError::GranteeDidNotHaveRevokedServerPermission {
                 grantee: grantee.clone(),
                 permission: permission.clone(),
             }
