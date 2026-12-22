@@ -121,6 +121,7 @@ pub mod user_repository {
             transaction_util::TransactionManagers,
         },
     };
+    use crate::concepts::ServerPermission;
 
     pub const MAX_USERNAME_LENGTH: usize = 255;
 
@@ -128,10 +129,9 @@ pub mod user_repository {
     const V_HASH: &str = "hash-value";
     const V_USER_UUID: &str = "user-uuid-value";
     const V_CRED_UUID: &str = "cred-uuid-value";
-    const V_SUPER_ADMIN: &str = "super-admin";
-    const V_CE_ADMIN: &str = "ce-admin";
 
     const I_USER: &str = "user";
+    const V_ADMINISTRATORSHIP_LABEL: &str = "administratorship-label";
 
     pub fn list(snapshot: Arc<ReadSnapshot<WALClient>>, txn_managers: &TransactionManagers) -> Vec<User> {
         let unexpected_error_msg = "An unexpected error occurred when acquiring the list of users";
@@ -157,8 +157,10 @@ pub mod user_repository {
                 (user: $u, credentials: $p) isa user-credentials;
                 $u has name == ${V_USER_NAME};
                 $p has hash $h;
-                try {{ ${V_SUPER_ADMIN} isa super-administratorship, links (admin: $u); }};
-                try {{ ${V_CE_ADMIN} isa ce-administratorship, links (admin: $u); }};
+                try {{
+                    $_ isa $administratorship-type, links (admin: $u);
+                    let ${V_ADMINISTRATORSHIP_LABEL} = label($administratorship-type);
+                }};
             "#
         );
         let result = execute_read_query(snapshot.clone(), txn_managers, &query_str, given_rows);
@@ -178,14 +180,13 @@ pub mod user_repository {
     }
 
     fn admin_level_from_row(row: &HashMap<String, VariableValue<'static>>) -> UserAdminLevel {
-        let is_bound = |var: &str| row.get(var).is_some_and(|value| !matches!(value, VariableValue::None));
-        if is_bound(V_SUPER_ADMIN) {
-            UserAdminLevel::SuperAdmin
-        } else if is_bound(V_CE_ADMIN) {
-            UserAdminLevel::CeAdmin
-        } else {
-            UserAdminLevel::Regular
-        }
+        let entry = row.get(V_ADMINISTRATORSHIP_LABEL).expect("Expected administratorship label value");
+        let label_opt = match entry {
+            VariableValue::None => None,
+            VariableValue::Value(value) => Some(value.unwrap_string_ref()),
+            _other => unreachable!("Unless the query changed, it's one of those"),
+        };
+        UserAdminLevel::from_typeql_label(label_opt)
     }
 
     pub fn exists(
@@ -327,35 +328,26 @@ pub mod user_repository {
         if !is_valid_username(username) {
             return (Err(SystemDBError::IllegalQueryInput {}), snapshot);
         }
-        let delete_query = format!(
+        let insert_new_administratorship = level.type_to_typeql_value_string().map(|admin_level_type| {
+            format!("insert $_ isa {admin_level_type}, links (admin: $u);")
+        }).unwrap_or("".to_owned());
+        let query_string = format!(
             r#"
             given ${V_USER_NAME}: string;
             match
                 $u isa user, has name == ${V_USER_NAME};
-                $administratorship isa administratorship, links (admin: $u);
-            delete $administratorship;
+                try {{ $existing isa administratorship, links (admin: $u); }};
+            delete
+                if {{ isset $existing; }} then {{
+                    $existing;
+                }};
+            select $u;
+            limit 1;
+            {insert_new_administratorship}
             "#
         );
         let given_rows = given_rows_from([(V_USER_NAME, string_entry(username.to_owned()))]);
-        let (result, snapshot) = execute_write_query(snapshot, txn_managers, delete_query, given_rows);
-        if let Err(err) = result {
-            return (Err(err), snapshot);
-        }
-
-        let administratorship_type = match level {
-            UserAdminLevel::Regular => return (Ok(()), snapshot),
-            UserAdminLevel::CeAdmin => "ce-administratorship",
-            UserAdminLevel::SuperAdmin => "super-administratorship",
-        };
-        let put_query = format!(
-            r#"
-            given ${V_USER_NAME}: string;
-            match $u isa user, has name == ${V_USER_NAME};
-            put $administratorship isa {administratorship_type}, links (admin: $u);
-            "#
-        );
-        let given_rows = given_rows_from([(V_USER_NAME, string_entry(username.to_owned()))]);
-        let (result, snapshot) = execute_write_query(snapshot, txn_managers, put_query, given_rows);
+        let (result, snapshot) = execute_write_query(snapshot, txn_managers, query_string, given_rows);
         (result.map(|_| ()), snapshot)
     }
 

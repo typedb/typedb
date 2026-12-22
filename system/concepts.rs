@@ -59,6 +59,28 @@ pub enum UserAdminLevel {
     SuperAdmin,
 }
 
+impl UserAdminLevel {
+    pub(crate) fn from_typeql_label(label: Option<&str>) -> Self {
+        match label {
+            None => Self::Regular,
+            Some("super-administratorship") => Self::SuperAdmin,
+            Some("ce-administratorship") => Self::CeAdmin,
+            Some(other) => {
+                tracing::warn!("Unrecognised label for administratorship: {other}");
+                Self::Regular
+            }
+        }
+    }
+
+    pub(crate) fn type_to_typeql_value_string(&self) -> Option<&str> {
+        match self {
+            Self::Regular => None,
+            Self::SuperAdmin => Some("super-administratorship"),
+            Self::CeAdmin => Some("ce-administratorship"),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UserGroup {
     pub name: String,
