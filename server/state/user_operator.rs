@@ -14,7 +14,7 @@ use async_trait::async_trait;
 use database::{database::DatabaseId, database_manager::DatabaseManager};
 use resource::constants::server::DEFAULT_USER_NAME;
 use system::concepts::{
-    Credential, DatabasePermission, DatabaseRBACRole, Grantee, ServerPermission, User, UserGroup, UserAdminLevel,
+    Credential, DatabasePermission, DatabaseRBACRole, Grantee, ServerPermission, User, UserAdminLevel, UserGroup,
 };
 use tracing::{Level, event};
 use user::{permission_manager::PermissionManager, user_group_manager::UserGroupManager, user_manager::UserManager};
@@ -92,6 +92,13 @@ pub trait UserOperator: Debug + Send + Sync {
         accessor: &AccessorServerPermissions,
         grantee: &Grantee,
     ) -> Result<HashSet<ServerPermission>, ArcServerStateError>;
+
+    /// User groups are never super admins.
+    async fn is_super_admin(
+        &self,
+        accessor: &AccessorServerPermissions,
+        grantee: &Grantee,
+    ) -> Result<bool, ArcServerStateError>;
 
     async fn grant_server_permission(
         &self,
@@ -506,6 +513,25 @@ impl UserOperator for LocalUserOperator {
     ) -> Result<HashSet<ServerPermission>, ArcServerStateError> {
         accessor.validate_self_or_has_permission(grantee, &ServerPermission::ManagePermissions)?;
         self.list_server_permissions_unrestricted(grantee)
+    }
+
+    async fn is_super_admin(
+        &self,
+        accessor: &AccessorServerPermissions,
+        grantee: &Grantee,
+    ) -> Result<bool, ArcServerStateError> {
+        accessor.validate_self_or_has_permission(grantee, &ServerPermission::ManagePermissions)?;
+        let Grantee::User(user) = grantee else {
+            return Ok(false);
+        };
+        let user_manager = self.get_user_manager().map_err(arc_server_state_err)?;
+        match user_manager.get(&user.name) {
+            Ok(Some((_, _, admin_level))) => Ok(admin_level == UserAdminLevel::SuperAdmin),
+            Ok(None) => Err(arc_server_state_err(LocalServerStateError::UserNotFound {})),
+            Err(typedb_source) => {
+                Err(arc_server_state_err(LocalServerStateError::UserCannotBeRetrieved { typedb_source }))
+            }
+        }
     }
 
     async fn grant_server_permission(

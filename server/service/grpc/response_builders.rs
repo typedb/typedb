@@ -425,6 +425,10 @@ pub(crate) mod permissions {
         typedb_protocol::Database { name }
     }
 
+    pub(crate) fn super_admin_to_proto() -> permissions::Permission {
+        permissions::Permission { permission: Some(permission::Permission::SuperAdmin(permission::SuperAdmin {})) }
+    }
+
     pub(crate) fn server_permission_to_proto(perm: ServerPermission) -> permissions::Permission {
         let p = match perm {
             ServerPermission::ManageUsers => permission::Permission::ManageUsers(permission::ManageUsers {}),

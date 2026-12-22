@@ -1123,6 +1123,10 @@ impl HTTPTypeDBService {
                 let user_manager = service.server_state.users();
                 let mut granted = Vec::new();
 
+                if user_manager.is_super_admin(&server_accessor, &grantee).await.map_err(to_http_error)? {
+                    granted.push(PermissionPayload::SuperAdmin);
+                }
+
                 let server_permissions =
                     user_manager.list_server_permissions(&server_accessor, &grantee).await.map_err(to_http_error)?;
                 granted.extend(server_permissions.into_iter().map(encode_server_permission));
