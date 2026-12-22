@@ -826,3 +826,13 @@ fn err_rbac_unsupported_in_ce() -> ArcServerStateError {
     let description = "Schema-defined RBAC roles are a TypeDB enterprise feature".to_owned();
     arc_server_state_err(LocalServerStateError::NotSupportedByDistribution { description })
 }
+
+/// Super admin is a property of a user, so it can't be granted to or revoked from a group.
+pub fn super_admin_username(grantee: Grantee) -> Result<String, ArcServerStateError> {
+    match grantee {
+        Grantee::User(user) => Ok(user.name),
+        Grantee::UserGroup(_) => {
+            Err(arc_server_state_err(LocalServerStateError::SuperAdminRequiresUserGrantee { grantee }))
+        }
+    }
+}

@@ -86,6 +86,9 @@ impl UserManager {
     }
 
     pub fn modify_administratorship(&self, username: &str, level: UserAdminLevel) -> Result<(), UserUpdateError> {
+        if username == DEFAULT_USER_NAME && level != UserAdminLevel::SuperAdmin {
+            return Err(UserUpdateError::DefaultUserMustRemainSuperAdmin {});
+        }
         if !self.contains(username)? {
             return Err(UserUpdateError::UserNotFound {});
         }

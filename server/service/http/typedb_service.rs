@@ -17,7 +17,7 @@ use diagnostics::metrics::ActionKind;
 use http::StatusCode;
 use options::{QueryOptions, TransactionOptions};
 use resource::constants::common::SECONDS_IN_MINUTE;
-use system::concepts::{Credential, DatabasePermission, Grantee, ServerPermission, User, UserGroup};
+use system::concepts::{Credential, DatabasePermission, Grantee, ServerPermission, User, UserAdminLevel, UserGroup};
 use tokio::{
     sync::{
         RwLock,
@@ -62,7 +62,7 @@ use crate::{
         },
         transaction_service::{TRANSACTION_REQUEST_BUFFER_SIZE, TransactionServiceError},
     },
-    state::ServerState,
+    state::{ServerState, user_operator::super_admin_username},
 };
 
 type TransactionRequestSender = Sender<(TransactionRequest, TransactionResponder)>;
@@ -1039,6 +1039,14 @@ impl HTTPTypeDBService {
                     .map_err(|typedb_source| HttpServiceError::State { typedb_source })?;
                 let user_manager = service.server_state.users();
                 match payload {
+                    PermissionPayload::SuperAdmin => match super_admin_username(grantee) {
+                        Ok(username) => {
+                            user_manager
+                                .modify_administratorship(&server_accessor, &username, UserAdminLevel::SuperAdmin)
+                                .await
+                        }
+                        Err(err) => Err(err),
+                    },
                     PermissionPayload::ManageUsers => {
                         user_manager
                             .grant_server_permission(&server_accessor, grantee, ServerPermission::ManageUsers)
@@ -1152,6 +1160,14 @@ impl HTTPTypeDBService {
                     .map_err(|typedb_source| HttpServiceError::State { typedb_source })?;
                 let user_manager = service.server_state.users();
                 match payload {
+                    PermissionPayload::SuperAdmin => match super_admin_username(grantee) {
+                        Ok(username) => {
+                            user_manager
+                                .modify_administratorship(&server_accessor, &username, UserAdminLevel::Regular)
+                                .await
+                        }
+                        Err(err) => Err(err),
+                    },
                     PermissionPayload::ManageUsers => {
                         user_manager
                             .revoke_server_permission(&server_accessor, grantee, ServerPermission::ManageUsers)

@@ -7,10 +7,25 @@
 use cucumber::gherkin::Step;
 use macro_rules_attribute::apply;
 use params::{BDDPermission, DatabaseRBACRoleParam, HasOrDoesnt, MayError};
-use server::authentication::AccessorServerPermissions;
-use system::concepts::{Grantee, User, UserGroup};
+use server::{
+    authentication::AccessorServerPermissions,
+    error::ArcServerStateError,
+    state::user_operator::{UserOperator, super_admin_username},
+};
+use system::concepts::{Grantee, User, UserAdminLevel, UserGroup};
 
 use crate::{Context, generic_step};
+
+/// Mirrors the gRPC/HTTP services: super admin is granted to a user grantee through their admin level.
+async fn modify_administratorship(
+    users: &dyn UserOperator,
+    accessor: &AccessorServerPermissions,
+    grantee: Grantee,
+    level: UserAdminLevel,
+) -> Result<(), ArcServerStateError> {
+    let username = super_admin_username(grantee)?;
+    users.modify_administratorship(accessor, &username, level).await
+}
 
 #[apply(generic_step)]
 #[step(expr = "user {string} {has_or_doesnt} permission: {permission}")]
@@ -22,6 +37,7 @@ async fn user_has_permission(
 ) {
     let grantee = Grantee::User(User::new(username));
     match &permission {
+        BDDPermission::SuperAdmin => panic!("super-admin is not listed as a permission; check it through behaviour instead"),
         BDDPermission::Server(expected) => {
             let permissions = context
                 .server_state()
@@ -57,6 +73,9 @@ async fn grant_user_permission(
     let server_accessor =
         server_state.users().accessor_server_permissions(&accessor).await.expect("Failed to get server accessor");
     let result = match permission {
+        BDDPermission::SuperAdmin => {
+            modify_administratorship(server_state.users(), &server_accessor, grantee, UserAdminLevel::SuperAdmin).await
+        }
         BDDPermission::Server(perm) => {
             server_state.users().grant_server_permission(&server_accessor, grantee, perm).await
         }
@@ -81,6 +100,9 @@ async fn ungrant_user_permission(
     let server_accessor =
         server_state.users().accessor_server_permissions(&accessor).await.expect("Failed to get server accessor");
     let result = match permission {
+        BDDPermission::SuperAdmin => {
+            modify_administratorship(server_state.users(), &server_accessor, grantee, UserAdminLevel::Regular).await
+        }
         BDDPermission::Server(perm) => {
             server_state.users().revoke_server_permission(&server_accessor, grantee, perm).await
         }
@@ -294,6 +316,9 @@ async fn grant_user_group_permission(
     let server_accessor =
         server_state.users().accessor_server_permissions(&accessor).await.expect("Failed to get server accessor");
     let result = match permission {
+        BDDPermission::SuperAdmin => {
+            modify_administratorship(server_state.users(), &server_accessor, grantee, UserAdminLevel::SuperAdmin).await
+        }
         BDDPermission::Server(perm) => {
             server_state.users().grant_server_permission(&server_accessor, grantee, perm).await
         }

@@ -947,6 +947,7 @@ impl FromStr for WithGiven {
 #[derive(Debug, Clone, PartialEq, Parameter)]
 #[param(name = "permission", regex = r"[a-z0-9_\-\:]+")]
 pub enum BDDPermission {
+    SuperAdmin,
     Server(ServerPermission),
     Database { database: String, permission: DatabasePermission },
 }
@@ -955,6 +956,7 @@ impl FromStr for BDDPermission {
     type Err = String;
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.split_once(':') {
+            None if s == "super-admin" => Ok(BDDPermission::SuperAdmin),
             None => {
                 let permission =
                     ServerPermission::try_from_typeql_label(s).ok_or(format!("Unknown server permission: {s}."))?;

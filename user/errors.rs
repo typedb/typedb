@@ -34,6 +34,7 @@ typedb_error! {
         Unexpected(3, "An unexpected error has occurred in the process of updating a user."),
         UserNotFound(4, "User not found."),
         GetFailed(5, "Failed to check user existence.", typedb_source: UserGetError),
+        DefaultUserMustRemainSuperAdmin(6, "The default user must remain a super admin."),
     }
 }
 

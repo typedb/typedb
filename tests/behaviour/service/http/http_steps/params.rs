@@ -342,6 +342,7 @@ impl FromStr for BDDPermission {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let payload = match s.split_once(':') {
             None => match s {
+                "super-admin" => PermissionPayload::SuperAdmin,
                 "manage-users" => PermissionPayload::ManageUsers,
                 "manage-databases" => PermissionPayload::ManageDatabases,
                 "manage-permissions" => PermissionPayload::ManagePermissions,

@@ -7,7 +7,7 @@
 use std::{pin::Pin, sync::Arc, time::Instant};
 
 use diagnostics::metrics::ActionKind;
-use system::concepts::{DatabasePermission, ServerPermission};
+use system::concepts::{DatabasePermission, ServerPermission, UserAdminLevel};
 use tokio::sync::mpsc::channel;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status, Streaming};
@@ -57,7 +57,7 @@ use crate::{
         },
         transaction_service::TRANSACTION_REQUEST_BUFFER_SIZE,
     },
-    state::ServerState,
+    state::{ServerState, user_operator::super_admin_username},
 };
 
 #[derive(Debug)]
@@ -444,6 +444,14 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
                     .into_status()
                 };
                 match permission_proto.permission {
+                    Some(SuperAdmin(_)) => {
+                        let username = super_admin_username(grantee).map_err(|e| e.into_status())?;
+                        self.server_state
+                            .users()
+                            .modify_administratorship(&server_accessor, &username, UserAdminLevel::SuperAdmin)
+                            .await
+                            .map_err(|e| e.into_status())
+                    }
                     Some(ManageUsers(_)) => self
                         .server_state
                         .users()
@@ -567,6 +575,14 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
                     .into_status()
                 };
                 match permission_proto.permission {
+                    Some(SuperAdmin(_)) => {
+                        let username = super_admin_username(grantee).map_err(|e| e.into_status())?;
+                        self.server_state
+                            .users()
+                            .modify_administratorship(&server_accessor, &username, UserAdminLevel::Regular)
+                            .await
+                            .map_err(|e| e.into_status())
+                    }
                     Some(ManageUsers(_)) => self
                         .server_state
                         .users()

@@ -170,6 +170,7 @@ typedb_error! {
         UserGroupMembersCannotBeListed(42, "Unable to list members of user group '{group_name}'.", typedb_source: UserGroupMemberError, group_name: String),
         UserGroupMembershipCannotBeListed(43, "Unable to list group membership of '{username}'.", typedb_source: UserGroupMemberError, username: String),
         AllDatabasePermissionsCannotBeListed(44, "Unable to list database permissions of '{grantee}'.", typedb_source: PermissionManagementError, grantee: Grantee),
+        SuperAdminRequiresUserGrantee(45, "Super admin can only be granted to or revoked from a user, not '{grantee}'.", grantee: Grantee),
 
         PermissionReadError(100, "An error occurred while reading permissions.", typedb_source: PermissionManagementError),
         PermissionDenied(101, "The user '{accessor}' does not have the required permission '{permission}' to perform this operation.", accessor: String, permission: PermissionRequirement),
@@ -233,7 +234,8 @@ impl ServerStateError for LocalServerStateError {
             | Self::DatabasePermissionCannotBeRevoked { .. }
             | Self::RoleCannotBeGranted { .. }
             | Self::RolesCannotBeListed { .. }
-            | Self::RoleCannotBeRevoked { .. } => InvalidRequest,
+            | Self::RoleCannotBeRevoked { .. }
+            | Self::SuperAdminRequiresUserGrantee { .. } => InvalidRequest,
             Self::NotInitialised { .. } | Self::ConcurrentImportLimitReached { .. } => Unavailable,
         }
     }
@@ -267,7 +269,8 @@ impl ServerStateError for LocalServerStateError {
             Self::UserCannotBeUpdated { typedb_source } => match typedb_source {
                 UserUpdateError::UserDetailNotProvided { .. }
                 | UserUpdateError::IllegalUsername { .. }
-                | UserUpdateError::UserNotFound { .. } => Request,
+                | UserUpdateError::UserNotFound { .. }
+                | UserUpdateError::DefaultUserMustRemainSuperAdmin { .. } => Request,
                 UserUpdateError::GetFailed { typedb_source } => user_get_origin(typedb_source),
                 UserUpdateError::Unexpected { .. } => Internal,
             },
@@ -278,7 +281,7 @@ impl ServerStateError for LocalServerStateError {
                 UserDeleteError::GetFailed { typedb_source } => user_get_origin(typedb_source),
                 UserDeleteError::Unexpected { .. } => Internal,
             },
-            Self::UserGroupNotFound { .. } => Request,
+            Self::UserGroupNotFound { .. } | Self::SuperAdminRequiresUserGrantee { .. } => Request,
             Self::UserGroupCannotBeCreated { typedb_source, .. } => match typedb_source {
                 UserGroupCreateError::IllegalName { .. } | UserGroupCreateError::GroupAlreadyExists { .. } => Request,
                 UserGroupCreateError::GetFailed { typedb_source } => user_group_get_origin(typedb_source),
