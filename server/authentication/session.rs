@@ -15,7 +15,33 @@ use std::{
 use database::database::DatabaseId;
 use system::concepts::{DatabasePermission, DatabaseRBACRole, ServerPermission};
 
-use crate::error::ArcServerStateError;
+use crate::{authentication::Accessor, error::ArcServerStateError};
+
+/// What the token manager holds for each token: it only needs to know whose session it is,
+/// and how to drop whatever the session has cached.
+#[derive(Debug, Clone)]
+pub struct UserSession(Accessor);
+
+impl UserSession {
+    pub fn new(accessor: Accessor) -> Self {
+        Self(accessor)
+    }
+
+    pub fn accessor(&self) -> &Accessor {
+        &self.0
+    }
+
+    pub fn username(&self) -> &str {
+        self.0.username()
+    }
+
+    pub(crate) fn invalidate_caches(&mut self) {
+        match &mut self.0 {
+            Accessor::Permissioned { permissions, .. } => *permissions = Arc::new(UserPermissionCache::new()),
+            Accessor::System | Accessor::SuperAdmin { .. } | Accessor::CeAdmin { .. } => (),
+        }
+    }
+}
 
 #[derive(Debug)]
 pub struct UserServerPermissions {

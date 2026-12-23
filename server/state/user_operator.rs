@@ -23,9 +23,12 @@ use uuid::Uuid;
 use super::TransactionOperator;
 use crate::{
     authentication::{
-        Accessor, AccessorDatabasePermissions, AccessorServerPermissions, UserSession,
+        Accessor, AccessorDatabasePermissions, AccessorServerPermissions,
         credential_verifier::CredentialVerifier,
-        session::{PermissionStalenessChecker, UserDatabasePermissions, UserPermissionCache, UserServerPermissions},
+        session::{
+            PermissionStalenessChecker, UserDatabasePermissions, UserPermissionCache, UserServerPermissions,
+            UserSession,
+        },
         token_manager::TokenManager,
     },
     error::{ArcServerStateError, LocalServerStateError, PermissionRequirement, arc_server_state_err},
