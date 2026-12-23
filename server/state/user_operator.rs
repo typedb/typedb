@@ -405,9 +405,12 @@ impl UserOperator for LocalUserOperator {
             }));
         }
         let user_manager = self.get_user_manager().map_err(arc_server_state_err)?;
-        user_manager
-            .modify_administratorship(username, level)
-            .map_err(|typedb_source| arc_server_state_err(LocalServerStateError::UserCannotBeUpdated { typedb_source }))
+        user_manager.modify_administratorship(username, level).map_err(|typedb_source| {
+            arc_server_state_err(LocalServerStateError::UserCannotBeUpdated { typedb_source })
+        })?;
+        // The admin level is fixed into the Accessor at token creation, so existing sessions must go.
+        self.token_manager.invalidate_user(username).await;
+        Ok(())
     }
 
     async fn delete(&self, accessor: &AccessorServerPermissions, username: &str) -> Result<(), ArcServerStateError> {
