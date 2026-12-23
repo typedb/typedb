@@ -17,7 +17,10 @@ use system::concepts::{
     Credential, DatabasePermission, DatabaseRBACRole, Grantee, ServerPermission, User, UserAdminLevel, UserGroup,
 };
 use tracing::{Level, event};
-use user::{permission_manager::PermissionManager, user_group_manager::UserGroupManager, user_manager::UserManager};
+use user::{
+    errors::UserUpdateError, permission_manager::PermissionManager, user_group_manager::UserGroupManager,
+    user_manager::UserManager,
+};
 use uuid::Uuid;
 
 use super::TransactionOperator;
@@ -73,6 +76,13 @@ pub trait UserOperator: Debug + Send + Sync {
         level: UserAdminLevel,
     ) -> Result<(), ArcServerStateError>;
 
+    async fn revoke_administratorship(
+        &self,
+        accessor: &AccessorServerPermissions,
+        username: &str,
+        level: UserAdminLevel,
+    ) -> Result<(), ArcServerStateError>;
+
     async fn verify_password(&self, username: &str, password: &str) -> Result<UserAdminLevel, ArcServerStateError>;
 
     async fn token_create(&self, username: String, password: String) -> Result<String, ArcServerStateError>;
@@ -96,12 +106,12 @@ pub trait UserOperator: Debug + Send + Sync {
         grantee: &Grantee,
     ) -> Result<HashSet<ServerPermission>, ArcServerStateError>;
 
-    /// User groups are never super admins.
-    async fn is_super_admin(
+    /// User groups are always regular.
+    async fn get_admin_level(
         &self,
         accessor: &AccessorServerPermissions,
         grantee: &Grantee,
-    ) -> Result<bool, ArcServerStateError>;
+    ) -> Result<UserAdminLevel, ArcServerStateError>;
 
     async fn grant_server_permission(
         &self,
@@ -309,6 +319,28 @@ impl LocalUserOperator {
         self.system_managers().map(|managers| managers.permission_manager.clone())
     }
 
+    async fn update_administratorship(
+        &self,
+        accessor: &AccessorServerPermissions,
+        username: &str,
+        update: impl FnOnce(&UserManager) -> Result<(), UserUpdateError>,
+    ) -> Result<(), ArcServerStateError> {
+        if !accessor.is_super_admin() {
+            return Err(arc_server_state_err(LocalServerStateError::PermissionDenied {
+                accessor: accessor.username().to_owned(),
+                permission: PermissionRequirement::SuperAdmin,
+            }));
+        }
+        let user_manager = self.get_user_manager().map_err(arc_server_state_err)?;
+        update(&user_manager).map_err(|typedb_source| {
+            arc_server_state_err(LocalServerStateError::UserCannotBeUpdated { typedb_source })
+        })?;
+        // The admin level is fixed into the Accessor at token creation, so existing sessions must go.
+        self.token_manager.invalidate_user(username).await;
+        self.transaction_operator.close_by_owner(username).await;
+        Ok(())
+    }
+
     fn server_permissions_version(&self) -> u64 {
         self.server_staleness.current_version()
     }
@@ -437,20 +469,25 @@ impl UserOperator for LocalUserOperator {
         username: &str,
         level: UserAdminLevel,
     ) -> Result<(), ArcServerStateError> {
-        if !accessor.is_super_admin() {
-            return Err(arc_server_state_err(LocalServerStateError::PermissionDenied {
-                accessor: accessor.username().to_owned(),
-                permission: PermissionRequirement::SuperAdmin,
-            }));
-        }
-        let user_manager = self.get_user_manager().map_err(arc_server_state_err)?;
-        user_manager.modify_administratorship(username, level).map_err(|typedb_source| {
-            arc_server_state_err(LocalServerStateError::UserCannotBeUpdated { typedb_source })
-        })?;
-        // The admin level is fixed into the Accessor at token creation, so existing sessions must go.
-        self.token_manager.invalidate_user(username).await;
-        self.transaction_operator.close_by_owner(username).await;
-        Ok(())
+        self.update_administratorship(accessor, username, |user_manager| {
+            user_manager.modify_administratorship(username, level)
+        })
+        .await
+    }
+
+    async fn revoke_administratorship(
+        &self,
+        accessor: &AccessorServerPermissions,
+        username: &str,
+        level: UserAdminLevel,
+    ) -> Result<(), ArcServerStateError> {
+        self.update_administratorship(accessor, username, |user_manager| {
+            if user_manager.admin_level(username)? != level {
+                return Err(UserUpdateError::UserDoesNotHaveRevokedAdminLevel {});
+            }
+            user_manager.modify_administratorship(username, UserAdminLevel::Regular)
+        })
+        .await
     }
 
     async fn delete(&self, accessor: &AccessorServerPermissions, username: &str) -> Result<(), ArcServerStateError> {
@@ -552,18 +589,18 @@ impl UserOperator for LocalUserOperator {
         self.list_server_permissions_unrestricted(grantee)
     }
 
-    async fn is_super_admin(
+    async fn get_admin_level(
         &self,
         accessor: &AccessorServerPermissions,
         grantee: &Grantee,
-    ) -> Result<bool, ArcServerStateError> {
+    ) -> Result<UserAdminLevel, ArcServerStateError> {
         accessor.validate_self_or_has_permission(grantee, &ServerPermission::ManagePermissions)?;
         let Grantee::User(user) = grantee else {
-            return Ok(false);
+            return Ok(UserAdminLevel::Regular);
         };
         let user_manager = self.get_user_manager().map_err(arc_server_state_err)?;
         match user_manager.get(&user.name) {
-            Ok(Some((_, _, admin_level))) => Ok(admin_level == UserAdminLevel::SuperAdmin),
+            Ok(Some((_, _, admin_level))) => Ok(admin_level),
             Ok(None) => Err(arc_server_state_err(LocalServerStateError::UserNotFound {})),
             Err(typedb_source) => {
                 Err(arc_server_state_err(LocalServerStateError::UserCannotBeRetrieved { typedb_source }))

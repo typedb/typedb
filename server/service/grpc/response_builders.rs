@@ -429,6 +429,10 @@ pub(crate) mod permissions {
         permissions::Permission { permission: Some(permission::Permission::SuperAdmin(permission::SuperAdmin {})) }
     }
 
+    pub(crate) fn ce_admin_to_proto() -> permissions::Permission {
+        permissions::Permission { permission: Some(permission::Permission::CeAdmin(permission::CeAdmin {})) }
+    }
+
     pub(crate) fn server_permission_to_proto(perm: ServerPermission) -> permissions::Permission {
         let p = match perm {
             ServerPermission::ManageUsers => permission::Permission::ManageUsers(permission::ManageUsers {}),

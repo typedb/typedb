@@ -31,7 +31,7 @@ use ir::translation::literal::FromTypeQLLiteral;
 use itertools::{Either, Itertools};
 use regex::Regex;
 use storage::snapshot::ReadableSnapshot;
-use system::concepts::{DatabasePermission, ServerPermission};
+use system::concepts::{DatabasePermission, ServerPermission, UserAdminLevel};
 use test_utils::assert_matches;
 
 #[derive(Debug, Clone, Parameter)]
@@ -947,7 +947,7 @@ impl FromStr for WithGiven {
 #[derive(Debug, Clone, PartialEq, Parameter)]
 #[param(name = "permission", regex = r"[a-z0-9_\-\:]+")]
 pub enum BDDPermission {
-    SuperAdmin,
+    AdminLevel(UserAdminLevel),
     Server(ServerPermission),
     Database { database: String, permission: DatabasePermission },
 }
@@ -956,7 +956,8 @@ impl FromStr for BDDPermission {
     type Err = String;
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.split_once(':') {
-            None if s == "super-admin" => Ok(BDDPermission::SuperAdmin),
+            None if s == "super-admin" => Ok(BDDPermission::AdminLevel(UserAdminLevel::SuperAdmin)),
+            None if s == "ce-admin" => Ok(BDDPermission::AdminLevel(UserAdminLevel::CeAdmin)),
             None => {
                 let permission =
                     ServerPermission::try_from_typeql_label(s).ok_or(format!("Unknown server permission: {s}."))?;

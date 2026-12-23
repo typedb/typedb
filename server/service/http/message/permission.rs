@@ -20,12 +20,14 @@ from_request_parts_impl!(UserGroupPath { group_name: String });
 ///
 /// Examples:
 ///   `{ "type": "superAdmin" }`
+///   `{ "type": "ceAdmin" }`
 ///   `{ "type": "manageUsers" }`
 ///   `{ "type": "txRead", "database": "social" }`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum PermissionPayload {
     SuperAdmin,
+    CeAdmin,
     ManageUsers,
     ManageDatabases,
     ManagePermissions,

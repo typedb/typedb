@@ -1047,6 +1047,14 @@ impl HTTPTypeDBService {
                         }
                         Err(err) => Err(err),
                     },
+                    PermissionPayload::CeAdmin => match super_admin_username(grantee) {
+                        Ok(username) => {
+                            user_manager
+                                .modify_administratorship(&server_accessor, &username, UserAdminLevel::CeAdmin)
+                                .await
+                        }
+                        Err(err) => Err(err),
+                    },
                     PermissionPayload::ManageUsers => {
                         user_manager
                             .grant_server_permission(&server_accessor, grantee, ServerPermission::ManageUsers)
@@ -1123,8 +1131,10 @@ impl HTTPTypeDBService {
                 let user_manager = service.server_state.users();
                 let mut granted = Vec::new();
 
-                if user_manager.is_super_admin(&server_accessor, &grantee).await.map_err(to_http_error)? {
-                    granted.push(PermissionPayload::SuperAdmin);
+                match user_manager.get_admin_level(&server_accessor, &grantee).await.map_err(to_http_error)? {
+                    UserAdminLevel::SuperAdmin => granted.push(PermissionPayload::SuperAdmin),
+                    UserAdminLevel::CeAdmin => granted.push(PermissionPayload::CeAdmin),
+                    UserAdminLevel::Regular => (),
                 }
 
                 let server_permissions =
@@ -1167,7 +1177,15 @@ impl HTTPTypeDBService {
                     PermissionPayload::SuperAdmin => match super_admin_username(grantee) {
                         Ok(username) => {
                             user_manager
-                                .modify_administratorship(&server_accessor, &username, UserAdminLevel::Regular)
+                                .revoke_administratorship(&server_accessor, &username, UserAdminLevel::SuperAdmin)
+                                .await
+                        }
+                        Err(err) => Err(err),
+                    },
+                    PermissionPayload::CeAdmin => match super_admin_username(grantee) {
+                        Ok(username) => {
+                            user_manager
+                                .revoke_administratorship(&server_accessor, &username, UserAdminLevel::CeAdmin)
                                 .await
                         }
                         Err(err) => Err(err),

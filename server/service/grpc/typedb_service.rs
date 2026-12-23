@@ -39,8 +39,8 @@ use crate::{
                 database::{database_delete_res, database_schema_res, database_type_schema_res},
                 database_manager::{database_all_res, database_contains_res, database_create_res, database_get_res},
                 permissions::{
-                    database_permission_to_proto, list_permissions_res, list_roles_res, manage_permissions_res,
-                    manage_roles_res, server_permission_to_proto, super_admin_to_proto,
+                    ce_admin_to_proto, database_permission_to_proto, list_permissions_res, list_roles_res,
+                    manage_permissions_res, manage_roles_res, server_permission_to_proto, super_admin_to_proto,
                 },
                 server::server_version_res,
                 server_manager::{servers_all_res, servers_get_res},
@@ -452,6 +452,14 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
                             .await
                             .map_err(|e| e.into_status())
                     }
+                    Some(CeAdmin(_)) => {
+                        let username = super_admin_username(grantee).map_err(|e| e.into_status())?;
+                        self.server_state
+                            .users()
+                            .modify_administratorship(&server_accessor, &username, UserAdminLevel::CeAdmin)
+                            .await
+                            .map_err(|e| e.into_status())
+                    }
                     Some(ManageUsers(_)) => self
                         .server_state
                         .users()
@@ -579,7 +587,15 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
                         let username = super_admin_username(grantee).map_err(|e| e.into_status())?;
                         self.server_state
                             .users()
-                            .modify_administratorship(&server_accessor, &username, UserAdminLevel::Regular)
+                            .revoke_administratorship(&server_accessor, &username, UserAdminLevel::SuperAdmin)
+                            .await
+                            .map_err(|e| e.into_status())
+                    }
+                    Some(CeAdmin(_)) => {
+                        let username = super_admin_username(grantee).map_err(|e| e.into_status())?;
+                        self.server_state
+                            .users()
+                            .revoke_administratorship(&server_accessor, &username, UserAdminLevel::CeAdmin)
                             .await
                             .map_err(|e| e.into_status())
                     }
@@ -691,14 +707,16 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
 
                 let mut granted = Vec::new();
 
-                let is_super_admin = self
+                let admin_level = self
                     .server_state
                     .users()
-                    .is_super_admin(&server_accessor, &grantee)
+                    .get_admin_level(&server_accessor, &grantee)
                     .await
                     .map_err(|e| e.into_status())?;
-                if is_super_admin {
-                    granted.push(super_admin_to_proto());
+                match admin_level {
+                    UserAdminLevel::SuperAdmin => granted.push(super_admin_to_proto()),
+                    UserAdminLevel::CeAdmin => granted.push(ce_admin_to_proto()),
+                    UserAdminLevel::Regular => (),
                 }
 
                 let sys_perms = self

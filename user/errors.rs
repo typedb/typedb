@@ -35,6 +35,8 @@ typedb_error! {
         UserNotFound(4, "User not found."),
         GetFailed(5, "Failed to check user existence.", typedb_source: UserGetError),
         DefaultUserMustRemainSuperAdmin(6, "The default user must remain a super admin."),
+        SuperAdminCannotBeGrantedCeAdmin(7, "A super admin cannot be granted ce-admin. Revoke super admin first."),
+        UserDoesNotHaveRevokedAdminLevel(8, "The user does not have the admin level being revoked."),
     }
 }
 

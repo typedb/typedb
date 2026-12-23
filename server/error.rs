@@ -270,7 +270,9 @@ impl ServerStateError for LocalServerStateError {
                 UserUpdateError::UserDetailNotProvided { .. }
                 | UserUpdateError::IllegalUsername { .. }
                 | UserUpdateError::UserNotFound { .. }
-                | UserUpdateError::DefaultUserMustRemainSuperAdmin { .. } => Request,
+                | UserUpdateError::DefaultUserMustRemainSuperAdmin { .. }
+                | UserUpdateError::SuperAdminCannotBeGrantedCeAdmin { .. }
+                | UserUpdateError::UserDoesNotHaveRevokedAdminLevel { .. } => Request,
                 UserUpdateError::GetFailed { typedb_source } => user_get_origin(typedb_source),
                 UserUpdateError::Unexpected { .. } => Internal,
             },

@@ -89,8 +89,9 @@ impl UserManager {
         if username == DEFAULT_USER_NAME && level != UserAdminLevel::SuperAdmin {
             return Err(UserUpdateError::DefaultUserMustRemainSuperAdmin {});
         }
-        if !self.contains(username)? {
-            return Err(UserUpdateError::UserNotFound {});
+        let current_level = self.admin_level(username)?;
+        if level == UserAdminLevel::CeAdmin && current_level == UserAdminLevel::SuperAdmin {
+            return Err(UserUpdateError::SuperAdminCannotBeGrantedCeAdmin {});
         }
         let modify_result = self.transaction_util.write_transaction(|snapshot, txn_managers| {
             user_repository::modify_administratorship(snapshot, &txn_managers, username, level)
@@ -99,6 +100,13 @@ impl UserManager {
             Ok(()) => Ok(()),
             Err(Either::First(SystemDBError::IllegalQueryInput { .. })) => Err(UserUpdateError::IllegalUsername {}),
             Err(Either::First(_) | Either::Second(_)) => Err(UserUpdateError::Unexpected {}),
+        }
+    }
+
+    pub fn admin_level(&self, username: &str) -> Result<UserAdminLevel, UserUpdateError> {
+        match self.get(username)? {
+            Some((_, _, admin_level)) => Ok(admin_level),
+            None => Err(UserUpdateError::UserNotFound {}),
         }
     }
 

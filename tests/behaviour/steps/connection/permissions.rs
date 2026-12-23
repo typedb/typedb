@@ -41,15 +41,17 @@ async fn user_has_permission(
     let server_state = context.server_state();
     let users = server_state.users();
     let grantee = Grantee::User(User::new(username.clone()));
-    let is_super_admin =
-        users.is_super_admin(&AccessorServerPermissions::System, &grantee).await.expect("Failed to check super admin");
-    let accessor = if is_super_admin {
-        Accessor::SuperAdmin { username: username.clone() }
-    } else {
-        Accessor::Permissioned { username: username.clone(), permissions: Arc::new(UserPermissionCache::new()) }
+    let admin_level =
+        users.get_admin_level(&AccessorServerPermissions::System, &grantee).await.expect("Failed to get admin level");
+    let accessor = match admin_level {
+        UserAdminLevel::SuperAdmin => Accessor::SuperAdmin { username: username.clone() },
+        UserAdminLevel::CeAdmin => Accessor::CeAdmin { username: username.clone() },
+        UserAdminLevel::Regular => {
+            Accessor::Permissioned { username: username.clone(), permissions: Arc::new(UserPermissionCache::new()) }
+        }
     };
     let has = match &permission {
-        BDDPermission::SuperAdmin => is_super_admin,
+        BDDPermission::AdminLevel(level) => admin_level == *level,
         BDDPermission::Server(expected) => users
             .accessor_server_permissions(&accessor)
             .await
@@ -84,8 +86,8 @@ async fn grant_user_permission(
     let server_accessor =
         server_state.users().accessor_server_permissions(&accessor).await.expect("Failed to get server accessor");
     let result = match permission {
-        BDDPermission::SuperAdmin => {
-            modify_administratorship(server_state.users(), &server_accessor, grantee, UserAdminLevel::SuperAdmin).await
+        BDDPermission::AdminLevel(level) => {
+            modify_administratorship(server_state.users(), &server_accessor, grantee, level).await
         }
         BDDPermission::Server(perm) => {
             server_state.users().grant_server_permission(&server_accessor, grantee, perm).await
@@ -111,9 +113,10 @@ async fn ungrant_user_permission(
     let server_accessor =
         server_state.users().accessor_server_permissions(&accessor).await.expect("Failed to get server accessor");
     let result = match permission {
-        BDDPermission::SuperAdmin => {
-            modify_administratorship(server_state.users(), &server_accessor, grantee, UserAdminLevel::Regular).await
-        }
+        BDDPermission::AdminLevel(level) => match super_admin_username(grantee) {
+            Ok(username) => server_state.users().revoke_administratorship(&server_accessor, &username, level).await,
+            Err(err) => Err(err),
+        },
         BDDPermission::Server(perm) => {
             server_state.users().revoke_server_permission(&server_accessor, grantee, perm).await
         }
@@ -327,8 +330,8 @@ async fn grant_user_group_permission(
     let server_accessor =
         server_state.users().accessor_server_permissions(&accessor).await.expect("Failed to get server accessor");
     let result = match permission {
-        BDDPermission::SuperAdmin => {
-            modify_administratorship(server_state.users(), &server_accessor, grantee, UserAdminLevel::SuperAdmin).await
+        BDDPermission::AdminLevel(level) => {
+            modify_administratorship(server_state.users(), &server_accessor, grantee, level).await
         }
         BDDPermission::Server(perm) => {
             server_state.users().grant_server_permission(&server_accessor, grantee, perm).await
