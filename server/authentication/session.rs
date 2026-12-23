@@ -6,26 +6,26 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, RwLock},
+    sync::{
+        Arc, RwLock,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use database::database::DatabaseId;
 use system::concepts::{DatabasePermission, DatabaseRBACRole, ServerPermission};
-use user::permission_manager::PermissionStalenessChecker;
 
 use crate::error::ArcServerStateError;
 
 #[derive(Debug)]
 pub struct UserServerPermissions {
     pub(crate) cached_at_version: u64,
-    pub(crate) staleness_checker: Arc<PermissionStalenessChecker>,
     pub(crate) permissions: HashSet<ServerPermission>,
 }
 
 #[derive(Debug)]
 pub struct UserDatabasePermissions {
     pub(crate) cached_at_version: u64,
-    pub(crate) staleness_checker: Arc<PermissionStalenessChecker>,
     pub(crate) permissions: HashSet<DatabasePermission>,
     pub(crate) roles: HashSet<DatabaseRBACRole>,
 }
@@ -43,11 +43,12 @@ impl UserPermissionCache {
 
     pub(crate) fn get_server_permissions(
         &self,
+        current_version: u64,
         or_else: impl FnOnce() -> Result<UserServerPermissions, ArcServerStateError>,
     ) -> Result<Arc<UserServerPermissions>, ArcServerStateError> {
         let read_guard = self.server_permissions.read().expect("ServerPermissions lock was poisoned");
         if let Some(cached_permissions) = &*read_guard {
-            if cached_permissions.staleness_checker.is_not_stale(cached_permissions.cached_at_version) {
+            if cached_permissions.cached_at_version == current_version {
                 return Ok(cached_permissions.clone());
             }
         }
@@ -64,11 +65,12 @@ impl UserPermissionCache {
     pub(crate) fn get_database_permissions(
         &self,
         database: &DatabaseId,
+        current_version: u64,
         or_else: impl FnOnce() -> Result<UserDatabasePermissions, ArcServerStateError>,
     ) -> Result<Arc<UserDatabasePermissions>, ArcServerStateError> {
         let read_guard = self.database_permissions.read().expect("DatabasePermissions lock was poisoned");
         if let Some(cached_permissions) = read_guard.get(database) {
-            if cached_permissions.staleness_checker.is_not_stale(cached_permissions.cached_at_version) {
+            if cached_permissions.cached_at_version == current_version {
                 return Ok(cached_permissions.clone());
             }
         }
@@ -80,5 +82,26 @@ impl UserPermissionCache {
             .expect("DatabasePermissions lock was poisoned")
             .insert(database.clone(), arced_permissions.clone());
         Ok(arced_permissions)
+    }
+}
+
+#[derive(Debug)]
+pub struct PermissionStalenessChecker {
+    version: AtomicU64,
+}
+
+impl PermissionStalenessChecker {
+    pub(crate) fn new() -> Self {
+        Self { version: AtomicU64::new(0) }
+    }
+
+    // Callers must read the version *before* reading permissions from the system DB,
+    // so a concurrent grant/revoke committed in between makes the cached entry stale rather than lost.
+    pub(crate) fn current_version(&self) -> u64 {
+        self.version.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn record_new_version(&self) {
+        self.version.fetch_add(1, Ordering::Release);
     }
 }

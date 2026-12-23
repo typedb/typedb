@@ -7,7 +7,7 @@
 use std::{
     collections::{HashMap, HashSet},
     fmt::Debug,
-    sync::{Arc, OnceLock},
+    sync::{Arc, OnceLock, RwLock},
 };
 
 use async_trait::async_trait;
@@ -25,7 +25,7 @@ use crate::{
     authentication::{
         Accessor, AccessorDatabasePermissions, AccessorServerPermissions, UserSession,
         credential_verifier::CredentialVerifier,
-        session::{UserDatabasePermissions, UserPermissionCache, UserServerPermissions},
+        session::{PermissionStalenessChecker, UserDatabasePermissions, UserPermissionCache, UserServerPermissions},
         token_manager::TokenManager,
     },
     error::{ArcServerStateError, LocalServerStateError, PermissionRequirement, arc_server_state_err},
@@ -249,6 +249,8 @@ pub struct LocalUserOperator {
     token_manager: Arc<TokenManager>,
     system_managers: OnceLock<LateInitSystemManagers>,
     transaction_operator: Arc<dyn TransactionOperator>,
+    server_staleness: PermissionStalenessChecker,
+    database_staleness: RwLock<HashMap<DatabaseId, PermissionStalenessChecker>>,
 }
 
 impl LocalUserOperator {
@@ -257,7 +259,14 @@ impl LocalUserOperator {
         token_manager: Arc<TokenManager>,
         transaction_operator: Arc<dyn TransactionOperator>,
     ) -> Self {
-        Self { database_manager, token_manager, system_managers: OnceLock::new(), transaction_operator }
+        Self {
+            database_manager,
+            token_manager,
+            system_managers: OnceLock::new(),
+            transaction_operator,
+            server_staleness: PermissionStalenessChecker::new(),
+            database_staleness: RwLock::new(HashMap::new()),
+        }
     }
 
     fn system_managers(&self) -> Result<&LateInitSystemManagers, LocalServerStateError> {
@@ -295,6 +304,34 @@ impl LocalUserOperator {
 
     fn get_permission_manager(&self) -> Result<Arc<PermissionManager>, LocalServerStateError> {
         self.system_managers().map(|managers| managers.permission_manager.clone())
+    }
+
+    fn server_permissions_version(&self) -> u64 {
+        self.server_staleness.current_version()
+    }
+
+    fn database_permissions_version(&self, database: &DatabaseId) -> u64 {
+        let read_guard = self.database_staleness.read().expect("Database staleness checker lock was poisoned");
+        if let Some(staleness_checker) = read_guard.get(database) {
+            return staleness_checker.current_version();
+        }
+        drop(read_guard);
+
+        let mut write_guard = self.database_staleness.write().expect("Database staleness checker lock was poisoned");
+        // Re-check for races. It's important everyone has the same checker.
+        write_guard.entry(*database).or_insert_with(PermissionStalenessChecker::new).current_version()
+    }
+
+    fn invalidate_server_permissions(&self) {
+        self.server_staleness.record_new_version();
+    }
+
+    fn invalidate_database_permissions(&self, database: &DatabaseId) {
+        // If no checker exists yet, nothing can have cached permissions for this database.
+        let read_guard = self.database_staleness.read().expect("Database staleness checker lock was poisoned");
+        if let Some(staleness_checker) = read_guard.get(database) {
+            staleness_checker.record_new_version();
+        }
     }
 
     fn resolve_database_for_permissions(&self, database: &str) -> Result<DatabaseId, ArcServerStateError> {
@@ -464,15 +501,12 @@ impl UserOperator for LocalUserOperator {
             Accessor::CeAdmin { username } => Ok(AccessorServerPermissions::CeAdmin { username: username.clone() }),
             Accessor::Permissioned { username, permissions } => {
                 let username = username.clone();
-                let permissions = permissions.get_server_permissions(|| {
+                // Read the version *before* reading permissions, so a concurrent grant/revoke makes the entry stale.
+                let cached_at_version = self.server_permissions_version();
+                let permissions = permissions.get_server_permissions(cached_at_version, || {
                     let grantee = Grantee::User(User::new(accessor.username().to_owned()));
-                    let staleness_checker = self
-                        .get_permission_manager()
-                        .map_err(arc_server_state_err)?
-                        .server_permissions_staleness_checker();
-                    let cached_at_version = staleness_checker.current_version();
                     let permissions = self.list_server_permissions_unrestricted(&grantee)?;
-                    Ok(UserServerPermissions { cached_at_version, staleness_checker, permissions })
+                    Ok(UserServerPermissions { cached_at_version, permissions })
                 })?;
                 Ok(AccessorServerPermissions::Permissioned { username, permissions })
             }
@@ -493,16 +527,13 @@ impl UserOperator for LocalUserOperator {
             Accessor::Permissioned { username, permissions } => {
                 let username = username.clone();
                 let database_id = self.resolve_database_for_permissions(database)?;
-                let permissions = permissions.get_database_permissions(&database_id, || {
+                // Read the version *before* reading permissions, so a concurrent grant/revoke makes the entry stale.
+                let cached_at_version = self.database_permissions_version(&database_id);
+                let permissions = permissions.get_database_permissions(&database_id, cached_at_version, || {
                     let grantee = Grantee::User(User::new(accessor.username().to_owned()));
-                    let staleness_checker = self
-                        .get_permission_manager()
-                        .map_err(arc_server_state_err)?
-                        .database_permissions_staleness_checker(&database_id);
-                    let cached_at_version = staleness_checker.current_version();
                     let permissions = self.list_database_permissions_unrestricted(&grantee, database)?;
                     let roles = self.list_database_roles_unrestricted(&grantee, database)?;
-                    Ok(UserDatabasePermissions { cached_at_version, staleness_checker, permissions, roles })
+                    Ok(UserDatabasePermissions { cached_at_version, permissions, roles })
                 })?;
                 Ok(AccessorDatabasePermissions::Permissioned { username, permissions })
             }
@@ -545,13 +576,15 @@ impl UserOperator for LocalUserOperator {
     ) -> Result<(), ArcServerStateError> {
         accessor.validate_has_permission(&ServerPermission::ManagePermissions)?;
         let permission_manager = self.get_permission_manager().map_err(arc_server_state_err)?;
-        permission_manager.grant_server_permission(&grantee, &permission).map_err(|typedb_source| {
+        let result = permission_manager.grant_server_permission(&grantee, &permission).map_err(|typedb_source| {
             arc_server_state_err(LocalServerStateError::ServerPermissionCannotBeGranted {
                 typedb_source,
                 grantee,
                 permission,
             })
-        })
+        });
+        self.invalidate_server_permissions();
+        result
     }
 
     async fn revoke_server_permission(
@@ -562,13 +595,15 @@ impl UserOperator for LocalUserOperator {
     ) -> Result<(), ArcServerStateError> {
         accessor.validate_has_permission(&ServerPermission::ManagePermissions)?;
         let permission_manager = self.get_permission_manager().map_err(arc_server_state_err)?;
-        permission_manager.revoke_server_permission(&grantee, &permission).map_err(|typedb_source| {
+        let result = permission_manager.revoke_server_permission(&grantee, &permission).map_err(|typedb_source| {
             arc_server_state_err(LocalServerStateError::ServerPermissionCannotBeRevoked {
                 typedb_source,
                 grantee,
                 permission,
             })
-        })
+        });
+        self.invalidate_server_permissions();
+        result
     }
 
     async fn list_database_permissions(
@@ -619,14 +654,18 @@ impl UserOperator for LocalUserOperator {
         accessor.validate_has_permission(&ServerPermission::ManagePermissions)?;
         let database_id = self.resolve_database_for_permissions(database)?;
         let permission_manager = self.get_permission_manager().map_err(arc_server_state_err)?;
-        permission_manager.grant_database_permission(&grantee, &database_id, &permission).map_err(|typedb_source| {
-            arc_server_state_err(LocalServerStateError::DatabasePermissionCannotBeGranted {
-                typedb_source,
-                grantee,
-                database: database.to_owned(),
-                permission,
-            })
-        })
+        let result = permission_manager.grant_database_permission(&grantee, &database_id, &permission).map_err(
+            |typedb_source| {
+                arc_server_state_err(LocalServerStateError::DatabasePermissionCannotBeGranted {
+                    typedb_source,
+                    grantee,
+                    database: database.to_owned(),
+                    permission,
+                })
+            },
+        );
+        self.invalidate_database_permissions(&database_id);
+        result
     }
 
     async fn revoke_database_permission(
@@ -639,14 +678,18 @@ impl UserOperator for LocalUserOperator {
         accessor.validate_has_permission(&ServerPermission::ManagePermissions)?;
         let database_id = self.resolve_database_for_permissions(database)?;
         let permission_manager = self.get_permission_manager().map_err(arc_server_state_err)?;
-        permission_manager.revoke_database_permission(&grantee, &database_id, &permission).map_err(|typedb_source| {
-            arc_server_state_err(LocalServerStateError::DatabasePermissionCannotBeRevoked {
-                typedb_source,
-                grantee,
-                database: database.to_owned(),
-                permission,
-            })
-        })
+        let result = permission_manager.revoke_database_permission(&grantee, &database_id, &permission).map_err(
+            |typedb_source| {
+                arc_server_state_err(LocalServerStateError::DatabasePermissionCannotBeRevoked {
+                    typedb_source,
+                    grantee,
+                    database: database.to_owned(),
+                    permission,
+                })
+            },
+        );
+        self.invalidate_database_permissions(&database_id);
+        result
     }
 
     async fn clean_up_database_permissions(&self, database_id: DatabaseId) {
@@ -656,6 +699,7 @@ impl UserOperator for LocalUserOperator {
             }
             Err(e) => Err(format!("{e:?}")),
         };
+        self.invalidate_database_permissions(&database_id);
         if let Err(err) = result {
             event!(Level::WARN, "Failed to clean up permissions for deleted database {database_id:?}: {err}");
         }
