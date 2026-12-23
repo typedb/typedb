@@ -68,8 +68,11 @@ pub trait DatabaseOperator: Debug + Send + Sync {
         user_operator: &dyn UserOperator,
     ) -> Result<(), ArcServerStateError>;
 
-    async fn spawn_import_service(&self, service: DatabaseImportService)
-    -> Result<JoinHandle<()>, ArcServerStateError>;
+    async fn spawn_import_service(
+        &self,
+        accessor: &AccessorServerPermissions,
+        service: DatabaseImportService,
+    ) -> Result<JoinHandle<()>, ArcServerStateError>;
 
     async fn import_prepare(
         &self,
@@ -319,8 +322,10 @@ impl DatabaseOperator for LocalDatabaseOperator {
 
     async fn spawn_import_service(
         &self,
+        accessor: &AccessorServerPermissions,
         service: DatabaseImportService,
     ) -> Result<JoinHandle<()>, ArcServerStateError> {
+        accessor.validate_has_permission(&ServerPermission::ManageDatabases)?;
         let permit = self.import_permits.clone().try_acquire_owned().map_err(|_| {
             arc_server_state_err(LocalServerStateError::ConcurrentImportLimitReached { limit: MAX_CONCURRENT_IMPORTS })
         })?;

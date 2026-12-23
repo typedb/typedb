@@ -1215,6 +1215,10 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
         request: Request<Streaming<typedb_protocol::database_manager::import::Client>>,
     ) -> Result<Response<Self::databases_importStream>, Status> {
         let origin = ActionOrigin::grpc(request.extensions());
+        let accessor = Accessor::from_extensions(request.extensions())
+            .map_err(|typedb_source| LocalServerStateError::AuthenticationError { typedb_source }.into_status())?;
+        let server_accessor =
+            self.server_state.users().accessor_server_permissions(&accessor).await.map_err(|err| err.into_status())?;
         let request_stream = request.into_inner();
         let (response_sender, response_receiver) = channel(IMPORT_RESPONSE_BUFFER_SIZE);
         let service = DatabaseImportService::new(
@@ -1225,7 +1229,7 @@ impl typedb_protocol::type_db_server::TypeDb for GRPCTypeDBService {
             self.server_state.shutdown_receiver(),
         );
 
-        if let Err(err) = self.server_state.databases().spawn_import_service(service).await {
+        if let Err(err) = self.server_state.databases().spawn_import_service(&server_accessor, service).await {
             let status = err.into_status();
             self.new_action(ActionKind::DatabasesImport, origin).fail(&status);
             return Err(status);
