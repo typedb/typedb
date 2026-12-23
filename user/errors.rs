@@ -89,6 +89,7 @@ typedb_error! {
         UnexpectedDataCommit(2, "An unexpected error occurred during permission management.", typedb_source: DataCommitError),
         UnexpectedNoRowsUpdated(3, "Unexpected: the write-query modified no rows."),
 
+        // We keep RoleNotFound for future/enterprise use.
         RoleNotFound(5, "The referenced role '{role}' was not found in the database '{database}'.", database: String, role: String),
         GranteeNotFound(6, "The grantee '{grantee}' was not found.", grantee: Grantee),
 

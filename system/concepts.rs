@@ -72,7 +72,7 @@ impl UserAdminLevel {
         }
     }
 
-    pub(crate) fn type_to_typeql_value_string(&self) -> Option<&str> {
+    pub(crate) fn to_typeql_label(&self) -> Option<&str> {
         match self {
             Self::Regular => None,
             Self::SuperAdmin => Some("super-administratorship"),
@@ -114,7 +114,7 @@ pub struct DatabaseRBACRole {
 }
 
 impl Grantee {
-    pub(crate) fn type_to_typeql_value_string(&self) -> &str {
+    pub(crate) fn to_typeql_label(&self) -> &str {
         match self {
             Grantee::User(_) => "user",
             Grantee::UserGroup(_) => "user-group",
@@ -204,7 +204,7 @@ pub enum ResolvedGrantee {
 }
 
 impl ResolvedGrantee {
-    pub(crate) fn type_to_typeql_value_string(&self) -> &'static str {
+    pub(crate) fn to_typeql_label(&self) -> &'static str {
         match self {
             Self::User(_) => "user",
             Self::Group(_) => "user-group",

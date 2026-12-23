@@ -26,7 +26,7 @@ use crate::{
         Accessor, AccessorDatabasePermissions, AccessorServerPermissions,
         credential_verifier::CredentialVerifier,
         session::{
-            PermissionStalenessChecker, UserDatabasePermissions, UserPermissionCache, UserServerPermissions,
+            PermissionStalenessVersion, UserDatabasePermissions, UserPermissionCache, UserServerPermissions,
             UserSession,
         },
         token_manager::TokenManager,
@@ -252,8 +252,8 @@ pub struct LocalUserOperator {
     token_manager: Arc<TokenManager>,
     system_managers: OnceLock<LateInitSystemManagers>,
     transaction_operator: Arc<dyn TransactionOperator>,
-    server_staleness: PermissionStalenessChecker,
-    database_staleness: RwLock<HashMap<DatabaseId, PermissionStalenessChecker>>,
+    server_staleness: PermissionStalenessVersion,
+    database_staleness: RwLock<HashMap<DatabaseId, PermissionStalenessVersion>>,
 }
 
 impl LocalUserOperator {
@@ -267,7 +267,7 @@ impl LocalUserOperator {
             token_manager,
             system_managers: OnceLock::new(),
             transaction_operator,
-            server_staleness: PermissionStalenessChecker::new(),
+            server_staleness: PermissionStalenessVersion::new(),
             database_staleness: RwLock::new(HashMap::new()),
         }
     }
@@ -322,7 +322,7 @@ impl LocalUserOperator {
 
         let mut write_guard = self.database_staleness.write().expect("Database staleness checker lock was poisoned");
         // Re-check for races. It's important everyone has the same checker.
-        write_guard.entry(*database).or_insert_with(PermissionStalenessChecker::new).current_version()
+        write_guard.entry(*database).or_insert_with(PermissionStalenessVersion::new).current_version()
     }
 
     fn invalidate_server_permissions(&self) {
@@ -437,7 +437,6 @@ impl UserOperator for LocalUserOperator {
         username: &str,
         level: UserAdminLevel,
     ) -> Result<(), ArcServerStateError> {
-        // TODO: Revise
         if !accessor.is_super_admin() {
             return Err(arc_server_state_err(LocalServerStateError::PermissionDenied {
                 accessor: accessor.username().to_owned(),
@@ -450,6 +449,7 @@ impl UserOperator for LocalUserOperator {
         })?;
         // The admin level is fixed into the Accessor at token creation, so existing sessions must go.
         self.token_manager.invalidate_user(username).await;
+        self.transaction_operator.close_by_owner(username).await;
         Ok(())
     }
 

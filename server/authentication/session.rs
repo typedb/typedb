@@ -112,11 +112,11 @@ impl UserPermissionCache {
 }
 
 #[derive(Debug)]
-pub struct PermissionStalenessChecker {
+pub struct PermissionStalenessVersion {
     version: AtomicU64,
 }
 
-impl PermissionStalenessChecker {
+impl PermissionStalenessVersion {
     pub(crate) fn new() -> Self {
         Self { version: AtomicU64::new(0) }
     }

@@ -163,10 +163,7 @@ impl AccessorServerPermissions {
         grantee: &Grantee,
         permission: &ServerPermission,
     ) -> Result<(), ArcServerStateError> {
-        match grantee {
-            Grantee::User(user) if self.username() == user.name.as_str() => Ok(()),
-            Grantee::User(_) | Grantee::UserGroup(_) => self.validate_has_permission(permission),
-        }
+        if self.is_self(grantee) { Ok(()) } else { self.validate_has_permission(permission) }
     }
 
     pub fn validate_has_permission(&self, permission: &ServerPermission) -> Result<(), ArcServerStateError> {

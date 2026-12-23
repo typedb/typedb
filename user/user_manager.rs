@@ -60,8 +60,8 @@ impl UserManager {
         });
         match create_result {
             Ok(()) => Ok(()),
-            Err(Either::First(_)) => Err(UserCreateError::IllegalUsername {}),
-            Err(Either::Second(_)) => Err(UserCreateError::Unexpected {}),
+            Err(Either::First(SystemDBError::IllegalQueryInput { .. })) => Err(UserCreateError::IllegalUsername {}),
+            Err(Either::First(_) | Either::Second(_)) => Err(UserCreateError::Unexpected {}),
         }
     }
 
@@ -80,8 +80,8 @@ impl UserManager {
         });
         match update_result {
             Ok(()) => Ok(()),
-            Err(Either::First(_)) => Err(UserUpdateError::IllegalUsername {}),
-            Err(Either::Second(_)) => Err(UserUpdateError::Unexpected {}),
+            Err(Either::First(SystemDBError::IllegalQueryInput { .. })) => Err(UserUpdateError::IllegalUsername {}),
+            Err(Either::First(_) | Either::Second(_)) => Err(UserUpdateError::Unexpected {}),
         }
     }
 
@@ -97,8 +97,8 @@ impl UserManager {
         });
         match modify_result {
             Ok(()) => Ok(()),
-            Err(Either::First(_)) => Err(UserUpdateError::IllegalUsername {}),
-            Err(Either::Second(_)) => Err(UserUpdateError::Unexpected {}),
+            Err(Either::First(SystemDBError::IllegalQueryInput { .. })) => Err(UserUpdateError::IllegalUsername {}),
+            Err(Either::First(_) | Either::Second(_)) => Err(UserUpdateError::Unexpected {}),
         }
     }
 
@@ -118,8 +118,8 @@ impl UserManager {
         });
         match delete_result {
             Ok(()) => Ok(()),
-            Err(Either::First(_)) => Err(UserDeleteError::IllegalUsername {}),
-            Err(Either::Second(_)) => Err(UserDeleteError::Unexpected {}),
+            Err(Either::First(SystemDBError::IllegalQueryInput { .. })) => Err(UserDeleteError::IllegalUsername {}),
+            Err(Either::First(_) | Either::Second(_)) => Err(UserDeleteError::Unexpected {}),
         }
     }
 }

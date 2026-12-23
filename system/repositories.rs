@@ -115,11 +115,7 @@ pub mod user_repository {
             SystemDBError, WrittenRowCount, execute_read_query, execute_write_query, given_rows_from,
             is_valid_typeql_value, string_entry,
         },
-        util::{
-            answer_util::get_string,
-            query_util::{execute_read_pipeline, execute_write_pipeline},
-            transaction_util::TransactionManagers,
-        },
+        util::{answer_util::get_string, query_util::execute_read_pipeline, transaction_util::TransactionManagers},
     };
 
     pub const MAX_USERNAME_LENGTH: usize = 255;
@@ -232,8 +228,8 @@ pub mod user_repository {
                 (user: $u, credentials: $p) isa user-credentials;
             "#
         );
-        let (_, snapshot) = execute_write_pipeline(snapshot, txn_managers, &query_string, Some(given_rows));
-        (Ok(()), snapshot)
+        let (result, snapshot) = execute_write_query(snapshot, txn_managers, query_string, given_rows);
+        (result.map(|_| ()), snapshot)
     }
 
     // TODO: support updating user's username
@@ -264,8 +260,8 @@ pub mod user_repository {
                     insert $p has hash == ${V_HASH};
                     "#
                 );
-                let (_, snapshot) = execute_write_pipeline(snapshot, txn_managers, &query_string, Some(given_rows));
-                (Ok(()), snapshot)
+                let (result, snapshot) = execute_write_query(snapshot, txn_managers, query_string, given_rows);
+                (result.map(|_| ()), snapshot)
             }
             None => (Err(SystemDBError::EmptyUpdate {}), snapshot),
         }
@@ -328,7 +324,7 @@ pub mod user_repository {
             return (Err(SystemDBError::IllegalQueryInput {}), snapshot);
         }
         let insert_new_administratorship = level
-            .type_to_typeql_value_string()
+            .to_typeql_label()
             .map(|admin_level_type| format!("insert $_ isa {admin_level_type}, links (admin: $u);"))
             .unwrap_or("".to_owned());
         let query_string = format!(
@@ -403,7 +399,7 @@ pub mod rbac_repository {
     }
 
     fn resolve_grantee_query(grantee: &Grantee) -> Result<(String, GivenRowsSimple), SystemDBError> {
-        let grantee_type = check_valid_value(grantee.type_to_typeql_value_string())?;
+        let grantee_type = grantee.to_typeql_label();
         let grantee_name = check_valid_value(grantee.name_to_typeql_value_string())?;
         let query_string = format!(
             r#"
@@ -457,7 +453,7 @@ pub mod rbac_repository {
         txn_managers: &TransactionManagers,
         grantee: &ResolvedGrantee,
     ) -> Result<HashSet<ServerPermission>, SystemDBError> {
-        let grantee_type = grantee.type_to_typeql_value_string();
+        let grantee_type = grantee.to_typeql_label();
         let given_rows = given_rows_from([(I_EXACT_GRANTEE, grantee_entry(grantee))]);
         let match_extended_grantee_pattern = match_extended_grantee(grantee);
         let query_string = format!(
@@ -483,7 +479,7 @@ pub mod rbac_repository {
         grantee: &ResolvedGrantee,
         database_id: &DatabaseId,
     ) -> Result<HashSet<DatabasePermission>, SystemDBError> {
-        let grantee_type = grantee.type_to_typeql_value_string();
+        let grantee_type = grantee.to_typeql_label();
         let given_rows = given_rows_from([
             (I_EXACT_GRANTEE, grantee_entry(grantee)),
             (V_DATABASE_ID, integer_entry(database_id.as_u64() as i64)),
@@ -512,7 +508,7 @@ pub mod rbac_repository {
         txn_managers: &TransactionManagers,
         grantee: &ResolvedGrantee,
     ) -> Result<Vec<(DatabaseId, DatabasePermission)>, SystemDBError> {
-        let grantee_type = grantee.type_to_typeql_value_string();
+        let grantee_type = grantee.to_typeql_label();
         let given_rows = given_rows_from([(I_EXACT_GRANTEE, grantee_entry(grantee))]);
         let match_extended_grantee_pattern = match_extended_grantee(grantee);
         let query_string = format!(
@@ -547,7 +543,7 @@ pub mod rbac_repository {
         grantee: &ResolvedGrantee,
         database: &DatabaseId,
     ) -> Result<HashSet<DatabaseRBACRole>, SystemDBError> {
-        let grantee_type = grantee.type_to_typeql_value_string();
+        let grantee_type = grantee.to_typeql_label();
         let given_rows = given_rows_from([
             (I_EXACT_GRANTEE, grantee_entry(grantee)),
             (V_DATABASE_ID, integer_entry(database.as_u64() as i64)),
@@ -578,7 +574,7 @@ pub mod rbac_repository {
         granted_permission: &ServerPermission,
     ) -> (Result<WrittenRowCount, SystemDBError>, WriteSnapshot<WALClient>) {
         let permission_type = granted_permission.to_typeql_label();
-        let grantee_type = grantee.type_to_typeql_value_string();
+        let grantee_type = grantee.to_typeql_label();
         let given_rows = given_rows_from([(I_EXACT_GRANTEE, grantee_entry(grantee))]);
         let query_string = format!(
             r#"
@@ -598,7 +594,7 @@ pub mod rbac_repository {
         granted_permission: &DatabasePermission,
     ) -> (Result<WrittenRowCount, SystemDBError>, WriteSnapshot<WALClient>) {
         let permission_type = granted_permission.to_typeql_label();
-        let grantee_type = grantee.type_to_typeql_value_string();
+        let grantee_type = grantee.to_typeql_label();
         let given_rows = given_rows_from([
             (I_EXACT_GRANTEE, grantee_entry(grantee)),
             (V_DATABASE_ID, integer_entry(database.as_u64() as i64)),
@@ -620,7 +616,7 @@ pub mod rbac_repository {
         grantee: &ResolvedGrantee,
         role: &DatabaseRBACRole,
     ) -> (Result<WrittenRowCount, SystemDBError>, WriteSnapshot<WALClient>) {
-        let grantee_type = grantee.type_to_typeql_value_string();
+        let grantee_type = grantee.to_typeql_label();
         let given_rows = given_rows_from([
             (I_EXACT_GRANTEE, grantee_entry(grantee)),
             (V_DATABASE_ID, integer_entry(role.database.as_u64() as i64)),
@@ -669,7 +665,7 @@ pub mod rbac_repository {
         permission: &ServerPermission,
     ) -> (Result<WrittenRowCount, SystemDBError>, WriteSnapshot<WALClient>) {
         let permission_type = permission.to_typeql_label();
-        let grantee_type = grantee.type_to_typeql_value_string();
+        let grantee_type = grantee.to_typeql_label();
         let given_rows = given_rows_from([(I_EXACT_GRANTEE, grantee_entry(grantee))]);
         let query_string = format!(
             r#"
@@ -691,7 +687,7 @@ pub mod rbac_repository {
         permission: &DatabasePermission,
     ) -> (Result<WrittenRowCount, SystemDBError>, WriteSnapshot<WALClient>) {
         let permission_type = permission.to_typeql_label();
-        let grantee_type = grantee.type_to_typeql_value_string();
+        let grantee_type = grantee.to_typeql_label();
         let given_rows = given_rows_from([
             (I_EXACT_GRANTEE, grantee_entry(grantee)),
             (V_DATABASE_ID, integer_entry(database.as_u64() as i64)),
@@ -715,7 +711,7 @@ pub mod rbac_repository {
         grantee: &ResolvedGrantee,
         role: &DatabaseRBACRole,
     ) -> (Result<WrittenRowCount, SystemDBError>, WriteSnapshot<WALClient>) {
-        let grantee_type = grantee.type_to_typeql_value_string();
+        let grantee_type = grantee.to_typeql_label();
         let given_rows = given_rows_from([
             (I_EXACT_GRANTEE, grantee_entry(grantee)),
             (V_DATABASE_ID, integer_entry(role.database.as_u64() as i64)),
