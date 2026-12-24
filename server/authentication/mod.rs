@@ -12,11 +12,17 @@ use axum_extra::{
 };
 use error::typedb_error;
 use http::Extensions;
+use system::concepts::{DatabasePermission, Grantee, ServerPermission};
 use tonic::metadata::MetadataMap;
 
-use crate::state::ServerState;
+use crate::{
+    authentication::session::{UserDatabasePermissions, UserPermissionCache, UserServerPermissions},
+    error::{ArcServerStateError, LocalServerStateError, PermissionRequirement, arc_server_state_err},
+    state::ServerState,
+};
 
 pub(crate) mod credential_verifier;
+pub mod session;
 pub(crate) mod token_manager;
 
 pub const HTTP_AUTHORIZATION_FIELD: &str = "authorization";
@@ -56,28 +62,62 @@ pub(crate) async fn authenticate<T>(
     match extract_parts_authorization_token(parts.clone()).await {
         Some(token) => {
             let accessor =
-                server_state.users().token_get_owner(&token).await.ok_or(AuthenticationError::InvalidToken {})?;
-            parts.extensions.insert(Accessor(accessor));
+                server_state.users().token_get_accessor(&token).await.ok_or(AuthenticationError::InvalidToken {})?;
+            parts.extensions.insert(accessor);
             Ok(http::Request::from_parts(parts, body))
         }
         None => Err(AuthenticationError::MissingToken {}),
     }
 }
 
-#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
-pub struct Accessor(pub String);
+const SYSTEM_ACCESSOR_NAME: &str = "_SYSTEM_ACCESSOR";
+#[derive(Debug)]
+pub enum AccessorPermissions<P> {
+    System,
+    SuperAdmin {
+        username: String,
+    },
+    /// Every permission except ManagePermissions, and never super admin.
+    CeAdmin {
+        username: String,
+    },
+    Permissioned {
+        username: String,
+        permissions: Arc<P>,
+    },
+}
+
+pub type Accessor = AccessorPermissions<UserPermissionCache>;
+pub type AccessorServerPermissions = AccessorPermissions<UserServerPermissions>;
+pub type AccessorDatabasePermissions = AccessorPermissions<UserDatabasePermissions>;
+
+// Manual impl: derive would needlessly require P: Clone.
+impl<P> Clone for AccessorPermissions<P> {
+    fn clone(&self) -> Self {
+        match self {
+            Self::System => Self::System,
+            Self::SuperAdmin { username } => Self::SuperAdmin { username: username.clone() },
+            Self::CeAdmin { username } => Self::CeAdmin { username: username.clone() },
+            Self::Permissioned { username, permissions } => {
+                Self::Permissioned { username: username.clone(), permissions: permissions.clone() }
+            }
+        }
+    }
+}
+
+impl<P> AccessorPermissions<P> {
+    pub fn username(&self) -> &str {
+        match self {
+            Self::System => SYSTEM_ACCESSOR_NAME,
+            Self::SuperAdmin { username } | Self::CeAdmin { username } => username.as_str(),
+            Self::Permissioned { username, .. } => username.as_str(),
+        }
+    }
+}
 
 impl Accessor {
     pub fn from_extensions(extensions: &Extensions) -> Result<Self, AuthenticationError> {
         extensions.get::<Self>().cloned().ok_or_else(|| AuthenticationError::CorruptedAccessor {})
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-
-    pub fn into_string(self) -> String {
-        self.0
     }
 }
 
@@ -88,5 +128,90 @@ typedb_error! {
         MissingToken(2, "Missing token (expected as the authorization bearer)."),
         InvalidToken(3, "Invalid token supplied."),
         CorruptedAccessor(4, "Could not identify the mandatory request's accessor. This might be an authentication bug."),
+    }
+}
+
+impl AccessorServerPermissions {
+    fn is_self(&self, grantee: &Grantee) -> bool {
+        match grantee {
+            Grantee::User(user) => self.username() == user.name.as_str(),
+            Grantee::UserGroup(_) => false,
+        }
+    }
+
+    pub(crate) fn is_super_admin(&self) -> bool {
+        match self {
+            Self::System => true,
+            Self::SuperAdmin { .. } => true,
+            Self::CeAdmin { .. } | Self::Permissioned { .. } => false,
+        }
+    }
+
+    pub(crate) fn validate_self_or_super(&self, grantee: &Grantee) -> Result<(), ArcServerStateError> {
+        if self.is_self(grantee) || self.is_super_admin() {
+            Ok(())
+        } else {
+            Err(arc_server_state_err(LocalServerStateError::PermissionDenied {
+                accessor: self.username().to_owned(),
+                permission: PermissionRequirement::SuperAdmin,
+            }))
+        }
+    }
+
+    pub fn validate_self_or_has_permission(
+        &self,
+        grantee: &Grantee,
+        permission: &ServerPermission,
+    ) -> Result<(), ArcServerStateError> {
+        if self.is_self(grantee) { Ok(()) } else { self.validate_has_permission(permission) }
+    }
+
+    pub fn validate_has_permission(&self, permission: &ServerPermission) -> Result<(), ArcServerStateError> {
+        let has_permission = match self {
+            Self::System => true,
+            Self::SuperAdmin { .. } => true,
+            Self::CeAdmin { .. } => *permission != ServerPermission::ManagePermissions,
+            Self::Permissioned { permissions, .. } => permissions.permissions.contains(&permission),
+        };
+        if has_permission {
+            Ok(())
+        } else {
+            Err(arc_server_state_err(LocalServerStateError::PermissionDenied {
+                accessor: self.username().to_owned(),
+                permission: PermissionRequirement::Server(permission.clone()),
+            }))
+        }
+    }
+}
+
+impl AccessorDatabasePermissions {
+    pub fn validate_has_permission(&self, permission: &DatabasePermission) -> Result<(), ArcServerStateError> {
+        let has_permission = match self {
+            Self::System => true,
+            Self::SuperAdmin { .. } | Self::CeAdmin { .. } => true,
+            Self::Permissioned { permissions, .. } => match permission {
+                DatabasePermission::TransactionRead => {
+                    permissions.permissions.contains(&DatabasePermission::TransactionRead)
+                        || permissions.permissions.contains(&DatabasePermission::TransactionWrite)
+                        || permissions.permissions.contains(&DatabasePermission::TransactionSchema)
+                }
+                DatabasePermission::TransactionWrite => {
+                    permissions.permissions.contains(&DatabasePermission::TransactionWrite)
+                        || permissions.permissions.contains(&DatabasePermission::TransactionSchema)
+                }
+                DatabasePermission::TransactionSchema => {
+                    permissions.permissions.contains(&DatabasePermission::TransactionSchema)
+                }
+                DatabasePermission::ManageRoles => permissions.permissions.contains(&permission),
+            },
+        };
+        if has_permission {
+            Ok(())
+        } else {
+            Err(arc_server_state_err(LocalServerStateError::PermissionDenied {
+                accessor: self.username().to_owned(),
+                permission: PermissionRequirement::Database(permission.clone()),
+            }))
+        }
     }
 }

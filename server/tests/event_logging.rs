@@ -992,7 +992,7 @@ async fn grpc_requests_refused_by_a_transaction_stream_are_logged() {
     assert!(!refused_open.is_success);
     assert!(!refused_open.has_started);
     assert_eq!(refused_open.database_name.as_deref(), Some("another-database"));
-    let closed = event_logger.await_close(opened.transaction_id).await;
+    let closed = event_logger.await_close(opened.transaction_id).await; // Currently fails because the transaction didn't actually open.
     assert_eq!(closed.forced_by, Some(ForcedActionReason::RequestFailure));
 
     assert_eq!(event_logger.events(ActionKind::TransactionClose).len(), 1);

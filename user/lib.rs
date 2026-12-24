@@ -6,4 +6,5 @@
 
 pub mod errors;
 pub mod permission_manager;
+pub mod user_group_manager;
 pub mod user_manager;

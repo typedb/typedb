@@ -54,6 +54,7 @@ pub mod server {
         };
     }
     pub const SYSTEM_FILE_PREFIX: &str = system_file_prefix!();
+    pub const SYSTEM_SCHEMA_VERSION_MARKER: &str = "system-schema-marker-v1_0";
 
     pub const GRPC_CONNECTION_KEEPALIVE: Duration = Duration::from_secs(2 * SECONDS_IN_HOUR);
 

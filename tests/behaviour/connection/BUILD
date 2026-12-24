@@ -16,6 +16,7 @@ rust_test(
     ],
     data = [
         "@typedb_behaviour//connection:database.feature",
+        "@typedb_behaviour//connection:permissions.feature",
         "@typedb_behaviour//connection:transaction.feature"
     ],
     crate_features = ["bazel"],

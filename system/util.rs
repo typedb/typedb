@@ -17,12 +17,20 @@ pub mod transaction_util {
     };
     use function::function_manager::FunctionManager;
     use options::TransactionOptions;
+    use primitive::either::Either;
     use query::query_manager::QueryManager;
     use resource::profile::TransactionProfile;
     use storage::{
         durability_client::WALClient,
-        snapshot::{SchemaSnapshot, WriteSnapshot},
+        snapshot::{ReadSnapshot, SchemaSnapshot, WriteSnapshot},
     };
+
+    pub struct TransactionManagers {
+        pub type_manager: Arc<TypeManager>,
+        pub thing_manager: Arc<ThingManager>,
+        pub function_manager: Arc<FunctionManager>,
+        pub query_manager: Arc<QueryManager>,
+    }
 
     #[derive(Debug)]
     pub struct TransactionUtil {
@@ -36,7 +44,7 @@ pub mod transaction_util {
 
         pub fn schema_transaction<T>(
             &self,
-            fn_: impl Fn(&mut SchemaSnapshot<WALClient>, &TypeManager, &ThingManager, &FunctionManager, &QueryManager) -> T,
+            fn_: impl FnOnce(SchemaSnapshot<WALClient>, TransactionManagers) -> (T, SchemaSnapshot<WALClient>),
         ) -> (TransactionProfile, Result<SchemaCommitIntent<WALClient>, SchemaCommitError>) {
             let TransactionSchema {
                 snapshot,
@@ -48,9 +56,15 @@ pub mod transaction_util {
                 transaction_options,
                 profile,
             } = TransactionSchema::open(self.database.clone(), TransactionOptions::default()).unwrap(); // TODO
-            let mut snapshot: SchemaSnapshot<WALClient> =
+            let txn_managers = TransactionManagers {
+                type_manager: type_manager.clone(),
+                thing_manager: thing_manager.clone(),
+                function_manager: function_manager.clone(),
+                query_manager: query_manager.clone(),
+            };
+            let snapshot =
                 Arc::try_unwrap(snapshot).unwrap_or_else(|_| panic!("Expected unique ownership of snapshot"));
-            let _result = fn_(&mut snapshot, &type_manager, &thing_manager, &function_manager, &query_manager);
+            let (_result, snapshot) = fn_(snapshot, txn_managers);
             let tx = TransactionSchema::from_parts(
                 Arc::new(snapshot),
                 type_manager,
@@ -65,24 +79,26 @@ pub mod transaction_util {
             (profile, result)
         }
 
-        pub fn read_transaction<T>(&self, fn_: impl Fn(TransactionRead<WALClient>) -> T) -> T {
-            let tx: TransactionRead<WALClient> =
-                TransactionRead::open(self.database.clone(), TransactionOptions::default()).unwrap(); // TODO
-            fn_(tx)
+        pub fn read_transaction<T>(
+            &self,
+            fn_: impl FnOnce(Arc<ReadSnapshot<WALClient>>, TransactionManagers) -> T,
+        ) -> T {
+            let TransactionRead {
+                snapshot,
+                type_manager,
+                thing_manager,
+                function_manager,
+                query_manager,
+                database: _database_guard, // Keep the database alive for the duration of the read.
+                ..
+            } = TransactionRead::open(self.database.clone(), TransactionOptions::default()).unwrap(); // TODO
+            fn_(snapshot, TransactionManagers { type_manager, thing_manager, function_manager, query_manager })
         }
 
-        pub fn write_transaction<T>(
+        pub fn write_transaction<T, E>(
             &self,
-            fn_: impl Fn(
-                WriteSnapshot<WALClient>,
-                Arc<TypeManager>,
-                Arc<ThingManager>,
-                Arc<FunctionManager>,
-                Arc<QueryManager>,
-                Arc<Database<WALClient>>,
-                TransactionOptions,
-            ) -> (T, Arc<WriteSnapshot<WALClient>>),
-        ) -> (TransactionProfile, Result<T, DataCommitError>) {
+            fn_: impl FnOnce(WriteSnapshot<WALClient>, TransactionManagers) -> (Result<T, E>, WriteSnapshot<WALClient>),
+        ) -> Result<T, Either<E, DataCommitError>> {
             let TransactionWrite {
                 snapshot,
                 type_manager,
@@ -93,29 +109,32 @@ pub mod transaction_util {
                 transaction_options,
                 profile,
             } = TransactionWrite::open(self.database.clone(), TransactionOptions::default()).unwrap();
-            let (rows, snapshot) = fn_(
-                Arc::try_unwrap(snapshot).unwrap_or_else(|_| panic!("Expected unique ownership of snapshot")),
-                type_manager.clone(),
-                thing_manager.clone(),
-                function_manager.clone(),
-                query_manager.clone(),
-                database.clone(),
-                transaction_options,
-            );
+            let txn_managers = TransactionManagers {
+                type_manager: type_manager.clone(),
+                thing_manager: thing_manager.clone(),
+                function_manager: function_manager.clone(),
+                query_manager: query_manager.clone(),
+            };
+            let snapshot =
+                Arc::try_unwrap(snapshot).unwrap_or_else(|_| panic!("Expected unique ownership of snapshot"));
+            let (result, snapshot) = fn_(snapshot, txn_managers);
+            let fn_return = result.map_err(Either::First)?;
+
             let tx = TransactionWrite::from_parts(
-                snapshot,
+                Arc::new(snapshot),
                 type_manager,
                 thing_manager,
                 function_manager,
                 query_manager,
                 database,
-                TransactionOptions::default(),
+                transaction_options,
                 profile,
             );
             let (mut profile, finalise_result) = tx.finalise();
             let commit_result = finalise_result.and_then(|intent| intent.commit(profile.commit_profile()));
             profile.commit_profile().end();
-            (profile, commit_result.map(|()| rows))
+            commit_result.map_err(Either::Second)?;
+            Ok(fn_return)
         }
     }
 }
@@ -124,86 +143,77 @@ pub mod query_util {
     use std::{collections::HashMap, sync::Arc};
 
     use answer::variable_value::VariableValue;
-    use concept::{thing::thing_manager::ThingManager, type_::type_manager::TypeManager};
-    use database::transaction::TransactionRead;
     use executor::{
         ExecutionInterrupt,
         pipeline::stage::{ExecutionContext, StageIterator},
     };
-    use function::function_manager::FunctionManager;
-    use query::{error::QueryError, given_rows::GivenRowsSimple, query_manager::QueryManager};
-    use storage::{durability_client::WALClient, snapshot::WriteSnapshot};
-    use typeql::query::Pipeline;
+    use query::{error::QueryError, given_rows::GivenRowsSimple};
+    use storage::{
+        durability_client::WALClient,
+        snapshot::{ReadSnapshot, WritableSnapshot},
+    };
+    use typeql::{parse_query, query::Pipeline};
 
-    use crate::util::answer_util::collect_answer;
+    use crate::util::{answer_util::collect_answer, transaction_util::TransactionManagers};
 
-    pub fn execute_read_pipeline(
-        tx: TransactionRead<WALClient>,
-        pipeline: Pipeline,
-        source_query: &str,
-    ) -> (TransactionRead<WALClient>, Result<Vec<HashMap<String, VariableValue<'static>>>, Box<QueryError>>) {
-        let prepared_pipeline = match tx.query_manager.prepare_read_pipeline(
-            tx.snapshot.clone(),
-            &tx.type_manager,
-            tx.thing_manager.clone(),
-            tx.function_manager.clone(),
-            &pipeline,
-            None::<GivenRowsSimple>,
-            source_query,
-            None,
-        ) {
-            Ok(pipeline) => pipeline,
-            Err(err) => return (tx, Err(err)),
-        };
-
-        let named_outputs = prepared_pipeline.rows_positions().unwrap().clone();
-
-        let result_as_batch = match prepared_pipeline.into_rows_iterator(ExecutionInterrupt::new_uninterruptible()) {
-            Ok((iterator, _)) => iterator.collect_owned(),
-            Err((typedb_source, _)) => {
-                return (
-                    tx,
-                    Err(Box::new(QueryError::ReadPipelineExecution {
-                        source_query: source_query.to_string(),
-                        typedb_source,
-                    })),
-                );
-            }
-        };
-
-        match result_as_batch {
-            Ok(batch) => (tx, Ok(collect_answer(batch, named_outputs))),
-            Err(typedb_source) => (
-                tx,
-                Err(Box::new(QueryError::ReadPipelineExecution {
-                    source_query: source_query.to_string(),
-                    typedb_source,
-                })),
-            ),
-        }
+    fn parse_pipeline(source_query: &str) -> Pipeline {
+        parse_query(source_query)
+            .unwrap_or_else(|err| panic!("Unexpected parse error in system database query: {err}\n{source_query}"))
+            .into_structure()
+            .into_pipeline()
     }
 
-    pub fn execute_write_pipeline(
-        snapshot: WriteSnapshot<WALClient>,
-        type_manager: &TypeManager,
-        thing_manager: Arc<ThingManager>,
-        function_manager: Arc<FunctionManager>,
-        query_manager: &QueryManager,
-        pipeline: Pipeline,
+    pub fn execute_read_pipeline(
+        snapshot: Arc<ReadSnapshot<WALClient>>,
+        txn_managers: &TransactionManagers,
         source_query: &str,
-    ) -> (Result<Vec<HashMap<String, VariableValue<'static>>>, Box<QueryError>>, Arc<WriteSnapshot<WALClient>>) {
-        let prepared_pipeline = match query_manager.prepare_write_pipeline(
+        given_rows: Option<GivenRowsSimple>,
+    ) -> Result<Vec<HashMap<String, VariableValue<'static>>>, Box<QueryError>> {
+        let pipeline = parse_pipeline(source_query);
+        let prepared_pipeline = txn_managers.query_manager.prepare_read_pipeline(
             snapshot,
-            type_manager,
-            thing_manager,
-            function_manager,
+            &txn_managers.type_manager,
+            txn_managers.thing_manager.clone(),
+            txn_managers.function_manager.clone(),
             &pipeline,
-            None::<GivenRowsSimple>,
+            given_rows,
+            source_query,
+            None,
+        )?;
+        let named_outputs = prepared_pipeline.rows_positions().unwrap().clone();
+        let to_error = |typedb_source| {
+            Box::new(QueryError::ReadPipelineExecution { source_query: source_query.to_string(), typedb_source })
+        };
+        let batch = match prepared_pipeline.into_rows_iterator(ExecutionInterrupt::new_uninterruptible()) {
+            Ok((iterator, _)) => iterator.collect_owned().map_err(to_error)?,
+            Err((typedb_source, _)) => return Err(to_error(typedb_source)),
+        };
+        Ok(collect_answer(batch, named_outputs))
+    }
+
+    fn unwrap_snapshot<Snapshot: WritableSnapshot>(snapshot: Arc<Snapshot>) -> Snapshot {
+        Arc::try_unwrap(snapshot).unwrap_or_else(|_| panic!("Expected unique ownership of snapshot"))
+    }
+
+    pub fn execute_write_pipeline<Snapshot: WritableSnapshot + 'static>(
+        snapshot: Snapshot,
+        txn_managers: &TransactionManagers,
+        source_query: &str,
+        given_rows: Option<GivenRowsSimple>,
+    ) -> (Result<Vec<HashMap<String, VariableValue<'static>>>, Box<QueryError>>, Snapshot) {
+        let pipeline = parse_pipeline(source_query);
+        let prepared_pipeline = match txn_managers.query_manager.prepare_write_pipeline(
+            snapshot,
+            &txn_managers.type_manager,
+            txn_managers.thing_manager.clone(),
+            txn_managers.function_manager.clone(),
+            &pipeline,
+            given_rows,
             source_query,
             None,
         ) {
             Ok(pipeline) => pipeline,
-            Err((snapshot, err)) => return (Err(err), Arc::new(snapshot)),
+            Err((snapshot, err)) => return (Err(err), snapshot),
         };
 
         let named_outputs = prepared_pipeline.rows_positions().unwrap().clone();
@@ -217,11 +227,12 @@ pub mod query_util {
                             source_query: source_query.to_string(),
                             typedb_source,
                         })),
-                        snapshot,
+                        unwrap_snapshot(snapshot),
                     );
                 }
             };
 
+        let snapshot = unwrap_snapshot(snapshot);
         match result_as_batch {
             Ok(batch) => (Ok(collect_answer(batch, named_outputs)), snapshot),
             Err(typedb_source) => (
@@ -240,11 +251,13 @@ pub mod answer_util {
 
     use answer::variable_value::VariableValue;
     use compiler::VariablePosition;
-    use database::transaction::TransactionRead;
+    use encoding::value::value::Value;
     use executor::batch::Batch;
     use lending_iterator::LendingIterator;
     use resource::profile::StorageCounters;
-    use storage::durability_client::WALClient;
+    use storage::{durability_client::WALClient, snapshot::ReadSnapshot};
+
+    use crate::util::transaction_util::TransactionManagers;
 
     pub fn collect_answer(
         batch: Batch,
@@ -262,15 +275,23 @@ pub mod answer_util {
             .collect::<Vec<HashMap<String, VariableValue<'static>>>>()
     }
 
-    pub fn get_string(tx: &TransactionRead<WALClient>, row: &HashMap<String, VariableValue>, var: &str) -> String {
+    pub fn get_value<'a>(
+        snapshot: &ReadSnapshot<WALClient>,
+        txn_managers: &TransactionManagers,
+        row: &'a HashMap<String, VariableValue>,
+        var: &str,
+    ) -> Value<'a> {
         let var_ = row.get(var).unwrap();
         let attr = var_.as_thing().as_attribute();
-        let attr_ref = attr;
-        let val = attr_ref
-            .get_value(&*tx.snapshot, &tx.thing_manager, StorageCounters::DISABLED)
-            .unwrap()
-            .unwrap_string()
-            .to_string();
-        val
+        attr.get_value(snapshot, &txn_managers.thing_manager, StorageCounters::DISABLED).unwrap()
+    }
+
+    pub fn get_string(
+        snapshot: &ReadSnapshot<WALClient>,
+        txn_managers: &TransactionManagers,
+        row: &HashMap<String, VariableValue>,
+        var: &str,
+    ) -> String {
+        get_value(snapshot, txn_managers, row, var).unwrap_string().to_string()
     }
 }

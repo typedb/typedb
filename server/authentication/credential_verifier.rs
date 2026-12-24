@@ -5,7 +5,7 @@
  */
 use std::sync::Arc;
 
-use system::concepts::Credential;
+use system::concepts::{Credential, UserAdminLevel};
 use user::user_manager::UserManager;
 
 use crate::authentication::AuthenticationError;
@@ -21,11 +21,15 @@ impl CredentialVerifier {
     }
 
     // NOTE: Password verification is an expensive CPU-bound operation!
-    pub(crate) fn verify_password(&self, username: &str, password: &str) -> Result<(), AuthenticationError> {
-        let Ok(Some((_, Credential::PasswordType { password_hash }))) = self.user_manager.get(username) else {
+    pub(crate) fn verify_password(
+        &self,
+        username: &str,
+        password: &str,
+    ) -> Result<UserAdminLevel, AuthenticationError> {
+        let Ok(Some((_, Credential::PasswordType { password_hash }, admin_level))) = self.user_manager.get(username)
+        else {
             return Err(AuthenticationError::InvalidCredential {});
         };
-
-        password_hash.matches(password).then(|| ()).ok_or(AuthenticationError::InvalidCredential {})
+        password_hash.matches(password).then_some(admin_level).ok_or(AuthenticationError::InvalidCredential {})
     }
 }
