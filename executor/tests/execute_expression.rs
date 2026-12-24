@@ -11,6 +11,7 @@ use compiler::annotation::expression::{
     ExpressionCompileError,
     compiled_expression::{ExecutableExpression, ExpressionValueType},
     expression_compiler::ExpressionCompilationContext,
+    instructions::ExpressionEvaluationError,
 };
 use encoding::value::{value::Value, value_type::ValueTypeCategory};
 use executor::read::expression_executor::{ExpressionValue, evaluate_expression};
@@ -233,6 +234,30 @@ fn test_ops_integer_double() {
         let result = evaluate_expression(&expr, HashMap::new(), &params).unwrap();
         assert_eq!(as_value!(result), Value::Double(16.0));
     }
+}
+
+#[test]
+fn test_integer_modulo_is_euclidean() {
+    for (expression, expected) in [("12 % 5", 2), ("-12 % 5", 3), ("12 % -5", 2), ("-12 % -5", 3)] {
+        let (_, expr, params) = compile_expression_via_match(expression, HashMap::new()).unwrap();
+        let result = evaluate_expression(&expr, HashMap::new(), &params).unwrap();
+        assert_eq!(as_value!(result), Value::Integer(expected), "{expression}");
+    }
+}
+
+#[test]
+fn test_integer_modulo_by_zero_errors() {
+    let (_, expr, params) = compile_expression_via_match("12 % 0", HashMap::new()).unwrap();
+    let result = evaluate_expression(&expr, HashMap::new(), &params);
+    assert!(matches!(result, Err(ExpressionEvaluationError::CheckedOperationFailed { .. })));
+}
+
+#[test]
+fn test_integer_modulo_overflow_errors() {
+    // i64::MIN % -1
+    let (_, expr, params) = compile_expression_via_match("(-9223372036854775807 - 1) % -1", HashMap::new()).unwrap();
+    let result = evaluate_expression(&expr, HashMap::new(), &params);
+    assert!(matches!(result, Err(ExpressionEvaluationError::CheckedOperationFailed { .. })));
 }
 
 #[test]
