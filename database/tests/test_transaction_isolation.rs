@@ -11,12 +11,17 @@ use database::{
     query::{execute_schema_query, execute_write_query_in_write},
     transaction::{CommitIntent, DataCommitError, TransactionSchema, TransactionWrite},
 };
-use encoding::graph::thing::vertex_attribute::StringAttributeID;
+use encoding::graph::thing::{edge::ThingEdgeIndexedRelation, vertex_attribute::StringAttributeID};
 use executor::ExecutionInterrupt;
 use options::{QueryOptions, TransactionOptions};
 use query::given_rows::GivenRowsSimple;
+use resource::profile::StorageCounters;
 use storage::{
-    StorageCommitError, durability_client::WALClient, isolation_manager::IsolationConflict, snapshot::SnapshotError,
+    StorageCommitError,
+    durability_client::WALClient,
+    isolation_manager::IsolationConflict,
+    key_range::KeyRange,
+    snapshot::{ReadableSnapshot, SnapshotError},
 };
 use test_utils::{TempDir, init_logging};
 use test_utils_database::create_db;
@@ -564,6 +569,159 @@ fn concurrent_player_links_via_super_and_specialised_sub_role_one_fails() {
 
     let err = get_only_commit_error(try_commit(tx1), try_commit(tx2));
     assert_eq!(get_isolation_conflict(&err), &IsolationConflict::ExclusiveLock);
+}
+
+////////////////////////////////////////
+// Concurrent relation index updates  //
+////////////////////////////////////////
+
+// `casting` has a relation index, as all of its roles have the default cardinality of 0..1
+const INDEXED_CASTING_SCHEMA: &str = r#"define
+    entity movie, owns id @key, plays casting:movie;
+    entity person, owns id @key, plays casting:actor;
+    entity character, owns id @key, plays casting:character;
+    relation casting, relates movie, relates actor, relates character, owns id @key;
+    attribute id, value integer;
+"#;
+
+fn count_relation_index_entries(database: Arc<Database<WALClient>>) -> usize {
+    let tx = open_write(database);
+    let range =
+        KeyRange::new_within(ThingEdgeIndexedRelation::prefix(), ThingEdgeIndexedRelation::FIXED_WIDTH_ENCODING);
+    let entries = tx.snapshot.iterate_range(&range, StorageCounters::DISABLED).collect_cloned_vec(|_, _| ()).unwrap();
+    tx.close();
+    entries.len()
+}
+
+#[test]
+fn concurrent_links_to_different_roles_of_indexed_relation_one_fails() {
+    // The roles are different, so the cardinality commit locks don't overlap. But neither transaction sees the player
+    // added by the other one, so if both committed, the index would have no entry for the (actor, character) pair.
+    let (_tmp, database) = create_reset_database();
+    commit_schema(database.clone(), INDEXED_CASTING_SCHEMA);
+    commit_write_query(
+        database.clone(),
+        r#"insert
+            $m isa movie, has id 1;
+            $p isa person, has id 2;
+            $c isa character, has id 3;
+            $r isa casting, links (movie: $m), has id 100;
+        "#,
+    );
+    let link_actor = r#"match $r isa casting, has id 100; $p isa person, has id 2; insert $r links (actor: $p);"#;
+    let link_character =
+        r#"match $r isa casting, has id 100; $c isa character, has id 3; insert $r links (character: $c);"#;
+
+    let mut tx1 = open_write(database.clone());
+    let mut tx2 = open_write(database.clone());
+    tx1 = run_write(tx1, link_actor);
+    tx2 = run_write(tx2, link_character);
+
+    try_commit(tx1).expect("tx1 commit");
+    let err = try_commit(tx2).expect_err("tx2 commit");
+    assert_eq!(get_isolation_conflict(&err), &IsolationConflict::ExclusiveLock);
+
+    // after a retry, the index has each pair of the three players, in both directions
+    commit_write_query(database.clone(), link_character);
+    assert_eq!(count_relation_index_entries(database), 6);
+}
+
+#[test]
+fn concurrent_link_and_unlink_of_different_roles_of_indexed_relation_one_fails() {
+    // If both committed, the index would keep an entry for the (actor, character) pair without the actor being linked.
+    let (_tmp, database) = create_reset_database();
+    commit_schema(database.clone(), INDEXED_CASTING_SCHEMA);
+    commit_write_query(
+        database.clone(),
+        r#"insert
+            $m isa movie, has id 1;
+            $p isa person, has id 2;
+            $c isa character, has id 3;
+            $r isa casting, links (movie: $m, actor: $p), has id 100;
+        "#,
+    );
+    let unlink_actor = r#"match $r isa casting, has id 100, links (actor: $p); delete links ($p) of $r;"#;
+    let link_character =
+        r#"match $r isa casting, has id 100; $c isa character, has id 3; insert $r links (character: $c);"#;
+
+    let mut tx1 = open_write(database.clone());
+    let mut tx2 = open_write(database.clone());
+    tx1 = run_write(tx1, unlink_actor);
+    tx2 = run_write(tx2, link_character);
+
+    try_commit(tx1).expect("tx1 commit");
+    let err = try_commit(tx2).expect_err("tx2 commit");
+    assert_eq!(get_isolation_conflict(&err), &IsolationConflict::ExclusiveLock);
+
+    // after a retry, the index only has the (movie, character) pair, in both directions
+    commit_write_query(database.clone(), link_character);
+    assert_eq!(count_relation_index_entries(database), 2);
+}
+
+#[test]
+fn concurrent_links_to_different_indexed_relations_both_succeed() {
+    let (_tmp, database) = create_reset_database();
+    commit_schema(database.clone(), INDEXED_CASTING_SCHEMA);
+    commit_write_query(
+        database.clone(),
+        r#"insert
+            $m1 isa movie, has id 1;
+            $m2 isa movie, has id 2;
+            $p isa person, has id 3;
+            $c isa character, has id 4;
+            $r1 isa casting, links (movie: $m1), has id 100;
+            $r2 isa casting, links (movie: $m2), has id 200;
+        "#,
+    );
+
+    let mut tx1 = open_write(database.clone());
+    let mut tx2 = open_write(database.clone());
+    tx1 = run_write(tx1, r#"match $r isa casting, has id 100; $p isa person, has id 3; insert $r links (actor: $p);"#);
+    tx2 = run_write(
+        tx2,
+        r#"match $r isa casting, has id 200; $c isa character, has id 4; insert $r links (character: $c);"#,
+    );
+
+    try_commit(tx1).expect("tx1 commit");
+    try_commit(tx2).expect("tx2 commit");
+    assert_eq!(count_relation_index_entries(database), 4);
+}
+
+#[test]
+fn concurrent_links_to_different_roles_of_relation_without_index_both_succeed() {
+    // An unlimited role disables the relation index, so there is nothing to keep consistent between the roles
+    let (_tmp, database) = create_reset_database();
+    commit_schema(
+        database.clone(),
+        r#"define
+            entity movie, owns id @key, plays casting:movie;
+            entity person, owns id @key, plays casting:actor;
+            entity character, owns id @key, plays casting:character;
+            relation casting, relates movie, relates actor @card(0..), relates character, owns id @key;
+            attribute id, value integer;
+        "#,
+    );
+    commit_write_query(
+        database.clone(),
+        r#"insert
+            $m isa movie, has id 1;
+            $p isa person, has id 2;
+            $c isa character, has id 3;
+            $r isa casting, links (movie: $m), has id 100;
+        "#,
+    );
+
+    let mut tx1 = open_write(database.clone());
+    let mut tx2 = open_write(database.clone());
+    tx1 = run_write(tx1, r#"match $r isa casting, has id 100; $p isa person, has id 2; insert $r links (actor: $p);"#);
+    tx2 = run_write(
+        tx2,
+        r#"match $r isa casting, has id 100; $c isa character, has id 3; insert $r links (character: $c);"#,
+    );
+
+    try_commit(tx1).expect("tx1 commit");
+    try_commit(tx2).expect("tx2 commit");
+    assert_eq!(count_relation_index_entries(database), 0);
 }
 
 ////////////////////////////////////////////////

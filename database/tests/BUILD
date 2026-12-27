@@ -171,6 +171,7 @@ rust_test(
         "//encoding",
         "//executor",
         "//query",
+        "//resource",
         "//storage",
 
         ":test_utils_database",

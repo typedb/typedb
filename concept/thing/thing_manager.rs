@@ -2253,7 +2253,8 @@ impl ThingManager {
         let role_type = RoleType::build_from_type_id(role_player.role_id());
 
         self.add_exclusive_lock_for_plays_cardinality_constraint(snapshot, &player, role_type)?;
-        self.add_exclusive_lock_for_relates_cardinality_constraint(snapshot, &relation, role_type)
+        self.add_exclusive_lock_for_relates_cardinality_constraint(snapshot, &relation, role_type)?;
+        self.add_exclusive_lock_for_relation_index(snapshot, &relation)
     }
 
     fn collect_cleanup_intervals(snapshot: &impl ReadableSnapshot) -> CleanupIntervals {
@@ -2369,6 +2370,25 @@ impl ThingManager {
             );
             snapshot.exclusive_lock_add(lock_key);
         }
+        Ok(())
+    }
+
+    /// The index holds an entry for each pair of players in a relation, and a transaction only writes the pairs it can see
+    /// in its own snapshot. Concurrent changes to the links of the same relation, even through different roles, would
+    /// leave the index without the pairs between their players, or with pairs to a player that was removed.
+    fn add_exclusive_lock_for_relation_index(
+        &self,
+        snapshot: &mut impl WritableSnapshot,
+        relation: &Relation,
+    ) -> Result<(), Box<ConceptReadError>> {
+        if ObjectOrigin::of(snapshot, relation).is_this_transaction()
+            || !relation.type_().relation_index_available(snapshot, self.type_manager())?
+        {
+            return Ok(());
+        }
+        let lock_key =
+            concat_bytes([&Prefix::EdgeLinksIndex.prefix_id().to_bytes(), &*relation.vertex().to_bytes()].into_iter());
+        snapshot.exclusive_lock_add(lock_key);
         Ok(())
     }
 
