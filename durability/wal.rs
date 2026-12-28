@@ -143,22 +143,22 @@ impl DurabilityService for WAL {
         bytes: &[u8],
     ) -> Result<DurabilitySequenceNumber, DurabilityServiceError> {
         debug_assert!(self.registered_types.contains_key(&record_type));
+        let compressed_bytes = compress(bytes)?;
         let mut files = self.files.write().unwrap();
         let sequence_number = self.increment();
         debug!("Writing unsequenced record with {sequence_number}");
-        let raw_record = RawRecord { sequence_number, record_type, bytes: Cow::Borrowed(bytes) };
-        files.write_record(raw_record)?;
+        files.write_record(sequence_number, record_type, &compressed_bytes)?;
         self.metrics.record_bytes_written(bytes.len() as u64);
         Ok(sequence_number)
     }
 
     fn unsequenced_write(&self, record_type: DurabilityRecordType, bytes: &[u8]) -> Result<(), DurabilityServiceError> {
         debug_assert!(self.registered_types.contains_key(&record_type));
+        let compressed_bytes = compress(bytes)?;
         let mut files = self.files.write().unwrap();
         let sequence_number = self.previous();
         debug!("Writing unsequenced record with {sequence_number}");
-        let raw_record = RawRecord { sequence_number, record_type, bytes: Cow::Borrowed(bytes) };
-        files.write_record(raw_record)?;
+        files.write_record(sequence_number, record_type, &compressed_bytes)?;
         self.metrics.record_bytes_written(bytes.len() as u64);
         Ok(())
     }
@@ -308,31 +308,22 @@ impl Files {
         Ok(())
     }
 
-    fn write_record(&mut self, record: RawRecord<'_>) -> Result<(), DurabilityServiceError> {
+    fn write_record(
+        &mut self,
+        sequence_number: DurabilitySequenceNumber,
+        record_type: DurabilityRecordType,
+        compressed_bytes: &[u8],
+    ) -> Result<(), DurabilityServiceError> {
         if self.files.is_empty() || self.files.last().unwrap().len >= MAX_WAL_FILE_SIZE {
-            self.open_new_file_at(record.sequence_number)?;
+            self.open_new_file_at(sequence_number)?;
         }
 
-        let mut compressed_bytes = Vec::new();
-        let mut encoder = lz4::EncoderBuilder::new()
-            .build(&mut compressed_bytes)
-            .map_err(|err| WALError::Compression { source: Arc::new(err) })?;
-        encoder.write_all(&record.bytes).map_err(|err| WALError::Compression { source: Arc::new(err) })?;
-        encoder.finish().1.map_err(|err| WALError::Compression { source: Arc::new(err) })?;
-
         let writer = self.writer.as_mut().unwrap();
-        write_header(
-            writer,
-            RecordHeader {
-                sequence_number: record.sequence_number,
-                len: compressed_bytes.len() as u64,
-                record_type: record.record_type,
-            },
-        )?;
+        write_header(writer, RecordHeader { sequence_number, len: compressed_bytes.len() as u64, record_type })?;
 
         fail_point!(WAL_RECORD_ONLY_HEADER);
 
-        writer.write_all(&compressed_bytes)?;
+        writer.write_all(compressed_bytes)?;
         fail_point!(WAL_RECORD_UNFLUSHED);
         writer.flush()?;
 
@@ -341,9 +332,9 @@ impl Files {
     }
 
     pub(crate) fn sync_all(&mut self) -> Result<(), DurabilityServiceError> {
-        self.files
-            .last_mut()
-            .expect("Expected at least one file")
+        // nothing has been written yet
+        let Some(last_file) = self.files.last_mut() else { return Ok(()) };
+        last_file
             .writer()
             .expect("Expected file writer on sync all")
             .get_mut()
@@ -396,6 +387,16 @@ impl Files {
         self.writer = writer;
         Ok(())
     }
+}
+
+fn compress(bytes: &[u8]) -> Result<Vec<u8>, DurabilityServiceError> {
+    let mut compressed_bytes = Vec::new();
+    let mut encoder = lz4::EncoderBuilder::new()
+        .build(&mut compressed_bytes)
+        .map_err(|err| WALError::Compression { source: Arc::new(err) })?;
+    encoder.write_all(bytes).map_err(|err| WALError::Compression { source: Arc::new(err) })?;
+    encoder.finish().1.map_err(|err| WALError::Compression { source: Arc::new(err) })?;
+    Ok(compressed_bytes)
 }
 
 fn write_header(file: &mut BufWriter<StdFile>, header: RecordHeader) -> io::Result<()> {
@@ -864,6 +865,13 @@ mod test {
 
         let read_record = TestRecord::new(&bytes);
         assert_eq!(record, read_record);
+    }
+
+    #[test]
+    fn test_wal_sync_before_any_write() {
+        let directory = TempDir::new("wal-test").unwrap();
+        let wal = create_wal(&directory);
+        wal.request_sync(true).recv_timeout(std::time::Duration::from_secs(10)).expect("sync acknowledged");
     }
 
     #[test]

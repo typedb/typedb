@@ -22,10 +22,7 @@ use tokio::sync::{
 use tokio_stream::StreamExt;
 use tonic::{Status, Streaming};
 use tracing::{Level, event};
-use typedb_protocol::{
-    database_manager::import::{Client as ProtocolClient, Server as ProtocolServer},
-    migration::Item as MigrationItemProto,
-};
+use typedb_protocol::database_manager::import::{Client as ProtocolClient, Server as ProtocolServer};
 
 use crate::{
     error::LocalServerStateError,
@@ -36,7 +33,7 @@ use crate::{
             response_builders::database_manager::database_import_res_done,
         },
         import_service::DatabaseImportServiceError,
-        migration::item::decode_item,
+        migration::item::BinaryProtoItem,
     },
     state::ServerState,
 };
@@ -50,11 +47,11 @@ type ResponseSender = Sender<Result<ProtocolServer, Status>>;
 struct ActiveImport {
     name: String,
     started: Instant,
-    importer: DatabaseImporterHandle,
+    importer: DatabaseImporterHandle<BinaryProtoItem>,
 }
 
 impl ActiveImport {
-    fn new(name: String, importer: DatabaseImporterHandle) -> Self {
+    fn new(name: String, importer: DatabaseImporterHandle<BinaryProtoItem>) -> Self {
         Self { name, started: Instant::now(), importer }
     }
 }
@@ -264,13 +261,15 @@ impl DatabaseImportService {
         Ok(Continue(()))
     }
 
-    async fn handle_items(
-        &mut self,
-        items: Vec<MigrationItemProto>,
-    ) -> Result<ControlFlow<(), ()>, DatabaseImportServiceError> {
+    async fn handle_items(&mut self, items: Vec<Vec<u8>>) -> Result<ControlFlow<(), ()>, DatabaseImportServiceError> {
         let active_import = self.active_import.as_mut().ok_or(DatabaseImportServiceError::ImportNotInitialised {})?;
+        let items = items
+            .into_iter()
+            .map(BinaryProtoItem::new)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|typedb_source| DatabaseImportServiceError::ItemDecode { typedb_source })?;
         self.stop_signals
-            .unless_stopped(active_import.importer.send_batch(items.into_iter().map(decode_item)))
+            .unless_stopped(active_import.importer.send_batch(items))
             .await?
             .map_err(|typedb_source| DatabaseImportServiceError::DatabaseImport { typedb_source })?;
 
@@ -316,7 +315,7 @@ impl DatabaseImportService {
     }
 
     async fn do_close(&mut self) -> bool {
-        let Some(ActiveImport { name, started, importer }) = self.active_import.take() else {
+        let Some(ActiveImport { name, started, importer, .. }) = self.active_import.take() else {
             return false;
         };
         if let Ok(total_items) = importer.abort().await {

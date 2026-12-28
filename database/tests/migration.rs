@@ -9,7 +9,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-use concept::thing::thing_manager::ConceptPersistenceGuarantees;
+use concept::thing::{attribute::Attribute, thing_manager::ConceptPersistenceGuarantees};
 use concurrency::{TokioTaskSpawner, TokioTaskTracker};
 use database::{
     Database,
@@ -22,8 +22,9 @@ use database::{
             ImportingDatabaseHandle, open_import_schema_transaction, open_import_write_transaction,
         },
         item::{
-            AttributeItem, AttributeReferencedByValue, EntityItem, Guarantees, ItemOrder, LabelScopedId, MigrationItem,
-            OwnedAttribute, Player, RelationItem, Role,
+            AttributeItem, AttributeReferencedByValue, DecodableItem, EntityItem, Guarantees, ItemKind, ItemOrder,
+            LabelCache, LabelScopedId, MigrationItem, OwnedAttribute, Player, RelationItem, Role,
+            estimated_object_write_bytes,
         },
     },
     transaction::{
@@ -34,7 +35,9 @@ use database::{
 use encoding::value::{label::Label, value::Value};
 use options::TransactionOptions;
 use resource::profile::CommitProfile;
-use storage::{StorageCommitError, durability_client::WALClient, isolation_manager::IsolationConflict};
+use storage::{
+    StorageCommitError, durability_client::WALClient, isolation_manager::IsolationConflict, keyspace::CompactionHandle,
+};
 use test_utils::{create_tmp_dir, init_logging};
 use test_utils_database::manager;
 use tokio::sync::watch;
@@ -73,6 +76,14 @@ impl ImportingDatabaseHandle for TestImportingDatabaseHandle {
 
     fn commit_data(&self, intent: DataCommitIntent<WALClient>) -> Result<(), MigrationOperationError> {
         intent.commit(&mut CommitProfile::disabled()).map_err(|error| Arc::new(error) as _)
+    }
+
+    fn enable_bulk_loading(&self) -> Result<(), MigrationOperationError> {
+        self.staged_database.enable_bulk_loading().map_err(|error| Arc::new(error) as _)
+    }
+
+    fn finish_bulk_loading(&self) -> Result<CompactionHandle, MigrationOperationError> {
+        self.staged_database.finish_bulk_loading().map_err(|error| Arc::new(error) as _)
     }
 
     fn try_unwrap(self: Arc<Self>) -> Result<Box<dyn ImportingDatabaseHandle>, Arc<dyn ImportingDatabaseHandle>> {
@@ -125,6 +136,14 @@ impl ImportingDatabaseHandle for RejectingCommitsHandle {
         }
     }
 
+    fn enable_bulk_loading(&self) -> Result<(), MigrationOperationError> {
+        self.inner.enable_bulk_loading()
+    }
+
+    fn finish_bulk_loading(&self) -> Result<CompactionHandle, MigrationOperationError> {
+        self.inner.finish_bulk_loading()
+    }
+
     fn try_unwrap(self: Arc<Self>) -> Result<Box<dyn ImportingDatabaseHandle>, Arc<dyn ImportingDatabaseHandle>> {
         Arc::try_unwrap(self).map(|this| Box::new(this) as _).map_err(|this| this as _)
     }
@@ -165,6 +184,14 @@ impl ImportingDatabaseHandle for CountingCommitsHandle {
         self.inner.commit_data(intent)
     }
 
+    fn enable_bulk_loading(&self) -> Result<(), MigrationOperationError> {
+        self.inner.enable_bulk_loading()
+    }
+
+    fn finish_bulk_loading(&self) -> Result<CompactionHandle, MigrationOperationError> {
+        self.inner.finish_bulk_loading()
+    }
+
     fn try_unwrap(self: Arc<Self>) -> Result<Box<dyn ImportingDatabaseHandle>, Arc<dyn ImportingDatabaseHandle>> {
         Arc::try_unwrap(self).map(|this| Box::new(this) as _).map_err(|this| this as _)
     }
@@ -189,7 +216,7 @@ fn importer_with_rejected_commits(
     database_manager: &Arc<DatabaseManager>,
     name: &str,
     rejections: usize,
-) -> (DatabaseImporterHandle, Arc<AtomicUsize>) {
+) -> (DatabaseImporterHandle<DecodedItem>, Arc<AtomicUsize>) {
     let rejections_left = Arc::new(AtomicUsize::new(rejections));
     let handle = RejectingCommitsHandle {
         inner: test_importing_database(database_manager, name),
@@ -210,15 +237,18 @@ fn task_spawner() -> TokioTaskSpawner {
     TokioTaskTracker::new(shutdown_receiver).get_spawner()
 }
 
-fn importer(database_manager: &Arc<DatabaseManager>, name: &str) -> DatabaseImporterHandle {
+fn importer<Source: DecodableItem>(
+    database_manager: &Arc<DatabaseManager>,
+    name: &str,
+) -> DatabaseImporterHandle<Source> {
     importer_with_spawner(database_manager, name, &task_spawner())
 }
 
-fn importer_with_spawner(
+fn importer_with_spawner<Source: DecodableItem>(
     database_manager: &Arc<DatabaseManager>,
     name: &str,
     task_spawner: &TokioTaskSpawner,
-) -> DatabaseImporterHandle {
+) -> DatabaseImporterHandle<Source> {
     let scratch_directory = database_manager.import_directory().to_owned();
     DatabaseImporter::start(
         importing_database(database_manager, name),
@@ -227,11 +257,11 @@ fn importer_with_spawner(
     )
 }
 
-async fn importer_with_schema(
+async fn importer_with_schema<Source: DecodableItem>(
     database_manager: &Arc<DatabaseManager>,
     name: &str,
     schema: &str,
-) -> DatabaseImporterHandle {
+) -> DatabaseImporterHandle<Source> {
     let mut importer = importer(database_manager, name);
     importer.send_schema(schema.to_owned()).await.expect("schema");
     importer
@@ -270,29 +300,29 @@ fn source_items() -> Vec<MigrationItem> {
     vec![
         MigrationItem::Attribute(AttributeItem {
             globally_unique_id: alice.clone(),
-            label: Label::build("name", None),
+            label: Arc::new(Label::build("name", None)),
             value: Value::String("Alice".into()),
         }),
         MigrationItem::Attribute(AttributeItem {
             globally_unique_id: bob.clone(),
-            label: Label::build("name", None),
+            label: Arc::new(Label::build("name", None)),
             value: Value::String("Bob".into()),
         }),
         MigrationItem::Entity(EntityItem {
             globally_unique_id: "p1".to_owned(),
-            label: Label::build("person", None),
+            label: Arc::new(Label::build("person", None)),
             label_scoped_id: None,
             attributes: vec![OwnedAttribute::by_id(alice)],
         }),
         MigrationItem::Entity(EntityItem {
             globally_unique_id: "p2".to_owned(),
-            label: Label::build("person", None),
+            label: Arc::new(Label::build("person", None)),
             label_scoped_id: None,
             attributes: vec![OwnedAttribute::by_id(bob)],
         }),
         MigrationItem::Relation(RelationItem {
             globally_unique_id: "f1".to_owned(),
-            label: Label::build("friendship", None),
+            label: Arc::new(Label::build("friendship", None)),
             label_scoped_id: None,
             attributes: vec![],
             roles: vec![friends(["p1", "p2"])],
@@ -309,8 +339,59 @@ fn source_items() -> Vec<MigrationItem> {
 
 fn friends<const N: usize>(ids: [&str; N]) -> Role {
     Role {
-        label: Label::build_scoped("friend", "friendship", None),
+        label: Arc::new(Label::build_scoped("friend", "friendship", None)),
         players: ids.into_iter().map(|id| Player::by_id(id.to_owned())).collect(),
+    }
+}
+
+struct DecodedItem(MigrationItem);
+
+impl DecodableItem for DecodedItem {
+    fn kind(&self) -> ItemKind {
+        match &self.0 {
+            MigrationItem::Header { .. } => ItemKind::Header,
+            MigrationItem::Checksums(_) => ItemKind::Checksums,
+            MigrationItem::Entity(_) => ItemKind::Entity,
+            MigrationItem::Relation(_) => ItemKind::Relation,
+            MigrationItem::Attribute(_) => ItemKind::Attribute,
+        }
+    }
+
+    fn estimated_write_bytes(&self) -> usize {
+        match &self.0 {
+            MigrationItem::Header { .. } | MigrationItem::Checksums(_) => 0,
+            MigrationItem::Entity(EntityItem { attributes, .. }) => estimated_object_write_bytes(attributes.len(), 0),
+            MigrationItem::Relation(RelationItem { attributes, roles, .. }) => {
+                let players = roles.iter().map(|role| role.players.len()).sum();
+                estimated_object_write_bytes(attributes.len(), players)
+            }
+            MigrationItem::Attribute(AttributeItem { value, .. }) => Attribute::estimated_write_bytes(value),
+        }
+    }
+
+    fn decode(self, _: &mut LabelCache) -> Result<MigrationItem, MigrationOperationError> {
+        Ok(self.0)
+    }
+}
+
+fn as_decodable(item: MigrationItem) -> DecodedItem {
+    DecodedItem(item)
+}
+
+// an item that declares itself an entity, but decodes to the given result
+struct DeclaredEntity(Result<MigrationItem, MigrationOperationError>);
+
+impl DecodableItem for DeclaredEntity {
+    fn kind(&self) -> ItemKind {
+        ItemKind::Entity
+    }
+
+    fn estimated_write_bytes(&self) -> usize {
+        0
+    }
+
+    fn decode(self, _: &mut LabelCache) -> Result<MigrationItem, MigrationOperationError> {
+        self.0
     }
 }
 
@@ -318,8 +399,8 @@ fn empty_checksums() -> MigrationItem {
     MigrationItem::Checksums(Checksums::new())
 }
 
-async fn import_all(mut importer: DatabaseImporterHandle, items: Vec<MigrationItem>) {
-    importer.send_batch(items.into_iter().map(Ok::<_, DatabaseImportError>)).await.expect("send");
+async fn import_all(mut importer: DatabaseImporterHandle<DecodedItem>, items: Vec<MigrationItem>) {
+    importer.send_batch(items.into_iter().map(as_decodable).collect()).await.expect("send");
     importer.finalize().await.expect("import");
 }
 
@@ -371,7 +452,7 @@ async fn an_exported_stream_opens_with_the_schema_and_closes_with_the_checksums(
                     let Some(AttributeReferencedByValue { label, value }) = attribute_by_value else {
                         panic!("inline attributes are owned by value: {item:?}")
                     };
-                    assert_eq!(*label, Label::build("name", None));
+                    assert_eq!(**label, Label::build("name", None));
                     assert!(matches!(value, Value::String(name) if name == "Alice" || name == "Bob"), "{item:?}");
                 }
             }
@@ -381,7 +462,7 @@ async fn an_exported_stream_opens_with_the_schema_and_closes_with_the_checksums(
                     let Some(LabelScopedId { label, .. }) = &player.label_scoped_id else {
                         panic!("players are referenced by label-scoped id: {item:?}")
                     };
-                    assert_eq!(*label, Label::build("person", None));
+                    assert_eq!(**label, Label::build("person", None));
                 }
             }
             _ => (),
@@ -432,23 +513,23 @@ async fn an_ownership_of_a_hashed_attribute_is_exported_by_id() {
     let items = vec![
         MigrationItem::Attribute(AttributeItem {
             globally_unique_id: "long".to_owned(),
-            label: Label::build("name", None),
+            label: Arc::new(Label::build("name", None)),
             value: Value::String(long_name.clone().into()),
         }),
         MigrationItem::Attribute(AttributeItem {
             globally_unique_id: "bob".to_owned(),
-            label: Label::build("name", None),
+            label: Arc::new(Label::build("name", None)),
             value: Value::String("Bob".into()),
         }),
         MigrationItem::Entity(EntityItem {
             globally_unique_id: "p1".to_owned(),
-            label: Label::build("person", None),
+            label: Arc::new(Label::build("person", None)),
             label_scoped_id: None,
             attributes: vec![OwnedAttribute::by_id("long".to_owned())],
         }),
         MigrationItem::Entity(EntityItem {
             globally_unique_id: "p2".to_owned(),
-            label: Label::build("person", None),
+            label: Arc::new(Label::build("person", None)),
             label_scoped_id: None,
             attributes: vec![OwnedAttribute::by_id("bob".to_owned())],
         }),
@@ -504,7 +585,7 @@ async fn a_unique_ownership_is_validated_when_the_schema_is_restored() {
         }
     }
     let mut importer = importer_with_schema(&database_manager, "shared", UNIQUE_SCHEMA).await;
-    importer.send_batch(items.into_iter().map(Ok::<_, DatabaseImportError>)).await.expect("send");
+    importer.send_batch(items.into_iter().map(as_decodable).collect()).await.expect("send");
     let result = importer.finalize().await;
     assert!(matches!(result, Err(DatabaseImportError::ConceptWrite { .. })), "{result:?}");
 }
@@ -521,7 +602,7 @@ async fn a_maximum_plays_cardinality_is_validated_when_the_schema_is_restored() 
     let person = |id: &str| {
         MigrationItem::Entity(EntityItem {
             globally_unique_id: id.to_owned(),
-            label: Label::build("person", None),
+            label: Arc::new(Label::build("person", None)),
             label_scoped_id: None,
             attributes: vec![],
         })
@@ -529,7 +610,7 @@ async fn a_maximum_plays_cardinality_is_validated_when_the_schema_is_restored() 
     let friendship = |id: &str, players: [&str; 2]| {
         MigrationItem::Relation(RelationItem {
             globally_unique_id: id.to_owned(),
-            label: Label::build("friendship", None),
+            label: Arc::new(Label::build("friendship", None)),
             label_scoped_id: None,
             attributes: vec![],
             roles: vec![friends(players)],
@@ -577,7 +658,7 @@ async fn a_maximum_plays_cardinality_is_validated_when_the_schema_is_restored() 
     let mut importer =
         DatabaseImporter::start(importing_database(&database_manager, "exceeded"), configuration(), &task_spawner());
     importer.send_schema(PLAYS_SCHEMA.to_owned()).await.expect("schema");
-    importer.send_batch(items.into_iter().map(Ok::<_, DatabaseImportError>)).await.expect("send");
+    importer.send_batch(items.into_iter().map(as_decodable).collect()).await.expect("send");
     let result = importer.finalize().await;
     assert!(matches!(result, Err(DatabaseImportError::FinalizationSchemaCommitFailed { .. })), "{result:?}");
 }
@@ -590,17 +671,17 @@ async fn an_out_of_order_stream_is_rejected() {
 
     let mut early = importer(&database_manager, "early");
     early
-        .send(MigrationItem::Header {
+        .send(as_decodable(MigrationItem::Header {
             typedb_version: "3.0.0-test".to_owned(),
             original_database: "source".to_owned(),
             guarantees: Guarantees::default(),
-        })
+        }))
         .await
         .expect("send");
     let result = early.finalize().await;
     assert!(matches!(result, Err(DatabaseImportError::ItemBeforeSchema { .. })), "{result:?}");
 
-    let mut twice = importer(&database_manager, "twice");
+    let mut twice = importer::<DecodedItem>(&database_manager, "twice");
     twice.send_schema(SCHEMA.to_owned()).await.expect("first schema");
     twice.send_schema(SCHEMA.to_owned()).await.expect("second schema");
     let result = twice.finalize().await;
@@ -608,14 +689,14 @@ async fn an_out_of_order_stream_is_rejected() {
 
     let mut late = importer_with_schema(&database_manager, "late", SCHEMA).await;
     for item in source_items() {
-        late.send(item).await.expect("send");
+        late.send(as_decodable(item)).await.expect("send");
     }
-    late.send(MigrationItem::Entity(EntityItem {
+    late.send(as_decodable(MigrationItem::Entity(EntityItem {
         globally_unique_id: "p3".to_owned(),
-        label: Label::build("person", None),
+        label: Arc::new(Label::build("person", None)),
         label_scoped_id: None,
         attributes: vec![],
-    }))
+    })))
     .await
     .expect("send");
     let result = late.finalize().await;
@@ -623,7 +704,7 @@ async fn an_out_of_order_stream_is_rejected() {
 
     let mut duplicate = importer_with_schema(&database_manager, "duplicate", SCHEMA).await;
     for item in [empty_checksums(), empty_checksums()] {
-        duplicate.send(item).await.expect("send");
+        duplicate.send(as_decodable(item)).await.expect("send");
     }
     let result = duplicate.finalize().await;
     assert!(matches!(result, Err(DatabaseImportError::DuplicateClientChecksums { .. })), "{result:?}");
@@ -648,19 +729,19 @@ async fn an_inline_attribute_referenced_by_id_under_the_by_value_guarantee_is_re
         },
         MigrationItem::Attribute(AttributeItem {
             globally_unique_id: "bob".to_owned(),
-            label: Label::build("name", None),
+            label: Arc::new(Label::build("name", None)),
             value: Value::String("Bob".into()),
         }),
         MigrationItem::Entity(EntityItem {
             globally_unique_id: "p1".to_owned(),
-            label: Label::build("person", None),
+            label: Arc::new(Label::build("person", None)),
             label_scoped_id: None,
             attributes: vec![OwnedAttribute::by_id("bob".to_owned())],
         }),
         empty_checksums(),
     ];
     for item in items {
-        if importer.send(item).await.is_err() {
+        if importer.send(as_decodable(item)).await.is_err() {
             break;
         }
     }
@@ -676,7 +757,7 @@ async fn a_relation_whose_players_arrive_later_survives_batch_commits() {
     let person = |id: String| {
         MigrationItem::Entity(EntityItem {
             globally_unique_id: id,
-            label: Label::build("person", None),
+            label: Arc::new(Label::build("person", None)),
             label_scoped_id: None,
             attributes: vec![],
         })
@@ -686,7 +767,7 @@ async fn a_relation_whose_players_arrive_later_survives_batch_commits() {
 
     let mut items = vec![MigrationItem::Relation(RelationItem {
         globally_unique_id: "f1".to_owned(),
-        label: Label::build("friendship", None),
+        label: Arc::new(Label::build("friendship", None)),
         label_scoped_id: None,
         attributes: vec![],
         roles: vec![friends(["p1"])],
@@ -733,12 +814,12 @@ async fn long_attribute_values_are_spread_over_commits() {
             [
                 MigrationItem::Attribute(AttributeItem {
                     globally_unique_id: format!("a{i}"),
-                    label: Label::build("name", None),
+                    label: Arc::new(Label::build("name", None)),
                     value: Value::String(format!("{i:0>VALUE_BYTES$}").into()),
                 }),
                 MigrationItem::Entity(EntityItem {
                     globally_unique_id: format!("p{i}"),
-                    label: Label::build("person", None),
+                    label: Arc::new(Label::build("person", None)),
                     label_scoped_id: None,
                     attributes: vec![OwnedAttribute::by_id(format!("a{i}"))],
                 }),
@@ -783,7 +864,7 @@ async fn a_relation_playing_in_another_relation_is_linked_at_the_end() {
     let person = |id: &str| {
         MigrationItem::Entity(EntityItem {
             globally_unique_id: id.to_owned(),
-            label: Label::build("person", None),
+            label: Arc::new(Label::build("person", None)),
             label_scoped_id: None,
             attributes: vec![],
         })
@@ -796,23 +877,23 @@ async fn a_relation_playing_in_another_relation_is_linked_at_the_end() {
         person("p2"),
         MigrationItem::Relation(RelationItem {
             globally_unique_id: "f1".to_owned(),
-            label: Label::build("friendship", None),
+            label: Arc::new(Label::build("friendship", None)),
             label_scoped_id: None,
             attributes: vec![],
             roles: vec![friends(["p1", "p2"])],
         }),
         MigrationItem::Relation(RelationItem {
             globally_unique_id: "e1".to_owned(),
-            label: Label::build("endorsement", None),
+            label: Arc::new(Label::build("endorsement", None)),
             label_scoped_id: None,
             attributes: vec![],
             roles: vec![
                 Role {
-                    label: Label::build_scoped("subject", "endorsement", None),
+                    label: Arc::new(Label::build_scoped("subject", "endorsement", None)),
                     players: vec![Player::by_id("f1".to_owned())],
                 },
                 Role {
-                    label: Label::build_scoped("endorser", "endorsement", None),
+                    label: Arc::new(Label::build_scoped("endorser", "endorsement", None)),
                     players: vec![Player::by_id("p1".to_owned())],
                 },
             ],
@@ -871,7 +952,7 @@ async fn a_commit_rejected_more_often_than_the_retries_fails_the_import() {
     let database_manager = manager(&data_dir);
     let (mut importer, rejections_left) = importer_with_rejected_commits(&database_manager, "rejected", 4);
     importer.send_schema(SCHEMA.to_owned()).await.expect("schema");
-    importer.send_batch(source_items().into_iter().map(Ok::<_, DatabaseImportError>)).await.expect("send");
+    importer.send_batch(source_items().into_iter().map(as_decodable).collect()).await.expect("send");
     let result = importer.finalize().await;
     assert!(matches!(result, Err(DatabaseImportError::DataCommitFailed { .. })), "{result:?}");
     assert_eq!(rejections_left.load(Ordering::Relaxed), 0);
@@ -888,13 +969,13 @@ async fn a_relation_without_role_players_is_rejected() {
     for (name, roles) in [("no-roles", no_roles), ("empty-role", empty_role)] {
         let mut importer = importer_with_schema(&database_manager, name, SCHEMA).await;
         importer
-            .send(MigrationItem::Relation(RelationItem {
+            .send(as_decodable(MigrationItem::Relation(RelationItem {
                 globally_unique_id: "f1".to_owned(),
-                label: Label::build("friendship", None),
+                label: Arc::new(Label::build("friendship", None)),
                 label_scoped_id: None,
                 attributes: vec![],
                 roles,
-            }))
+            })))
             .await
             .expect("send");
         let result = importer.finalize().await;
@@ -909,11 +990,23 @@ async fn an_item_that_fails_to_decode_fails_the_import() {
     let database_manager = manager(&data_dir);
 
     let mut importer = importer_with_schema(&database_manager, "undecodable", SCHEMA).await;
-    // Any TypeDB error stands in for the server's item decoding error.
-    let batch = [Ok(empty_checksums()), Err(DatabaseImportError::ImporterStopped {})];
-    importer.send_batch(batch).await.expect("send");
+    // Any TypeDB error stands in for the server's item decoding error, raised by the worker decoding the entity.
+    let undecodable = DeclaredEntity(Err(Arc::new(DatabaseImportError::ImporterStopped {}) as _));
+    importer.send_batch(vec![undecodable]).await.expect("send");
     let result = importer.finalize().await;
     assert!(matches!(result, Err(DatabaseImportError::ItemDecode { .. })), "{result:?}");
+}
+
+#[tokio::test]
+async fn an_item_that_decodes_to_another_kind_fails_the_import() {
+    init_logging();
+    let data_dir = create_tmp_dir("migration_kind_mismatch");
+    let database_manager = manager(&data_dir);
+
+    let mut importer = importer_with_schema(&database_manager, "mismatched", SCHEMA).await;
+    importer.send_batch(vec![DeclaredEntity(Ok(empty_checksums()))]).await.expect("send");
+    let result = importer.finalize().await;
+    assert!(matches!(result, Err(DatabaseImportError::ItemKindMismatch { .. })), "{result:?}");
 }
 
 #[tokio::test]
@@ -922,7 +1015,7 @@ async fn an_aborted_import_stops_the_importer() {
     let data_dir = create_tmp_dir("migration_abort");
     let database_manager = manager(&data_dir);
 
-    let aborted = importer_with_schema(&database_manager, "aborted", SCHEMA).await;
+    let aborted = importer_with_schema::<DecodedItem>(&database_manager, "aborted", SCHEMA).await;
     let result = aborted.abort().await;
     assert!(matches!(result, Err(DatabaseImportError::Interrupted { .. })), "{result:?}");
 }
@@ -935,7 +1028,7 @@ async fn shutdown_waits_for_an_importer_whose_handle_was_dropped() {
     let (shutdown_sender, shutdown_receiver) = watch::channel(());
     let task_tracker = TokioTaskTracker::new(shutdown_receiver);
 
-    let mut dropped = importer_with_spawner(&database_manager, "dropped", &task_tracker.get_spawner());
+    let mut dropped = importer_with_spawner::<DecodedItem>(&database_manager, "dropped", &task_tracker.get_spawner());
     dropped.send_schema(SCHEMA.to_owned()).await.expect("schema");
     drop(dropped);
     shutdown_sender.send(()).expect("shutdown");

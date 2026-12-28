@@ -6,8 +6,9 @@
 
 use std::{
     borrow::Borrow,
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     fmt::{self, Display, Formatter},
+    sync::Arc,
 };
 
 use bytes::util::Base64Formatter;
@@ -17,8 +18,9 @@ use concept::{
         ThingAPI,
         attribute::Attribute,
         entity::Entity,
+        has::Has,
         object::{Object, ObjectAPI},
-        relation::Relation,
+        relation::{Links, Relation},
         thing_manager::ThingManager,
     },
     type_::{TypeAPI, role_type::RoleType, type_manager::TypeManager},
@@ -27,7 +29,7 @@ use encoding::value::{label::Label, value::Value};
 use resource::profile::StorageCounters;
 use storage::snapshot::ReadableSnapshot;
 
-use crate::migration::Checksums;
+use crate::migration::{Checksums, MigrationOperationError};
 
 #[derive(Debug)]
 pub enum MigrationItem {
@@ -41,7 +43,7 @@ pub enum MigrationItem {
 #[derive(Debug, Clone)]
 pub struct EntityItem {
     pub globally_unique_id: String,
-    pub label: Label,
+    pub label: Arc<Label>,
     pub label_scoped_id: Option<u64>,
     pub attributes: Vec<OwnedAttribute>,
 }
@@ -49,7 +51,7 @@ pub struct EntityItem {
 #[derive(Debug, Clone)]
 pub struct RelationItem {
     pub globally_unique_id: String,
-    pub label: Label,
+    pub label: Arc<Label>,
     pub label_scoped_id: Option<u64>,
     pub attributes: Vec<OwnedAttribute>,
     pub roles: Vec<Role>,
@@ -58,7 +60,7 @@ pub struct RelationItem {
 #[derive(Debug, Clone)]
 pub struct AttributeItem {
     pub globally_unique_id: String,
-    pub label: Label,
+    pub label: Arc<Label>,
     pub value: Value<'static>,
 }
 
@@ -97,13 +99,13 @@ impl OwnedAttribute {
 
 #[derive(Debug, Clone)]
 pub struct AttributeReferencedByValue {
-    pub label: Label,
+    pub label: Arc<Label>,
     pub value: Value<'static>,
 }
 
 #[derive(Debug, Clone)]
 pub struct Role {
-    pub label: Label,
+    pub label: Arc<Label>,
     pub players: Vec<Player>,
 }
 
@@ -121,7 +123,7 @@ impl Player {
 
 #[derive(Debug, Clone)]
 pub struct LabelScopedId {
-    pub label: Label,
+    pub label: Arc<Label>,
     pub label_scoped_id: u64,
 }
 
@@ -182,8 +184,8 @@ fn encode_type_label(
     snapshot: &impl ReadableSnapshot,
     type_manager: &TypeManager,
     type_: impl TypeAPI,
-) -> Result<Label, Box<ConceptReadError>> {
-    Ok(type_.get_label(snapshot, type_manager)?.clone())
+) -> Result<Arc<Label>, Box<ConceptReadError>> {
+    Ok(Arc::new(type_.get_label(snapshot, type_manager)?.clone()))
 }
 
 fn encode_owned_attributes(
@@ -265,4 +267,43 @@ fn encode_player(
             label_scoped_id: encode_label_scoped_id(&player),
         }),
     })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ItemKind {
+    Header,
+    Checksums,
+    Entity,
+    Relation,
+    Attribute,
+}
+
+#[derive(Debug, Default)]
+pub struct LabelCache {
+    labels: HashMap<String, Arc<Label>>,
+}
+
+impl LabelCache {
+    pub fn get(&mut self, label: String) -> Arc<Label> {
+        if let Some(cached) = self.labels.get(&label) {
+            return cached.clone();
+        }
+        let parsed = Arc::new(Label::parse_from(&label, None));
+        self.labels.insert(label, parsed.clone());
+        parsed
+    }
+}
+
+pub trait DecodableItem: Send + 'static {
+    fn kind(&self) -> ItemKind;
+
+    fn estimated_write_bytes(&self) -> usize;
+
+    fn decode(self, labels: &mut LabelCache) -> Result<MigrationItem, MigrationOperationError>;
+}
+
+pub fn estimated_object_write_bytes(owned_attributes: usize, players: usize) -> usize {
+    Object::ESTIMATED_WRITE_BYTES
+        + owned_attributes * Has::ESTIMATED_WRITE_BYTES
+        + players * Links::ESTIMATED_WRITE_BYTES
 }

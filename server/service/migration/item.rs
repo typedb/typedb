@@ -3,19 +3,26 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
-use std::borrow::Cow;
+use std::{
+    borrow::Cow,
+    sync::{Arc, LazyLock},
+};
 
 use concept::error::ConceptDecodeError;
 use database::migration::{
-    Checksums, Counts,
+    Checksums, Counts, MigrationOperationError,
     database_exporter::ExportMessage,
     item::{
-        AttributeItem, AttributeReferencedByValue, EntityItem, Guarantees, ItemOrder, LabelScopedId, MigrationItem,
-        OwnedAttribute, Player, RelationItem, Role,
+        AttributeItem, AttributeReferencedByValue, DecodableItem, EntityItem, Guarantees, ItemKind, ItemOrder,
+        LabelCache, LabelScopedId, MigrationItem, OwnedAttribute, Player, RelationItem, Role,
     },
 };
-use encoding::value::{label::Label, value::Value};
+use encoding::value::value::Value;
 use error::{typedb_error, unimplemented_feature};
+use prost::{
+    Message,
+    encoding::{WireType, encode_key, encode_varint},
+};
 use typedb_protocol::{
     migration,
     migration::{Item, MigrationValue, item},
@@ -28,7 +35,7 @@ use crate::service::grpc::concept::{
 
 pub enum EncodedItem {
     Schema(String),
-    Item(Item),
+    ProtoItem(Item),
 }
 
 pub fn encode_item(item: ExportMessage) -> EncodedItem {
@@ -80,10 +87,85 @@ pub fn encode_item(item: ExportMessage) -> EncodedItem {
             }
         },
     };
-    EncodedItem::Item(Item { item: Some(encoded) })
+    EncodedItem::ProtoItem(Item { item: Some(encoded) })
 }
 
-pub fn decode_item(item_proto: Item) -> Result<MigrationItem, ItemDecodeError> {
+pub struct BinaryProtoItem {
+    kind: ItemKind,
+    encoded: Vec<u8>,
+}
+
+impl BinaryProtoItem {
+    pub fn new(encoded: Vec<u8>) -> Result<Self, ItemDecodeError> {
+        Ok(Self { kind: Self::read_proto_item_kind(&encoded)?, encoded })
+    }
+
+    fn read_proto_item_kind(binary_proto_item: &[u8]) -> Result<ItemKind, ItemDecodeError> {
+        if binary_proto_item.is_empty() {
+            return Err(ItemDecodeError::EmptyItem {});
+        }
+        let field = Self::read_proto_item_field(binary_proto_item)
+            .map_err(|source| ItemDecodeError::MalformedItem { source })?;
+        ITEM_KINDS_BY_PROTO_FIELD
+            .get(field as usize)
+            .copied()
+            .flatten()
+            .ok_or(ItemDecodeError::UnknownItemKind { field })
+    }
+
+    fn read_proto_item_field(mut binary_proto_item: &[u8]) -> Result<u32, prost::DecodeError> {
+        prost::encoding::decode_key(&mut binary_proto_item).map(|(field, _)| field)
+    }
+}
+
+impl DecodableItem for BinaryProtoItem {
+    fn kind(&self) -> ItemKind {
+        self.kind
+    }
+
+    fn estimated_write_bytes(&self) -> usize {
+        // bad estimate of keys written, probably dominated by size of strings and labels
+        self.encoded.len()
+    }
+
+    fn decode(self, labels: &mut LabelCache) -> Result<MigrationItem, MigrationOperationError> {
+        let proto_item =
+            Item::decode(self.encoded.as_slice()).map_err(|source| ItemDecodeError::MalformedItem { source });
+        proto_item
+            .and_then(|item_proto| decode_migration_item(item_proto, labels))
+            .map_err(|error| Arc::new(error) as _)
+    }
+}
+
+const MAX_PROTO_ITEM_FIELD: u8 = u8::MAX;
+
+// a static mapping of ItemKind fields, since prost has no constants for one-of fields
+static ITEM_KINDS_BY_PROTO_FIELD: LazyLock<[Option<ItemKind>; MAX_PROTO_ITEM_FIELD as usize + 1]> =
+    LazyLock::new(|| {
+        std::array::from_fn(|field| empty_proto_item_at(field as u32).map(|item| migration_item_kind(&item)))
+    });
+
+fn empty_proto_item_at(field: u32) -> Option<item::Item> {
+    if field == 0 {
+        return None;
+    }
+    let mut binary_item = Vec::new();
+    encode_key(field, WireType::LengthDelimited, &mut binary_item);
+    encode_varint(0, &mut binary_item);
+    Item::decode(binary_item.as_slice()).ok()?.item
+}
+
+fn migration_item_kind(item: &item::Item) -> ItemKind {
+    match item {
+        item::Item::Attribute(_) => ItemKind::Attribute,
+        item::Item::Entity(_) => ItemKind::Entity,
+        item::Item::Relation(_) => ItemKind::Relation,
+        item::Item::Header(_) => ItemKind::Header,
+        item::Item::Checksums(_) => ItemKind::Checksums,
+    }
+}
+
+pub fn decode_migration_item(item_proto: Item, labels: &mut LabelCache) -> Result<MigrationItem, ItemDecodeError> {
     let Item { item } = item_proto;
     let item = item.ok_or(ItemDecodeError::EmptyItem {})?;
     let decoded = match item {
@@ -95,18 +177,18 @@ pub fn decode_item(item_proto: Item) -> Result<MigrationItem, ItemDecodeError> {
         item::Item::Entity(item::Entity { globally_unique_id, label, label_scoped_id, attributes }) => {
             MigrationItem::Entity(EntityItem {
                 globally_unique_id,
-                label: Label::parse_from(&label, None),
+                label: labels.get(label),
                 label_scoped_id,
-                attributes: decode_owned_attributes(attributes)?,
+                attributes: decode_owned_attributes(attributes, labels)?,
             })
         }
         item::Item::Relation(item::Relation { globally_unique_id, label, label_scoped_id, attributes, roles }) => {
             MigrationItem::Relation(RelationItem {
                 globally_unique_id,
-                label: Label::parse_from(&label, None),
+                label: labels.get(label),
                 label_scoped_id,
-                attributes: decode_owned_attributes(attributes)?,
-                roles: decode_relation_roles(roles),
+                attributes: decode_owned_attributes(attributes, labels)?,
+                roles: decode_relation_roles(roles, labels),
             })
         }
         item::Item::Attribute(item::Attribute { globally_unique_id, label, attributes, value }) => {
@@ -115,11 +197,7 @@ pub fn decode_item(item_proto: Item) -> Result<MigrationItem, ItemDecodeError> {
             }
             let value = decode_migration_value(value.ok_or(ItemDecodeError::AbsentAttributeValue {})?)
                 .map_err(|typedb_source| ItemDecodeError::ConceptDecode { typedb_source })?;
-            MigrationItem::Attribute(AttributeItem {
-                globally_unique_id,
-                label: Label::parse_from(&label, None),
-                value,
-            })
+            MigrationItem::Attribute(AttributeItem { globally_unique_id, label: labels.get(label), value })
         }
         item::Item::Checksums(item::Checksums {
             entity_count,
@@ -146,6 +224,8 @@ typedb_error! {
         ConceptDecode(4, "Error decoding an item's concept.", typedb_source: Box<ConceptDecodeError>),
         AbsentOwnedAttributeValue(5, "An owned attribute referenced by value, but without a value, was received."),
         UnknownItemOrder(6, "A header with an unknown item order '{item_order}' was received. Ensure using compatible client protocol.", item_order: i32),
+        MalformedItem(7, "A malformed item was received. It is a sign of a corrupted file or a client bug.", source: prost::DecodeError),
+        UnknownItemKind(8, "An item of an unknown kind (field {field}) was received. Ensure using compatible client protocol.", field: u32),
     }
 }
 
@@ -205,7 +285,10 @@ fn encode_owned_attributes(owned_attributes: Vec<OwnedAttribute>) -> Vec<item::O
         .collect()
 }
 
-fn decode_owned_attributes(attributes: Vec<item::OwnedAttribute>) -> Result<Vec<OwnedAttribute>, ItemDecodeError> {
+fn decode_owned_attributes(
+    attributes: Vec<item::OwnedAttribute>,
+    labels: &mut LabelCache,
+) -> Result<Vec<OwnedAttribute>, ItemDecodeError> {
     attributes
         .into_iter()
         .map(|item::OwnedAttribute { globally_unique_id, attribute_by_value }| {
@@ -213,7 +296,7 @@ fn decode_owned_attributes(attributes: Vec<item::OwnedAttribute>) -> Result<Vec<
                 .map(|item::owned_attribute::AttributeReferencedByValue { label, value }| {
                     let value = decode_migration_value(value.ok_or(ItemDecodeError::AbsentOwnedAttributeValue {})?)
                         .map_err(|typedb_source| ItemDecodeError::ConceptDecode { typedb_source })?;
-                    Ok(AttributeReferencedByValue { label: Label::parse_from(&label, None), value })
+                    Ok(AttributeReferencedByValue { label: labels.get(label), value })
                 })
                 .transpose()?;
             Ok(OwnedAttribute { globally_unique_id, attribute_by_value })
@@ -239,18 +322,18 @@ fn encode_relation_roles(roles: Vec<Role>) -> Vec<item::relation::Role> {
         .collect()
 }
 
-fn decode_relation_roles(roles: Vec<item::relation::Role>) -> Vec<Role> {
+fn decode_relation_roles(roles: Vec<item::relation::Role>, labels: &mut LabelCache) -> Vec<Role> {
     roles
         .into_iter()
         .map(|item::relation::Role { label, players }| Role {
-            label: Label::parse_from(&label, None),
+            label: labels.get(label),
             players: players
                 .into_iter()
                 .map(|item::relation::role::Player { globally_unique_id, label_scoped_id }| Player {
                     globally_unique_id,
                     label_scoped_id: label_scoped_id.map(
                         |item::relation::role::player::LabelScopedId { label, label_scoped_id }| LabelScopedId {
-                            label: Label::parse_from(&label, None),
+                            label: labels.get(label),
                             label_scoped_id,
                         },
                     ),
@@ -300,7 +383,17 @@ fn decode_migration_value(value_proto: MigrationValue) -> Result<Value<'static>,
 
 #[cfg(test)]
 mod tests {
+    use encoding::value::label::Label;
+
     use super::*;
+
+    #[test]
+    fn every_item_kind_has_a_field_within_the_limit() {
+        // the table only probes up to the limit, so no item kind may have a field beyond it
+        let beyond_limit =
+            (u32::from(MAX_PROTO_ITEM_FIELD) + 1..=u16::MAX as u32).filter_map(empty_proto_item_at).collect::<Vec<_>>();
+        assert!(beyond_limit.is_empty(), "item kinds beyond the probed fields: {beyond_limit:?}");
+    }
 
     #[test]
     fn items_map_to_the_expected_wire_messages() {
@@ -313,7 +406,7 @@ mod tests {
                 | MigrationItem::Checksums(_) => (),
             }
             assert_eq!(wire_item(encode_item(ExportMessage::Item(item))), expected);
-            let decoded = decode_item(expected.clone()).expect("decoded item");
+            let decoded = decode_migration_item(expected.clone(), &mut LabelCache::default()).expect("decoded item");
             assert_eq!(
                 wire_item(encode_item(ExportMessage::Item(decoded))),
                 expected,
@@ -329,7 +422,7 @@ mod tests {
             original_database: "source".to_owned(),
             guarantees: None,
         }));
-        match decode_item(header).expect("decoded header") {
+        match decode_migration_item(header, &mut LabelCache::default()).expect("decoded header") {
             MigrationItem::Header { guarantees, .. } => assert_eq!(guarantees, Guarantees::default()),
             other => panic!("expected a header, got {other:?}"),
         }
@@ -342,14 +435,17 @@ mod tests {
             original_database: "source".to_owned(),
             guarantees: Some(item::header::Guarantees { item_order: 99, ..Default::default() }),
         }));
-        assert!(matches!(decode_item(header), Err(ItemDecodeError::UnknownItemOrder { item_order: 99 })));
+        assert!(matches!(
+            decode_migration_item(header, &mut LabelCache::default()),
+            Err(ItemDecodeError::UnknownItemOrder { item_order: 99 })
+        ));
     }
 
     #[test]
     fn the_schema_is_not_a_wire_item() {
         match encode_item(ExportMessage::Schema("define entity person;".to_owned())) {
             EncodedItem::Schema(schema) => assert_eq!(schema, "define entity person;"),
-            EncodedItem::Item(item) => panic!("the schema must not be encoded as an item: {item:?}"),
+            EncodedItem::ProtoItem(item) => panic!("the schema must not be encoded as an item: {item:?}"),
         }
     }
 
@@ -392,14 +488,14 @@ mod tests {
             (
                 MigrationItem::Entity(EntityItem {
                     globally_unique_id: "e1".to_owned(),
-                    label: Label::build("person", None),
+                    label: Arc::new(Label::build("person", None)),
                     label_scoped_id: Some(3),
                     attributes: vec![
                         OwnedAttribute::by_id("a1".to_owned()),
                         OwnedAttribute {
                             globally_unique_id: "a2".to_owned(),
                             attribute_by_value: Some(AttributeReferencedByValue {
-                                label: Label::build("age", None),
+                                label: Arc::new(Label::build("age", None)),
                                 value: Value::Integer(42),
                             }),
                         },
@@ -426,17 +522,17 @@ mod tests {
             (
                 MigrationItem::Relation(RelationItem {
                     globally_unique_id: "r1".to_owned(),
-                    label: Label::build("friendship", None),
+                    label: Arc::new(Label::build("friendship", None)),
                     label_scoped_id: None,
                     attributes: vec![OwnedAttribute::by_id("a1".to_owned())],
                     roles: vec![Role {
-                        label: Label::build_scoped("friend", "friendship", None),
+                        label: Arc::new(Label::build_scoped("friend", "friendship", None)),
                         players: vec![
                             Player::by_id("e1".to_owned()),
                             Player {
                                 globally_unique_id: "e2".to_owned(),
                                 label_scoped_id: Some(LabelScopedId {
-                                    label: Label::build("person", None),
+                                    label: Arc::new(Label::build("person", None)),
                                     label_scoped_id: 7,
                                 }),
                             },
@@ -469,7 +565,7 @@ mod tests {
             (
                 MigrationItem::Attribute(AttributeItem {
                     globally_unique_id: "a1".to_owned(),
-                    label: Label::build("name", None),
+                    label: Arc::new(Label::build("name", None)),
                     value: Value::String(Cow::Borrowed("Alice")),
                 }),
                 wire(item::Item::Attribute(item::Attribute {
@@ -506,7 +602,7 @@ mod tests {
 
     fn wire_item(encoded: EncodedItem) -> Item {
         match encoded {
-            EncodedItem::Item(item) => item,
+            EncodedItem::ProtoItem(item) => item,
             EncodedItem::Schema(schema) => panic!("expected a wire item, not a schema: {schema}"),
         }
     }
