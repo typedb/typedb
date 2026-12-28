@@ -99,10 +99,6 @@ impl primitive::prefix::Prefix for TypeVertex {
     fn starts_with(&self, other: &Self) -> bool {
         self.value == other.value
     }
-
-    fn into_starts_with(self, other: Self) -> bool {
-        self.value == other.value
-    }
 }
 
 #[derive(Copy, Clone, Hash, PartialEq, Eq, PartialOrd, Ord)]

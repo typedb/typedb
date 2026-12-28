@@ -221,8 +221,4 @@ impl<const ARRAY_INLINE_SIZE: usize> Prefix for ByteArray<ARRAY_INLINE_SIZE> {
     fn starts_with(&self, other: &Self) -> bool {
         self.starts_with(other)
     }
-
-    fn into_starts_with(self, other: Self) -> bool {
-        self.starts_with(&other)
-    }
 }

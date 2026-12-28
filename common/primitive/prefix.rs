@@ -8,6 +8,4 @@ use std::fmt;
 
 pub trait Prefix: Ord + Clone + fmt::Debug {
     fn starts_with(&self, other: &Self) -> bool;
-
-    fn into_starts_with(self, other: Self) -> bool;
 }
