@@ -610,6 +610,12 @@ pub enum ActionKind {
     TransactionAnalyse,
     TransactionQuery,
     OneshotQuery,
+    ManagePermissions,
+    ListPermissions,
+    ManageRoles,
+    ListRoles,
+    ManageUserGroups,
+    ListUserGroups,
 }
 
 impl ActionKind {
@@ -643,6 +649,12 @@ impl ActionKind {
             (Self::TransactionQuery, ActionInfo::default()),
             (Self::TransactionAnalyse, ActionInfo::default()),
             (Self::OneshotQuery, ActionInfo::default()),
+            (Self::ManagePermissions, ActionInfo::default()),
+            (Self::ListPermissions, ActionInfo::default()),
+            (Self::ManageRoles, ActionInfo::default()),
+            (Self::ListRoles, ActionInfo::default()),
+            (Self::ManageUserGroups, ActionInfo::default()),
+            (Self::ListUserGroups, ActionInfo::default()),
         ])
     }
 
@@ -676,6 +688,12 @@ impl ActionKind {
             ActionKind::TransactionQuery => "transaction_queries",
             ActionKind::TransactionAnalyse => "transaction_analyses",
             ActionKind::OneshotQuery => "oneshot_queries",
+            ActionKind::ManagePermissions => "manage_permissions",
+            ActionKind::ListPermissions => "list_permissions",
+            ActionKind::ManageRoles => "manage_roles",
+            ActionKind::ListRoles => "list_roles",
+            ActionKind::ManageUserGroups => "manage_user_groups",
+            ActionKind::ListUserGroups => "list_user_groups",
         }
     }
 
@@ -718,6 +736,12 @@ impl fmt::Display for ActionKind {
             ActionKind::TransactionQuery => write!(f, "TRANSACTION_QUERY"),
             ActionKind::TransactionAnalyse => write!(f, "TRANSACTION_ANALYSE"),
             ActionKind::OneshotQuery => write!(f, "ONESHOT_QUERY"),
+            ActionKind::ManagePermissions => write!(f, "MANAGE_PERMISSIONS"),
+            ActionKind::ListPermissions => write!(f, "LIST_PERMISSIONS"),
+            ActionKind::ManageRoles => write!(f, "MANAGE_ROLES"),
+            ActionKind::ListRoles => write!(f, "LIST_ROLES"),
+            ActionKind::ManageUserGroups => write!(f, "MANAGE_USER_GROUPS"),
+            ActionKind::ListUserGroups => write!(f, "LIST_USER_GROUPS"),
         }
     }
 }

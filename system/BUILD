@@ -15,11 +15,13 @@ rust_library(
     deps = [
         "//answer",
         "//common/lending_iterator",
+        "//common/primitive",
         "//common/options",
         "//compiler",
         "//concept",
         "//database",
         "//common/error",
+        "//encoding",
         "//executor",
         "//function",
         "//query",
@@ -27,6 +29,7 @@ rust_library(
         "//storage",
         "@typeql//rust:typeql",
         "@crates//:pwhash",
+        "@crates//:tracing",
         "@crates//:uuid",
     ],
     compile_data = ["schema.tql"]

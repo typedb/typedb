@@ -64,7 +64,7 @@ impl ActionOrigin {
     }
 
     fn accessor(extensions: &Extensions) -> Option<Arc<str>> {
-        extensions.get::<Accessor>().map(|accessor| Arc::from(accessor.as_str()))
+        extensions.get::<Accessor>().map(|accessor| Arc::from(accessor.username()))
     }
 
     fn client_endpoint(&self) -> Option<ClientEndpoint> {

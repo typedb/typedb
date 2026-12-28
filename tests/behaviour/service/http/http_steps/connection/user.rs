@@ -12,8 +12,12 @@ use macro_rules_attribute::apply;
 
 use crate::{
     Context, HttpContext, generic_step,
-    message::{users, users_create, users_delete, users_get, users_update},
-    params::TokenMode,
+    message::{
+        user_groups_add_member, user_groups_create, user_groups_delete, user_groups_grant_permission,
+        user_groups_remove_member, users, users_create, users_delete, users_get, users_grant_permission,
+        users_revoke_permission, users_update,
+    },
+    params::{BDDPermission, TokenMode},
     util::iter_table,
 };
 
@@ -115,4 +119,73 @@ async fn with_a_wrong_token_delete_user(
 #[step(expr = "get current username: {word}")]
 async fn get_current_username(_context: &mut Context, _username: String) {
     // no op: do not test it here, you just have a token!
+}
+
+#[apply(generic_step)]
+#[step(expr = "create user group: {word}")]
+async fn create_user_group(context: &mut Context, group_name: String) {
+    user_groups_create(context.http_client(), context.auth_token(), &group_name)
+        .await
+        .expect("Failed to create user group");
+}
+
+#[apply(generic_step)]
+#[step(expr = "delete user group: {word}")]
+async fn delete_user_group(context: &mut Context, group_name: String) {
+    user_groups_delete(context.http_client(), context.auth_token(), &group_name)
+        .await
+        .expect("Failed to delete user group");
+}
+
+#[apply(generic_step)]
+#[step(expr = "add user '{word}' to user group '{word}'")]
+async fn add_user_to_user_group(context: &mut Context, username: String, group_name: String) {
+    user_groups_add_member(context.http_client(), context.auth_token(), &group_name, &username)
+        .await
+        .expect("Failed to add user to group");
+}
+
+#[apply(generic_step)]
+#[step(expr = "remove user '{word}' from user group '{word}'")]
+async fn remove_user_from_user_group(context: &mut Context, username: String, group_name: String) {
+    user_groups_remove_member(context.http_client(), context.auth_token(), &group_name, &username)
+        .await
+        .expect("Failed to remove user from group");
+}
+
+#[apply(generic_step)]
+#[step(expr = "grant user group '{word}' permission: {permission}{may_error}")]
+async fn grant_user_group_permission(
+    context: &mut Context,
+    group_name: String,
+    permission: BDDPermission,
+    may_error: params::MayError,
+) {
+    may_error.check(
+        user_groups_grant_permission(context.http_client(), context.auth_token(), &group_name, &permission.0).await,
+    );
+}
+
+#[apply(generic_step)]
+#[step(expr = "grant user '{word}' permission: {permission}{may_error}")]
+async fn grant_user_permission(
+    context: &mut Context,
+    username: String,
+    permission: BDDPermission,
+    may_error: params::MayError,
+) {
+    may_error
+        .check(users_grant_permission(context.http_client(), context.auth_token(), &username, &permission.0).await);
+}
+
+#[apply(generic_step)]
+#[step(expr = "ungrant user '{word}' permission: {permission}{may_error}")]
+async fn ungrant_user_permission(
+    context: &mut Context,
+    username: String,
+    permission: BDDPermission,
+    may_error: params::MayError,
+) {
+    may_error
+        .check(users_revoke_permission(context.http_client(), context.auth_token(), &username, &permission.0).await);
 }

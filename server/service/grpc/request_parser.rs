@@ -4,9 +4,24 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 
-use system::concepts::{Credential, User};
+use system::concepts::{Credential, Grantee, User, UserGroup};
 use tonic::Request;
 use user::errors::{UserCreateError, UserUpdateError};
+
+use crate::service::grpc::error::ProtocolError;
+
+pub fn parse_grantee(proto: typedb_protocol::permissions::Grantee) -> Result<Grantee, ProtocolError> {
+    match proto.grantee {
+        Some(typedb_protocol::permissions::grantee::Grantee::User(user)) => Ok(Grantee::User(User::new(user.name))),
+        Some(typedb_protocol::permissions::grantee::Grantee::UserGroup(ug)) => {
+            Ok(Grantee::UserGroup(UserGroup { name: ug.name }))
+        }
+        None => Err(ProtocolError::MissingField {
+            name: "grantee",
+            description: "Permission request must specify a grantee.",
+        }),
+    }
+}
 
 pub fn users_create_req(
     request: Request<typedb_protocol::user_manager::create::Req>,

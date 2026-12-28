@@ -191,7 +191,7 @@ impl ServerState {
         crate::system_init::initialise_system_database(self).await?;
         crate::system_init::initialise_system_database_schema(self).await?;
         crate::system_init::initialise_default_user(self).await?;
-
+        debug_assert!(self.is_initialised());
         Ok(())
     }
 

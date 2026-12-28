@@ -12,33 +12,18 @@ use std::{
 };
 
 use durability::properties::WALProperties;
-use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use storage::properties::StorageProperties;
 use versioning::{ExtendableVersion, IncompatibleVersion, ServerSupportedVersion};
-use xxhash_rust::xxh3::Xxh3;
 
-use crate::database::DatabaseOpenError;
-
-#[derive(Debug, Serialize, Deserialize, Eq, PartialEq)]
-#[serde(transparent)]
-pub struct DatabaseUid(u64);
-
-impl DatabaseUid {
-    fn from_name(name: &str) -> Self {
-        // Deterministic DatabaseID based on name, until we have the machinery to use a random u64 in cluster.
-        let mut hasher = Xxh3::with_seed(0); // DO NOT CHANGE SEED!
-        hasher.update(name.as_bytes());
-        DatabaseUid(hasher.digest())
-    }
-}
+use crate::database::{DatabaseId, DatabaseOpenError};
 
 #[derive(Debug, Serialize, Deserialize, Eq, PartialEq)]
 pub struct DatabaseProperties {
-    version: ExtendableVersion,
-    database_id: DatabaseUid,
-    wal: WALProperties,
-    storage: StorageProperties,
+    pub(super) version: ExtendableVersion,
+    pub(super) database_id: DatabaseId, // Do not rename the field.
+    pub(super) wal: WALProperties,
+    pub(super) storage: StorageProperties,
 }
 
 impl DatabaseProperties {
@@ -48,7 +33,7 @@ impl DatabaseProperties {
 
     pub(crate) fn values_for_pre_properties_database(name: &str) -> Self {
         // Use the current server properties file version, because that's what we're creating.
-        let database_id = DatabaseUid::from_name(name);
+        let database_id = DatabaseId::from_name(name);
         let properties_file_version = Self::SERVER_PROPERTIES_FILE_VERSION.0.clone();
         let wal = WALProperties::values_for_pre_properties_database();
         let storage = StorageProperties::values_for_pre_properties_database();
@@ -56,7 +41,7 @@ impl DatabaseProperties {
     }
 
     pub(crate) fn create_for_new_database(name: &str) -> Self {
-        let database_id = DatabaseUid::from_name(name);
+        let database_id = DatabaseId::from_name(name);
         let properties_file_version = Self::SERVER_PROPERTIES_FILE_VERSION.0.clone();
         let wal = WALProperties::create_for_new_database();
         let storage = StorageProperties::create_for_new_database();
