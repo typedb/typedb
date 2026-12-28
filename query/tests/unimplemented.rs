@@ -9,7 +9,7 @@ use std::{collections::HashMap, sync::Arc};
 use compiler::VariablePosition;
 use concept::{error::ConceptReadError, thing::thing_manager::ThingManager, type_::type_manager::TypeManager};
 use encoding::graph::definition::definition_key_generator::DefinitionKeyGenerator;
-use error::UnimplementedFeature;
+use error::{TypeDBError, UnimplementedFeature};
 use executor::{
     ExecutionInterrupt,
     pipeline::{PipelineExecutionError, stage::ExecutionContext},
@@ -85,6 +85,46 @@ fn run_read_query(
         iterator.map_static(|row| row.map(|row| row.into_owned()).map_err(|err| err.clone())).collect();
 
     result.map(move |rows| (rows, rows_positions)).map_err(|exec_err| Either::Right(exec_err))
+}
+
+#[test]
+fn attribute_comparison_rejects_incompatible_literal_type() {
+    let context = setup_common("define attribute isbn-13 value string; entity book owns isbn-13;");
+    run_write_query(&context, r#"insert $book isa book, has isbn-13 "9780679425601";"#).unwrap();
+    let (rows, _) = run_read_query(&context, r#"match $book isa book, has isbn-13 "9780679425601";"#).unwrap();
+    assert_eq!(rows.len(), 1);
+    let query = "match $book isa book, has isbn-13 9780679425601;";
+    match run_read_query(&context, query) {
+        Err(Either::Left(error)) => {
+            let diagnostic = error.stack_trace().join("\n");
+            assert!(diagnostic.contains("[INF11]"), "{diagnostic}");
+            assert!(diagnostic.contains("isbn-13 (string)") && diagnostic.contains("[integer]"), "{diagnostic}");
+        }
+        Err(Either::Right(error)) => panic!("expected a type-inference error, got {error:?}"),
+        Ok(_) => panic!("expected a type-inference error, but the query succeeded"),
+    }
+}
+
+#[test]
+fn comparisons_prune_attribute_types_before_compiling_expressions() {
+    let context = setup_common(
+        "define attribute price value integer; attribute name value string; entity book owns price, owns name;",
+    );
+    run_write_query(&context, r#"insert $book isa book, has price 1, has name "book";"#).unwrap();
+    let query = "match $book isa book, has $attribute; let $one = 1; $attribute == $one; let $sum = $attribute + 1;";
+    let (rows, _) = run_read_query(&context, query).unwrap();
+    assert_eq!(rows.len(), 1);
+}
+
+#[test]
+fn comparison_rejects_incompatible_computed_values() {
+    let context = setup_common("define entity book;");
+    let query = r#"match let $number = 1; let $text = "book"; $number == $text;"#;
+    let Err(Either::Left(error)) = run_read_query(&context, query) else {
+        panic!("expected a type-inference error");
+    };
+    let diagnostic = error.stack_trace().join("\n");
+    assert!(diagnostic.contains("[INF6]"), "{diagnostic}");
 }
 
 fn run_write_query(

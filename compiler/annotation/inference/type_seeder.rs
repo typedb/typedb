@@ -20,7 +20,7 @@ use encoding::value::value_type::ValueType;
 use error::needs_update_when_feature_is_implemented;
 use ir::{
     pattern::{
-        Pattern, Vertex,
+        ParameterID, Pattern, ValueType as ParameterValueType, Vertex,
         conjunction::Conjunction,
         constraint::{
             Comparison, Constraint, ExpressionBinding, FunctionCallBinding, Has, Is, Isa, IsaKind, Kind, Label, Links,
@@ -40,7 +40,7 @@ use crate::annotation::{
     function::{AnnotatedFunctionSignatures, FunctionParameterAnnotation},
     inference::{
         ConceptVertexTypes, ExtendMappedOperations, FromIteratorMappedOperations, ValueVertexTypes, VertexAnnotations,
-        VertexTypeAnnotations, VertexTypeAnnotationsTrait,
+        VertexTypeAnnotations, VertexTypeAnnotationsEntry, VertexTypeAnnotationsTrait,
         match_inference::{
             NestedTypeInferenceGraphDisjunction, TypeInferenceEdge, TypeInferenceExpression, TypeInferenceGraph,
         },
@@ -534,13 +534,13 @@ impl<'this, Snapshot: ReadableSnapshot> TypeGraphSeedingContext<'this, Snapshot>
                 }
                 Constraint::Has(has) => edges.push(self.seed_edge(constraint, has, vertices)?),
                 Constraint::Is(is) => edges.push(self.seed_edge(constraint, is, vertices)?),
-                Constraint::Comparison(cmp) => {
-                    // We don't use comparisons to propagate, but we still want to use it to prune.
-                    // And we only prune concept types across edges for now.
-                    if let (Some(VertexTypeAnnotations::Concept(_)), Some(VertexTypeAnnotations::Concept(_))) =
-                        (vertices.get(cmp.left()), vertices.get(cmp.right()))
+                Constraint::Comparison(comparison) => {
+                    if !self.is_write_stage()
+                        || [comparison.lhs(), comparison.rhs()]
+                            .iter()
+                            .all(|vertex| matches!(vertices.get(vertex), Some(VertexTypeAnnotations::Concept(_))))
                     {
-                        edges.push(self.seed_edge(constraint, cmp, vertices)?)
+                        edges.push(self.seed_comparison_edge(constraint, comparison, vertices)?);
                     }
                 }
                 Constraint::Owns(owns) => edges.push(self.seed_edge(constraint, owns, vertices)?),
@@ -589,7 +589,49 @@ impl<'this, Snapshot: ReadableSnapshot> TypeGraphSeedingContext<'this, Snapshot>
         let right_to_left = inner.annotate_right_to_left(self, right_vertex_types, left_vertex_types)?;
         debug_assert!(left_to_right.values().all(|v| !v.is_empty()));
         debug_assert!(right_to_left.values().all(|v| !v.is_empty()));
-        Ok(TypeInferenceEdge::build(constraint, left, right, left_to_right, right_to_left))
+        Ok(TypeInferenceEdge::from_concepts(constraint, left, right, left_to_right, right_to_left))
+    }
+
+    fn seed_comparison_edge<'conj>(
+        &self,
+        constraint: &'conj Constraint<Variable>,
+        comparison: &Comparison<Variable>,
+        vertices: &mut VertexAnnotations,
+    ) -> Result<TypeInferenceEdge<'conj>, TypeInferenceError> {
+        let (left, right) = (comparison.lhs(), comparison.rhs());
+        for vertex in [left, right] {
+            if let Vertex::Parameter(ParameterID::Value(_, ParameterValueType::Builtin(value_type), _)) = vertex {
+                vertices.insert(vertex.clone(), VertexTypeAnnotations::value_from([*value_type]));
+            }
+        }
+        let operand_types = |vertex| {
+            vertices[vertex]
+                .iter_types()
+                .filter_map(|entry| {
+                    let value_type = match entry {
+                        VertexTypeAnnotationsEntry::Value(value_type) => Some(value_type),
+                        VertexTypeAnnotationsEntry::Concept(Type::Attribute(attribute)) => {
+                            match attribute.get_value_type_without_source(self.snapshot, self.type_manager) {
+                                Ok(value_type) => value_type,
+                                Err(error) => return Some(Err(error)),
+                            }
+                        }
+                        VertexTypeAnnotationsEntry::Concept(_) => None,
+                    };
+                    value_type.map(|value_type| Ok((entry, value_type.category())))
+                })
+                .collect::<Result<Vec<_>, Box<ConceptReadError>>>()
+        };
+        let left_types = operand_types(left)?;
+        let right_types = operand_types(right)?;
+        let compatible_pairs = left_types.into_iter().flat_map(|(left_type, category)| {
+            let comparable = comparison.comparator().comparable_categories(category);
+            right_types
+                .iter()
+                .filter(move |(_, category)| comparable.contains(category))
+                .map(move |&(right_type, _)| (left_type, right_type))
+        });
+        Ok(TypeInferenceEdge::from_pairs(constraint, left.clone(), right.clone(), compatible_pairs))
     }
 
     fn seed_expressions(&self, graph: &mut TypeInferenceGraph<'_>) -> Result<(), TypeInferenceError> {
@@ -1218,112 +1260,6 @@ impl BinaryConstraint for Is<Variable> {
 }
 
 // TODO: This is very inefficient. If needed, We can replace uses by a specialised implementation which pre-computes attributes by value-type.
-impl BinaryConstraint for Comparison<Variable> {
-    fn left(&self) -> &Vertex<Variable> {
-        self.lhs()
-    }
-
-    fn right(&self) -> &Vertex<Variable> {
-        self.rhs()
-    }
-
-    fn annotate_left_to_right(
-        &self,
-        context: &TypeGraphSeedingContext<'_, impl ReadableSnapshot>,
-        left_types: &ConceptVertexTypes,
-        allowed_right_types: &ConceptVertexTypes,
-    ) -> Result<BTreeMap<TypeAnnotation, ConceptVertexTypes>, Box<ConceptReadError>> {
-        let mut left_to_right = BTreeMap::new();
-        context.may_assert_no_abstract(self.left(), &left_types);
-        context.may_assert_no_abstract(self.right(), &allowed_right_types);
-        // TODO: Optimise?
-        for left_type in left_types {
-            let mut right_annotations = ConceptVertexTypes::new();
-            let left_value_type = match left_type {
-                TypeAnnotation::Attribute(attribute) => {
-                    attribute.get_value_type_without_source(context.snapshot, context.type_manager)?
-                }
-                _ => None,
-            };
-            if let Some(value_type) = left_value_type {
-                let comparable_types = self.comparator().comparable_categories(value_type.category());
-                for subattr in allowed_right_types {
-                    if let Some(subvaluetype) = subattr
-                        .as_attribute_type()
-                        .get_value_type_without_source(context.snapshot, context.type_manager)?
-                    {
-                        if comparable_types.contains(&subvaluetype.category()) {
-                            right_annotations.insert(subattr.as_attribute_type().into());
-                        }
-                    }
-                }
-            }
-            context.may_assert_no_abstract(self.right(), &right_annotations);
-            if !right_annotations.is_empty() {
-                left_to_right.insert(*left_type, right_annotations);
-            }
-        }
-        Ok(left_to_right)
-    }
-
-    fn annotate_right_to_left(
-        &self,
-        context: &TypeGraphSeedingContext<'_, impl ReadableSnapshot>,
-        right_types: &ConceptVertexTypes,
-        allowed_left_types: &ConceptVertexTypes,
-    ) -> Result<BTreeMap<TypeAnnotation, ConceptVertexTypes>, Box<ConceptReadError>> {
-        let mut right_to_left = BTreeMap::new();
-        #[cfg(debug_assertions)]
-        context.may_assert_no_abstract(self.left(), &allowed_left_types);
-        context.may_assert_no_abstract(self.right(), &right_types);
-        // TODO: Optimise?
-        for right_type in right_types {
-            let mut left_annotations = ConceptVertexTypes::new();
-            let right_value_type = match right_type {
-                TypeAnnotation::Attribute(attribute) => {
-                    attribute.get_value_type_without_source(context.snapshot, context.type_manager)?
-                }
-                _ => None,
-            };
-            if let Some(value_type) = right_value_type {
-                let comparable_types = self.comparator().comparable_categories(value_type.category());
-                for &subattr in allowed_left_types {
-                    if let Some(subvaluetype) = subattr
-                        .as_attribute_type()
-                        .get_value_type_without_source(context.snapshot, context.type_manager)?
-                    {
-                        if comparable_types.contains(&subvaluetype.category()) {
-                            left_annotations.insert(subattr.into());
-                        }
-                    }
-                }
-            }
-            context.may_assert_no_abstract(self.left(), &left_annotations);
-            if !left_annotations.is_empty() {
-                right_to_left.insert(*right_type, left_annotations);
-            }
-        }
-        Ok(right_to_left)
-    }
-
-    fn annotate_left_to_right_for_type(
-        &self,
-        _context: &TypeGraphSeedingContext<'_, impl ReadableSnapshot>,
-        _left_type: &TypeAnnotation,
-        _collector: &mut ConceptVertexTypes,
-    ) -> Result<(), Box<ConceptReadError>> {
-        unreachable!()
-    }
-
-    fn annotate_right_to_left_for_type(
-        &self,
-        _context: &TypeGraphSeedingContext<'_, impl ReadableSnapshot>,
-        _left_type: &TypeAnnotation,
-        _collector: &mut ConceptVertexTypes,
-    ) -> Result<(), Box<ConceptReadError>> {
-        unreachable!()
-    }
-}
 
 struct PlayerRoleEdge<'graph> {
     links: &'graph Links<Variable>,
@@ -1524,8 +1460,8 @@ pub mod tests {
     use crate::annotation::{
         function::EmptyAnnotatedFunctionSignatures,
         inference::{
-            VertexAnnotations,
-            match_inference::{TypeInferenceGraph, tests::expected_edge},
+            VertexAnnotations, VertexTypeAnnotations,
+            match_inference::{TypeInferenceEdge, TypeInferenceGraph, tests::expected_edge},
             type_seeder::{TypeGraphSeedingContext, TypeInferenceMode},
         },
         tests::{
@@ -1757,7 +1693,10 @@ pub mod tests {
             ));
             // Try seeding
             conjunction.constraints_mut().add_isa(IsaKind::Exact, var_x, Vertex::Variable(var_t), None).unwrap();
-            conjunction.constraints_mut().add_comparison(var_x.into(), parameter_5, Comparator::Equal, None).unwrap();
+            conjunction
+                .constraints_mut()
+                .add_comparison(var_x.into(), parameter_5.clone(), Comparator::Equal, None)
+                .unwrap();
 
             let block = builder.finish().unwrap();
             let conjunction = block.conjunction();
@@ -1765,7 +1704,7 @@ pub mod tests {
             let types_x = BTreeSet::from([type_age, type_catname, type_dogname]);
             let types_t = BTreeSet::from([type_name, type_age, type_catname, type_dogname]);
             let constraints = conjunction.constraints();
-            let expected_graph = TypeInferenceGraph {
+            let mut expected_graph = TypeInferenceGraph {
                 conjunction,
                 vertices: VertexAnnotations::from_iter([(var_x.into(), types_x), (var_t.into(), types_t)]),
                 edges: vec![expected_edge(
@@ -1777,6 +1716,15 @@ pub mod tests {
                 expressions: Vec::new(),
                 nested_disjunctions: Vec::new(),
             };
+            expected_graph
+                .vertices
+                .insert(parameter_5.clone(), VertexTypeAnnotations::value_from([ValueType::Integer]));
+            expected_graph.edges.push(TypeInferenceEdge::from_pairs(
+                &constraints[1],
+                var_x.into(),
+                parameter_5,
+                [(type_age.into(), ValueType::Integer.into())],
+            ));
 
             let snapshot = storage.clone().open_snapshot_write();
             let empty_function_cache = EmptyAnnotatedFunctionSignatures;

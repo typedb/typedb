@@ -200,13 +200,21 @@ fn construct_error_message_for_unsatisfiable_edge(
     let resolve_vertex = |vertex: &Vertex<Variable>| match vertex {
         Vertex::Variable(v) => ctx.variable_registry.get_variable_name_or_unnamed(*v).to_owned(),
         Vertex::Label(label) => label.scoped_name().as_str().to_string(),
-        Vertex::Parameter(_) => unreachable!("Parameters can't be involved in TypeInferenceEdges"),
+        Vertex::Parameter(_) => "literal".to_owned(),
     };
     let resolve_type_label = |type_: VertexTypeAnnotationsEntry| match type_ {
-        VertexTypeAnnotationsEntry::Concept(type_) => type_
-            .get_label(ctx.snapshot, ctx.type_manager)
-            .map(|label| label.scoped_name().to_string())
-            .unwrap_or_else(|_| "(Error while resolving label)".to_owned()),
+        VertexTypeAnnotationsEntry::Concept(type_) => {
+            let label = type_
+                .get_label(ctx.snapshot, ctx.type_manager)
+                .map(|label| label.scoped_name().to_string())
+                .unwrap_or_else(|_| "(Error while resolving label)".to_owned());
+            if let (Constraint::Comparison(_), TypeAnnotation::Attribute(attribute)) = (edge.constraint, type_)
+                && let Ok(Some(value_type)) = attribute.get_value_type_without_source(ctx.snapshot, ctx.type_manager)
+            {
+                return format!("{label} ({})", value_type.category());
+            }
+            label
+        }
         VertexTypeAnnotationsEntry::Value(type_) => type_.category().name().to_owned(),
     };
     let left_variable = resolve_vertex(&edge.left);
@@ -229,7 +237,7 @@ fn pre_check_edges_for_trivial_unsatisfiability<'a>(
     graph: &'a TypeInferenceGraph<'a>,
 ) -> Result<(), (&'a TypeInferenceGraph<'a>, &'a TypeInferenceEdge<'a>)> {
     let mut thing_edges = graph.edges.iter().filter(|edge| match &edge.constraint {
-        Constraint::Links(_) | Constraint::Has(_) | Constraint::Isa(_) => true,
+        Constraint::Links(_) | Constraint::Has(_) | Constraint::Isa(_) | Constraint::Comparison(_) => true,
         _ => false,
     });
     if let Some(edge) = thing_edges.find(|edge| edge.left_to_right.is_empty() || edge.right_to_left.is_empty()) {
@@ -294,43 +302,54 @@ pub(crate) struct TypeInferenceEdge<'this> {
     pub(crate) constraint: &'this Constraint<Variable>,
     pub(crate) left: Vertex<Variable>,
     pub(crate) right: Vertex<Variable>,
-    pub(crate) left_to_right: BTreeMap<TypeAnnotation, BTreeSet<TypeAnnotation>>,
-    pub(crate) right_to_left: BTreeMap<TypeAnnotation, BTreeSet<TypeAnnotation>>,
+    pub(crate) left_to_right: EdgeAnnotations,
+    pub(crate) right_to_left: EdgeAnnotations,
 }
+
+type EdgeAnnotations = BTreeMap<VertexTypeAnnotationsEntry, BTreeSet<VertexTypeAnnotationsEntry>>;
 
 impl<'this> TypeInferenceEdge<'this> {
     // Construction
 
-    pub(crate) fn build(
+    pub(crate) fn from_concepts(
         constraint: &'this Constraint<Variable>,
         left: Vertex<Variable>,
         right: Vertex<Variable>,
         initial_left_to_right: BTreeMap<TypeAnnotation, ConceptVertexTypes>,
         initial_right_to_left: BTreeMap<TypeAnnotation, ConceptVertexTypes>,
     ) -> TypeInferenceEdge<'this> {
-        // The left_to_right & right_to_left sets must be consistent with each other. i.e.
-        //   They must contain the same set of edges.
-        // This is a pre-condition to the type-inference loop.
-        // This is currently true by construction.
-        debug_assert!(
-            initial_left_to_right
-                .iter()
-                .all(|(u, vs)| vs.iter().all(|v| initial_right_to_left.get(v).unwrap().contains(u)))
-        );
-        debug_assert!(
-            initial_right_to_left
-                .iter()
-                .all(|(u, vs)| vs.iter().all(|v| initial_left_to_right.get(v).unwrap().contains(u)))
-        );
-        let left_to_right = initial_left_to_right.into_iter().map(|(k, v)| (k, v.0)).collect();
-        let right_to_left = initial_right_to_left.into_iter().map(|(k, v)| (k, v.0)).collect();
-        TypeInferenceEdge { constraint, left, right, left_to_right, right_to_left }
+        let to_entries = |annotations: BTreeMap<TypeAnnotation, ConceptVertexTypes>| -> EdgeAnnotations {
+            annotations
+                .into_iter()
+                .map(|(key, types)| (key.into(), types.0.into_iter().map(Into::into).collect()))
+                .collect()
+        };
+        let left_to_right = to_entries(initial_left_to_right);
+        let right_to_left = to_entries(initial_right_to_left);
+        debug_assert!(left_to_right.iter().all(|(l, rs)| rs.iter().all(|r| right_to_left[r].contains(l))));
+        debug_assert!(right_to_left.iter().all(|(r, ls)| ls.iter().all(|l| left_to_right[l].contains(r))));
+        Self { constraint, left, right, left_to_right, right_to_left }
+    }
+
+    pub(crate) fn from_pairs(
+        constraint: &'this Constraint<Variable>,
+        left: Vertex<Variable>,
+        right: Vertex<Variable>,
+        pairs: impl IntoIterator<Item = (VertexTypeAnnotationsEntry, VertexTypeAnnotationsEntry)>,
+    ) -> Self {
+        let mut left_to_right = EdgeAnnotations::new();
+        let mut right_to_left = EdgeAnnotations::new();
+        for (l, r) in pairs {
+            left_to_right.entry(l).or_default().insert(r);
+            right_to_left.entry(r).or_default().insert(l);
+        }
+        Self { constraint, left, right, left_to_right, right_to_left }
     }
 
     fn remove_type_from_values_of(
-        type_: &TypeAnnotation,
-        keys_to_look_under: &BTreeSet<TypeAnnotation>,
-        remove_from_values_of: &mut BTreeMap<TypeAnnotation, BTreeSet<TypeAnnotation>>,
+        type_: &VertexTypeAnnotationsEntry,
+        keys_to_look_under: &BTreeSet<VertexTypeAnnotationsEntry>,
+        remove_from_values_of: &mut EdgeAnnotations,
     ) {
         for other_type in keys_to_look_under {
             let value_set_to_remove_from = remove_from_values_of.get_mut(other_type).unwrap();
@@ -540,7 +559,24 @@ impl FullTypeInferenceGraph<'_> {
         let mut constraint_annotations = HashMap::new();
         let mut combine_links_edges = HashMap::new();
         for edge in edges {
+            if matches!(vertices.get(&edge.left), Some(VertexTypeAnnotations::Value(_)))
+                || matches!(vertices.get(&edge.right), Some(VertexTypeAnnotations::Value(_)))
+            {
+                continue;
+            }
             let TypeInferenceEdge { constraint, left_to_right, right_to_left, .. } = edge;
+            let to_concepts = |annotations: EdgeAnnotations| {
+                let concept = |entry| match entry {
+                    VertexTypeAnnotationsEntry::Concept(type_) => type_,
+                    VertexTypeAnnotationsEntry::Value(_) => unreachable!(),
+                };
+                annotations
+                    .into_iter()
+                    .map(|(key, types)| (concept(key), types.into_iter().map(concept).collect()))
+                    .collect()
+            };
+            let left_to_right = to_concepts(left_to_right);
+            let right_to_left = to_concepts(right_to_left);
             if let Constraint::Links(links) = edge.constraint {
                 if let Some((other_left_right, other_right_left)) = combine_links_edges.remove(&edge.right) {
                     let lrf_annotation = {
@@ -562,7 +598,7 @@ impl FullTypeInferenceGraph<'_> {
 
         let mut concept_vertex_annotations = BTreeMap::new();
         let mut value_vertex_annotations = BTreeMap::new();
-        vertices.into_iter().for_each(|(variable, types)| match types {
+        vertices.into_iter().filter(|(vertex, _)| !vertex.is_parameter()).for_each(|(variable, types)| match types {
             VertexTypeAnnotations::Concept(types) => {
                 concept_vertex_annotations.insert(variable.into(), Arc::new(types.0));
             }
@@ -874,15 +910,12 @@ pub mod tests {
         right: Vertex<Variable>,
         left_right_type_pairs: Vec<(Type, Type)>,
     ) -> TypeInferenceEdge<'_> {
-        let mut left_to_right = BTreeMap::new();
-        let mut right_to_left = BTreeMap::new();
-        for (l, r) in left_right_type_pairs {
-            left_to_right.entry(l).or_insert_with(BTreeSet::new);
-            left_to_right.get_mut(&l).unwrap().insert(r);
-            right_to_left.entry(r).or_insert_with(BTreeSet::new);
-            right_to_left.get_mut(&r).unwrap().insert(l);
-        }
-        TypeInferenceEdge { constraint, left, right, left_to_right, right_to_left }
+        TypeInferenceEdge::from_pairs(
+            constraint,
+            left,
+            right,
+            left_right_type_pairs.into_iter().map(|(l, r)| (l.into(), r.into())),
+        )
     }
 
     #[test]
