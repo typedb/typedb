@@ -1484,6 +1484,9 @@ impl ConjunctionPlan<'_> {
                     conjunction_builder.push_step(&HashMap::new(), step_builder.into())
                 }
             }
+            for output in self.outputs_of_pattern(producer) {
+                conjunction_builder.produced_so_far.insert(self.graph.index_to_variable[&output]);
+            }
         }
         conjunction_builder.finish_one();
         Ok(())
