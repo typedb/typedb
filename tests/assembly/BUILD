@@ -10,7 +10,8 @@ env = select({
     "@typedb_bazel_distribution//platform:is_linux_arm64" : {"TYPEDB_ASSEMBLY_ARCHIVE":"typedb-all-linux-arm64.tar.gz"},
     "@typedb_bazel_distribution//platform:is_mac_x86_64" : {"TYPEDB_ASSEMBLY_ARCHIVE": "typedb-all-mac-x86_64.zip"},
     "@typedb_bazel_distribution//platform:is_mac_arm64" : {"TYPEDB_ASSEMBLY_ARCHIVE":"typedb-all-mac-arm64.zip"},
-    "@typedb_bazel_distribution//platform:is_windows_x86_64" :  {"TYPEDB_ASSEMBLY_ARCHIVE":"typedb-all-windows-x86_64.zip"}
+    "@typedb_bazel_distribution//platform:is_windows_x86_64" :  {"TYPEDB_ASSEMBLY_ARCHIVE":"typedb-all-windows-x86_64.zip"},
+    "@typedb_bazel_distribution//platform:is_windows_arm64" :  {"TYPEDB_ASSEMBLY_ARCHIVE":"typedb-all-windows-arm64.zip"},
 })
 
 rust_test(

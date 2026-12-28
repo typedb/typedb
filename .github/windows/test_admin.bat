@@ -9,14 +9,14 @@ REM Linux/macOS still run these tests under bazel.
 
 CALL refreshenv
 
-cargo test -p server --test test_admin_service
+cargo test --release -p server --test test_admin_service
 if %errorlevel% neq 0 exit /b %errorlevel%
 
-cargo test -p typedb-admin --lib
+cargo test --release -p typedb-admin --lib
 if %errorlevel% neq 0 exit /b %errorlevel%
 
-cargo build -p typedb_server_bin -p typedb_admin_bin
+cargo build --release -p typedb_server_bin -p typedb_admin_bin
 if %errorlevel% neq 0 exit /b %errorlevel%
 
-cargo test -p typedb_admin_bin --test test_admin_assembly
+cargo test --release -p typedb_admin_bin --test test_admin_assembly
 if %errorlevel% neq 0 exit /b %errorlevel%

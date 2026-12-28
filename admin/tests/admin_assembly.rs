@@ -11,7 +11,7 @@
 //   archive and invokes the binaries through the bash launcher.
 //
 // * Direct mode (env var unset, used by cargo on Windows where bazel is not currently supported):
-//   uses cargo-built binaries at `target/debug/` directly.
+//   uses the cargo-built binaries of the same profile as the test directly.
 
 use std::{
     env,
@@ -59,7 +59,9 @@ fn typedb_command(subcommand: &str) -> Command {
         }
         None => {
             let suffix = if cfg!(windows) { ".exe" } else { "" };
-            let bin = workspace_root().join("target").join("debug").join(format!("typedb_{subcommand}_bin{suffix}"));
+            // The test runs from target/<profile>/deps/
+            let profile_dir = env::current_exe().unwrap().parent().unwrap().parent().unwrap().to_path_buf();
+            let bin = profile_dir.join(format!("typedb_{subcommand}_bin{suffix}"));
             assert!(
                 bin.exists(),
                 "{bin:?} not built. Run `cargo build -p typedb_server_bin -p typedb_admin_bin` first."

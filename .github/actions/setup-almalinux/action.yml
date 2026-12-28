@@ -1,0 +1,35 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+name: Set up AlmaLinux
+description: Installs the C++ toolchain and Bazel in the AlmaLinux 8 (glibc 2.28) container used for Linux artifacts.
+
+inputs:
+  cache-credential:
+    description: Service account key (JSON) for writing to the remote cache. Without it, the cache is read-only.
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        dnf install -y --setopt=install_weak_deps=False gcc-toolset-14-gcc-c++ clang lld python3.11 tar
+        ln -sf /usr/bin/python3.11 /usr/local/bin/python3
+        echo "CC=/opt/rh/gcc-toolset-14/root/usr/bin/gcc" >> "$GITHUB_ENV"
+        # The workspace is owned by the runner user, not by the container's root
+        git config --global --add safe.directory "$GITHUB_WORKSPACE"
+    - shell: bash
+      run: |
+        if [ "$(uname -m)" = x86_64 ]; then
+          arch=amd64 sha=61699e22abb2a26304edfa1376f65ad24191f94a4ffed68a58d42b6fee01e124
+        else
+          arch=arm64 sha=a836972b8a7c34970fb9ecc44768ece172f184c5f7e2972c80033fcdcf8c1870
+        fi
+        curl -fsSL -o /usr/local/bin/bazel \
+          "https://github.com/bazelbuild/bazelisk/releases/download/v1.17.0/bazelisk-linux-$arch"
+        echo "$sha  /usr/local/bin/bazel" | sha256sum -c -
+        chmod a+x /usr/local/bin/bazel
+    - uses: typedb/typedb-dependencies/.github/actions/setup-bazel@master
+      with:
+        cache-credential: ${{ inputs.cache-credential }}
