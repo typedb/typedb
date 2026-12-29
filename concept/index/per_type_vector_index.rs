@@ -4,7 +4,12 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 
-use std::{collections::BTreeMap, fmt, fs, io, path::Path, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    fmt, fs, io,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use encoding::{graph::type_::vertex::TypeID, value::value_type::VectorTypeParameters};
 use storage::sequence_number::SequenceNumber;
@@ -14,22 +19,27 @@ use super::{per_type_vector_index_for_sequence::PerTypeVectorIndexForSequence, v
 #[derive(Clone)]
 pub(super) struct PerTypeVectorIndex {
     type_id: TypeID,
+    directory: Arc<Path>,
     indices: Arc<BTreeMap<SequenceNumber, Arc<PerTypeVectorIndexForSequence>>>,
 }
 
 impl PerTypeVectorIndex {
-    pub(super) fn new(type_id: TypeID) -> Self {
-        Self { type_id, indices: Arc::default() }
+    pub(super) fn new(type_id: TypeID, directory: &Path) -> Self {
+        Self { type_id, directory: directory.into(), indices: Arc::default() }
     }
 
-    pub(super) fn load(type_id: TypeID, type_dir: &Path) -> io::Result<Self> {
+    pub(super) fn load(type_id: TypeID, directory: &Path) -> io::Result<Self> {
         let mut indices = BTreeMap::new();
-        for entry in fs::read_dir(type_dir)? {
+        for entry in fs::read_dir(directory)? {
             let entry = entry?;
             let Some(start) = entry.file_name().to_str().and_then(|name| name.parse::<u64>().ok()) else { continue };
-            indices.insert(SequenceNumber::new(start), Arc::new(PerTypeVectorIndexForSequence::load(&entry.path())?));
+            indices.insert(SequenceNumber::new(start), Arc::new(PerTypeVectorIndexForSequence::load(entry.path())?));
         }
-        Ok(Self { type_id, indices: Arc::new(indices) })
+        Ok(Self { type_id, directory: directory.into(), indices: Arc::new(indices) })
+    }
+
+    fn index_directory(&self, start: SequenceNumber) -> PathBuf {
+        self.directory.join(start.number().to_string())
     }
 
     fn get(&self, sequence_number: SequenceNumber) -> Option<&PerTypeVectorIndexForSequence> {
@@ -81,8 +91,9 @@ impl PerTypeVectorIndex {
         parameters: VectorTypeParameters,
     ) -> Result<(), VectorIndexError> {
         if !self.indices.contains_key(&start) {
-            Arc::make_mut(&mut self.indices)
-                .insert(start, Arc::new(PerTypeVectorIndexForSequence::create(parameters)?));
+            let index =
+                PerTypeVectorIndexForSequence::create(parameters, INITIAL_CAPACITY, self.index_directory(start))?;
+            Arc::make_mut(&mut self.indices).insert(start, Arc::new(index));
         }
         Ok(())
     }
@@ -95,15 +106,32 @@ impl PerTypeVectorIndex {
         self.get_for_insert(sequence_number)?.insert_all(vectors)
     }
 
-    pub(super) fn checkpoint_to(&self, directory: Option<&Path>, checkpoint_dir: &Path) -> io::Result<()> {
+    pub(super) fn checkpoint_to(&self, checkpoint_dir: &Path) -> io::Result<()> {
         for (start, index) in self.indices.iter() {
-            let start_dir = start.number().to_string();
-            let directory = directory.map(|directory| directory.join(&start_dir));
-            index.checkpoint_to(directory.as_deref(), &checkpoint_dir.join(&start_dir))?;
+            index.save()?;
+            let index_dir = self.index_directory(*start);
+            link_directory(&index_dir, &checkpoint_dir.join(index_dir.file_name().unwrap()))?;
         }
         durability::sync_directory(checkpoint_dir)
     }
 }
+
+/// Makes `target` hold the files of `source`, as hard links where the file system allows it and as copies otherwise.
+pub(super) fn link_directory(source: &Path, target: &Path) -> io::Result<()> {
+    fs::create_dir_all(target)?;
+    for entry in fs::read_dir(source)? {
+        let from = entry?.path();
+        let to = target.join(from.file_name().unwrap());
+        if from.is_dir() {
+            link_directory(&from, &to)?;
+        } else {
+            fs::hard_link(&from, &to).or_else(|_| fs::copy(&from, &to).map(|_| ()))?;
+        }
+    }
+    durability::sync_directory(target)
+}
+
+const INITIAL_CAPACITY: usize = 1024;
 
 impl fmt::Debug for PerTypeVectorIndex {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

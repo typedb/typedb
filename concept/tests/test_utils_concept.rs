@@ -25,7 +25,7 @@ use storage::{
 static VECTOR_INDEXES: Mutex<Vec<(Weak<MVCCStorage<WALClient>>, Arc<VectorIndex>)>> = Mutex::new(Vec::new());
 
 pub fn setup_concept_storage(storage: &mut Arc<MVCCStorage<WALClient>>) {
-    let vector_index = Arc::new(VectorIndex::new());
+    let vector_index = Arc::new(VectorIndex::create(storage.path().join("vector_index")));
     {
         let storage = Arc::get_mut(storage).unwrap();
         storage.durability_mut().register_record_type::<Statistics>();

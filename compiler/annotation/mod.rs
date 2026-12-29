@@ -383,6 +383,7 @@ pub mod tests {
     use std::sync::Arc;
 
     use concept::{
+        index::vector_index::VectorIndex,
         thing::{statistics::Statistics, thing_manager::ThingManager},
         type_::type_manager::TypeManager,
     };
@@ -461,7 +462,7 @@ pub mod tests {
             thing_vertex_generator.clone(),
             type_manager.clone(),
             Arc::new(Statistics::new(DurabilitySequenceNumber::MIN)),
-            Arc::default(),
+            Arc::new(VectorIndex::create(std::env::temp_dir().join("unsaved_vector_index"))),
         );
 
         (type_manager, thing_manager)

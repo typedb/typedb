@@ -15,6 +15,7 @@ use std::{
 };
 
 use concept::{
+    index::vector_index::VectorIndex,
     thing::{object::ObjectAPI, statistics::Statistics, thing_manager::ThingManager},
     type_::{
         Ordering, OwnerAPI,
@@ -61,8 +62,9 @@ fn write_entity_attributes(
             type_vertex_generator.clone(),
             Some(schema_cache),
         ));
+        let vector_index = Arc::new(VectorIndex::create(std::env::temp_dir().join("unsaved_vector_index")));
         let thing_manager =
-            ThingManager::new(thing_vertex_generator.clone(), type_manager.clone(), statistics, Arc::default());
+            ThingManager::new(thing_vertex_generator.clone(), type_manager.clone(), statistics, vector_index);
 
         let person_type = type_manager.get_entity_type(&snapshot, PERSON_LABEL.get().unwrap()).unwrap().unwrap();
         let age_type = type_manager.get_attribute_type(&snapshot, AGE_LABEL.get().unwrap()).unwrap().unwrap();

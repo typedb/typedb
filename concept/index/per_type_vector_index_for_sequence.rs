@@ -8,7 +8,7 @@ use std::{
     fs,
     fs::File,
     io,
-    path::Path,
+    path::PathBuf,
     sync::{
         RwLock,
         atomic::{AtomicBool, Ordering},
@@ -22,12 +22,17 @@ use super::vector_index::VectorIndexError;
 
 pub(super) struct PerTypeVectorIndexForSequence {
     hot_shard: RwLock<Index>,
+    directory: PathBuf,
     dirty: AtomicBool,
     parameters: VectorTypeParameters,
 }
 
 impl PerTypeVectorIndexForSequence {
-    pub(super) fn create(parameters: VectorTypeParameters) -> Result<Self, VectorIndexError> {
+    pub(super) fn create(
+        parameters: VectorTypeParameters,
+        initial_capacity: usize,
+        directory: PathBuf,
+    ) -> Result<Self, VectorIndexError> {
         let dimensions = parameters.length as usize;
         let options = IndexOptions {
             dimensions,
@@ -42,38 +47,21 @@ impl PerTypeVectorIndexForSequence {
         };
         let index = usearch::new_index(&options)
             .map_err(|err| VectorIndexError::IndexCreate { dimensions, reason: err.to_string() })?;
-        Ok(Self { hot_shard: RwLock::new(index), dirty: AtomicBool::new(true), parameters })
+        index.reserve(initial_capacity).map_err(|err| VectorIndexError::IndexGrow { reason: err.to_string() })?;
+        Ok(Self { hot_shard: RwLock::new(index), directory, dirty: AtomicBool::new(true), parameters })
     }
 
-    pub(super) fn load(dir: &Path) -> io::Result<Self> {
-        let path = dir.join(HOT_SHARD_FILE_NAME);
+    pub(super) fn load(directory: PathBuf) -> io::Result<Self> {
+        let path = directory.join(HOT_SHARD_FILE_NAME);
         let index = Index::restore(path.to_str().unwrap()).map_err(|err| {
             io::Error::new(io::ErrorKind::InvalidData, format!("failed to load vector index {path:?}: {err}"))
         })?;
         let parameters = VectorTypeParameters::new(index.dimensions() as u16, VectorPrecision::Float32);
-        Ok(Self { hot_shard: RwLock::new(index), dirty: AtomicBool::new(true), parameters })
+        Ok(Self { hot_shard: RwLock::new(index), directory, dirty: AtomicBool::new(false), parameters })
     }
 
-    pub(super) fn get_value(&self, key: u64) -> Option<Vec<f32>> {
-        let index = self.hot_shard.read().unwrap();
-        let mut buffer = vec![0.0f32; index.dimensions()];
-        let found = index.get(key, &mut buffer).unwrap_or_else(|err| panic!("failed to read vector from index: {err}"));
-        (found > 0).then_some(buffer)
-    }
-
-    pub(super) fn search_by_approximate_nearest_neighbour(
-        &self,
-        reference_point: &[f32],
-        count: usize,
-    ) -> Result<Vec<(u64, f32)>, VectorIndexError> {
-        let matches = self.hot_shard.read().unwrap().search(reference_point, count);
-        let matches = matches.or_else(|_| self.hot_shard.write().unwrap().search(reference_point, count));
-        let matches = matches.map_err(|err| VectorIndexError::IndexSearch { reason: err.to_string() })?;
-        Ok(matches.keys.into_iter().zip(matches.distances).collect())
-    }
-
-    pub(super) fn get_count(&self) -> usize {
-        self.hot_shard.read().unwrap().size()
+    pub(super) fn get_parameters(&self) -> VectorTypeParameters {
+        self.parameters
     }
 
     pub(super) fn insert_all(&self, vectors: &[(u64, Vec<f32>)]) -> Result<(), VectorIndexError> {
@@ -98,40 +86,46 @@ impl PerTypeVectorIndexForSequence {
         Ok(())
     }
 
-    pub(super) fn get_parameters(&self) -> VectorTypeParameters {
-        self.parameters
+    pub(super) fn search_by_approximate_nearest_neighbour(
+        &self,
+        reference_point: &[f32],
+        count: usize,
+    ) -> Result<Vec<(u64, f32)>, VectorIndexError> {
+        let matches = self.hot_shard.read().unwrap().search(reference_point, count);
+        let matches = matches.or_else(|_| self.hot_shard.write().unwrap().search(reference_point, count));
+        let matches = matches.map_err(|err| VectorIndexError::IndexSearch { reason: err.to_string() })?;
+        Ok(matches.keys.into_iter().zip(matches.distances).collect())
     }
 
-    pub(super) fn checkpoint_to(&self, directory: Option<&Path>, checkpoint_dir: &Path) -> io::Result<()> {
-        fs::create_dir_all(checkpoint_dir)?;
-        let checkpoint_file = checkpoint_dir.join(HOT_SHARD_FILE_NAME);
-        match directory {
-            Some(directory) => {
-                fs::create_dir_all(directory)?;
-                let file = directory.join(HOT_SHARD_FILE_NAME);
-                if self.dirty.swap(false, Ordering::Acquire) {
-                    if let Err(error) = self.write_file(&file) {
-                        self.dirty.store(true, Ordering::Release);
-                        return Err(error);
-                    }
-                }
-                fs::hard_link(&file, &checkpoint_file).or_else(|_| fs::copy(&file, &checkpoint_file).map(|_| ()))?;
-                durability::sync_directory(checkpoint_dir)
-            }
-            None => self.write_file(&checkpoint_file),
+    pub(super) fn get_value(&self, key: u64) -> Option<Vec<f32>> {
+        let index = self.hot_shard.read().unwrap();
+        let mut buffer = vec![0.0f32; index.dimensions()];
+        let found = index.get(key, &mut buffer).unwrap_or_else(|err| panic!("failed to read vector from index: {err}"));
+        (found > 0).then_some(buffer)
+    }
+
+    pub(super) fn get_count(&self) -> usize {
+        self.hot_shard.read().unwrap().size()
+    }
+
+    pub(super) fn save(&self) -> io::Result<()> {
+        if !self.dirty.swap(false, Ordering::Acquire) {
+            return Ok(());
         }
+        self.write_file().inspect_err(|_| self.dirty.store(true, Ordering::Release))
     }
 
-    fn write_file(&self, target: &Path) -> io::Result<()> {
+    fn write_file(&self) -> io::Result<()> {
+        fs::create_dir_all(&self.directory)?;
+        let target = self.directory.join(HOT_SHARD_FILE_NAME);
         let staging = target.with_extension("tmp");
         let index = self.hot_shard.read().unwrap();
         index
             .save(staging.to_str().unwrap())
             .map_err(|err| io::Error::other(format!("failed to save vector index {target:?}: {err}")))?;
         File::options().write(true).open(&staging)?.sync_all()?;
-        fs::rename(&staging, target)?;
-        durability::sync_directory(target.parent().unwrap())?;
-        Ok(())
+        fs::rename(&staging, &target)?;
+        durability::sync_directory(&self.directory)
     }
 }
 
@@ -139,126 +133,404 @@ pub(super) const HOT_SHARD_FILE_NAME: &str = "hot.usearch";
 
 #[cfg(test)]
 mod test {
-    use std::path::PathBuf;
+    use std::sync::atomic::AtomicUsize;
 
     use super::*;
 
-    fn index(dimensions: u16) -> PerTypeVectorIndexForSequence {
-        PerTypeVectorIndexForSequence::create(VectorTypeParameters::new(dimensions, VectorPrecision::Float32)).unwrap()
+    const LENGTH: u16 = 2;
+    const INITIAL_CAPACITY: usize = 16;
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new() -> Self {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!("vector_index_for_sequence_{}_{id}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            Self(dir)
+        }
+
+        fn hot_file(&self) -> PathBuf {
+            self.0.join(HOT_SHARD_FILE_NAME)
+        }
     }
 
-    fn temp_root(name: &str) -> PathBuf {
-        let root = std::env::temp_dir().join(format!("per_type_vector_index_{name}_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        root
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
     }
+
+    fn parameters() -> VectorTypeParameters {
+        VectorTypeParameters::new(LENGTH, VectorPrecision::Float32)
+    }
+
+    fn create(dir: &TempDir) -> PerTypeVectorIndexForSequence {
+        PerTypeVectorIndexForSequence::create(parameters(), INITIAL_CAPACITY, dir.0.clone()).unwrap()
+    }
+
+    fn load(dir: &TempDir) -> PerTypeVectorIndexForSequence {
+        PerTypeVectorIndexForSequence::load(dir.0.clone()).unwrap()
+    }
+
+    fn save(index: &PerTypeVectorIndexForSequence) {
+        index.save().unwrap()
+    }
+
+    fn add(index: &PerTypeVectorIndexForSequence, instances: &[(u64, Vec<f32>)]) {
+        index.insert_all(instances).unwrap()
+    }
+
+    fn find(index: &PerTypeVectorIndexForSequence, reference_point: &[f32], count: usize) -> Vec<u64> {
+        let results = index.search_by_approximate_nearest_neighbour(reference_point, count).unwrap();
+        results.into_iter().map(|(key, _)| key).collect()
+    }
+
+    // construction
 
     #[test]
-    fn insert_then_get_search_and_count() {
-        let index = index(3);
-        index.insert_all(&[(100, vec![1.0, 0.0, 0.0]), (200, vec![0.0, 1.0, 0.0])]).unwrap();
+    fn creating_new_has_no_instances() {
+        let dir = TempDir::new();
 
-        assert_eq!(index.get_value(100), Some(vec![1.0, 0.0, 0.0]));
-        assert_eq!(index.get_value(300), None);
-        assert_eq!(index.get_count(), 2);
-        let results = index.search_by_approximate_nearest_neighbour(&[0.9, 0.1, 0.0], 2).unwrap();
-        assert_eq!(results.iter().map(|(key, _)| *key).collect::<Vec<_>>(), vec![100, 200]);
-    }
+        let index = create(&dir);
 
-    #[test]
-    fn search_with_mismatched_dimensions_is_rejected() {
-        let index = index(3);
-        index.insert_all(&[(100, vec![1.0, 0.0, 0.0])]).unwrap();
-        assert!(index.search_by_approximate_nearest_neighbour(&[1.0, 0.0], 1).is_err());
-    }
-
-    #[test]
-    fn insert_of_an_existing_key_is_a_no_op() {
-        let index = index(2);
-        index.insert_all(&[(100, vec![1.0, 0.0])]).unwrap();
-        index.insert_all(&[(100, vec![1.0, 0.0])]).unwrap();
-        assert_eq!(index.get_count(), 1);
-    }
-
-    #[test]
-    fn insert_with_mismatched_dimensions_is_rejected() {
-        let index = index(3);
-        assert!(index.insert_all(&[(100, vec![1.0, 0.0])]).is_err());
         assert_eq!(index.get_count(), 0);
-        assert_eq!(index.get_value(100), None);
+        assert_eq!(index.get_value(1), None);
+        assert!(find(&index, &[1.0, 0.0], 1).is_empty());
     }
 
     #[test]
-    fn checkpoint_then_load_roundtrip() {
-        let root = temp_root("roundtrip");
-        let index = index(2);
-        index.insert_all(&[(100, vec![1.0, 0.0]), (200, vec![0.0, 1.0])]).unwrap();
-        index.checkpoint_to(None, &root).unwrap();
+    fn created_saved_and_reloaded_still_has_no_instances() {
+        let dir = TempDir::new();
+        save(&create(&dir));
 
-        let loaded = PerTypeVectorIndexForSequence::load(&root).unwrap();
-        assert_eq!(loaded.get_parameters(), index.get_parameters());
-        assert_eq!(loaded.get_count(), 2);
-        assert_eq!(loaded.get_value(200), Some(vec![0.0, 1.0]));
-        assert_eq!(loaded.search_by_approximate_nearest_neighbour(&[1.0, 0.0], 1).unwrap()[0].0, 100);
+        let loaded = load(&dir);
 
-        fs::remove_dir_all(&root).unwrap();
-    }
-
-    #[test]
-    fn empty_index_roundtrips_and_accepts_vectors() {
-        let root = temp_root("empty");
-        index(2).checkpoint_to(None, &root).unwrap();
-
-        let loaded = PerTypeVectorIndexForSequence::load(&root).unwrap();
-        assert_eq!(loaded.get_parameters(), VectorTypeParameters::new(2, VectorPrecision::Float32));
         assert_eq!(loaded.get_count(), 0);
-        assert_eq!(loaded.get_value(100), None);
-        loaded.insert_all(&[(100, vec![1.0, 0.0])]).unwrap();
-        assert_eq!(loaded.get_value(100), Some(vec![1.0, 0.0]));
-
-        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
-    fn checkpoint_rewrites_the_live_file_only_when_dirty() {
-        let root = temp_root("dirty");
-        let directory = root.join("live");
-        let index = index(2);
-        index.insert_all(&[(100, vec![1.0, 0.0])]).unwrap();
+    fn instances_added_before_saving_are_there_after_reloading() {
+        let dir = TempDir::new();
+        let index = create(&dir);
+        add(&index, &[(1, vec![1.0, 0.0]), (2, vec![0.0, 1.0])]);
+        save(&index);
 
-        index.checkpoint_to(Some(&directory), &root.join("first")).unwrap();
-        assert!(!index.dirty.load(Ordering::Acquire));
-        let file = directory.join(HOT_SHARD_FILE_NAME);
-        let written = fs::metadata(&file).unwrap().modified().unwrap();
+        let loaded = load(&dir);
 
-        index.checkpoint_to(Some(&directory), &root.join("second")).unwrap();
-        assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), written, "clean index reuses the live file");
-        assert_eq!(fs::read(root.join("second").join(HOT_SHARD_FILE_NAME)).unwrap(), fs::read(&file).unwrap());
-
-        index.insert_all(&[(200, vec![0.0, 1.0])]).unwrap();
-        assert!(index.dirty.load(Ordering::Acquire));
-        index.checkpoint_to(Some(&directory), &root.join("third")).unwrap();
-        assert!(!index.dirty.load(Ordering::Acquire));
-        assert_ne!(
-            fs::read(root.join("third").join(HOT_SHARD_FILE_NAME)).unwrap(),
-            fs::read(root.join("second").join(HOT_SHARD_FILE_NAME)).unwrap(),
-            "dirty index rewrites the live file"
-        );
-
-        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(loaded.get_count(), 2);
+        assert_eq!(loaded.get_value(1), Some(vec![1.0, 0.0]));
+        assert_eq!(loaded.get_value(2), Some(vec![0.0, 1.0]));
     }
 
     #[test]
-    fn loaded_index_is_dirty_so_its_first_checkpoint_writes_the_live_file() {
-        let root = temp_root("loaded_dirty");
-        index(2).checkpoint_to(None, &root.join("first")).unwrap();
-        let loaded = PerTypeVectorIndexForSequence::load(&root.join("first")).unwrap();
-        assert!(loaded.dirty.load(Ordering::Acquire));
+    fn parameters_are_the_same_after_reloading() {
+        let dir = TempDir::new();
+        let index = create(&dir);
+        save(&index);
 
-        let directory = root.join("live");
-        loaded.checkpoint_to(Some(&directory), &root.join("next")).unwrap();
-        assert!(directory.join(HOT_SHARD_FILE_NAME).exists());
+        let loaded = load(&dir);
 
-        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(loaded.get_parameters(), index.get_parameters());
+    }
+
+    #[test]
+    fn reloaded_index_accepts_more_instances_and_returns_them() {
+        let dir = TempDir::new();
+        let index = create(&dir);
+        add(&index, &[(1, vec![1.0, 0.0])]);
+        save(&index);
+        let loaded = load(&dir);
+
+        add(&loaded, &[(2, vec![0.0, 1.0])]);
+
+        assert_eq!(loaded.get_count(), 2);
+        assert_eq!(loaded.get_value(2), Some(vec![0.0, 1.0]));
+        assert_eq!(find(&loaded, &[0.0, 1.0], 1), vec![2]);
+    }
+
+    #[test]
+    fn instances_added_between_two_saves_are_there_after_reloading() {
+        let dir = TempDir::new();
+        let index = create(&dir);
+        add(&index, &[(1, vec![1.0, 0.0])]);
+        save(&index);
+        add(&index, &[(2, vec![0.0, 1.0])]);
+        save(&index);
+
+        let loaded = load(&dir);
+
+        assert_eq!(loaded.get_count(), 2);
+        assert_eq!(loaded.get_value(1), Some(vec![1.0, 0.0]));
+        assert_eq!(loaded.get_value(2), Some(vec![0.0, 1.0]));
+    }
+
+    #[test]
+    fn saving_without_changes_since_the_last_save_writes_nothing() {
+        let dir = TempDir::new();
+        let index = create(&dir);
+        add(&index, &[(1, vec![1.0, 0.0])]);
+        save(&index);
+        fs::remove_file(dir.hot_file()).unwrap();
+
+        save(&index);
+
+        assert!(!dir.hot_file().exists());
+    }
+
+    #[test]
+    fn saving_after_a_change_since_the_last_save_writes_again() {
+        let dir = TempDir::new();
+        let index = create(&dir);
+        add(&index, &[(1, vec![1.0, 0.0])]);
+        save(&index);
+        fs::remove_file(dir.hot_file()).unwrap();
+        add(&index, &[(2, vec![0.0, 1.0])]);
+
+        save(&index);
+
+        assert_eq!(load(&dir).get_count(), 2);
+    }
+
+    // types
+
+    #[test]
+    fn get_parameters_returns_what_the_index_was_created_with() {
+        let dir = TempDir::new();
+        let index = create(&dir);
+
+        let parameters = index.get_parameters();
+
+        assert_eq!(parameters, VectorTypeParameters::new(LENGTH, VectorPrecision::Float32));
+    }
+
+    // adding instances
+
+    #[test]
+    fn adding_one_instance() {
+        let dir = TempDir::new();
+        let index = create(&dir);
+
+        add(&index, &[(1, vec![1.0, 0.0])]);
+
+        assert_eq!(index.get_count(), 1);
+        assert_eq!(index.get_value(1), Some(vec![1.0, 0.0]));
+    }
+
+    #[test]
+    fn adding_an_instance_of_the_wrong_length_is_rejected() {
+        let dir = TempDir::new();
+        let index = create(&dir);
+
+        let result = index.insert_all(&[(1, vec![1.0, 0.0, 0.0])]);
+
+        assert!(result.is_err());
+        assert_eq!(index.get_count(), 0);
+        assert_eq!(index.get_value(1), None);
+    }
+
+    #[test]
+    fn adding_a_few_instances() {
+        let dir = TempDir::new();
+        let index = create(&dir);
+
+        add(&index, &[(1, vec![1.0, 0.0]), (2, vec![0.0, 1.0]), (3, vec![1.0, 1.0])]);
+
+        assert_eq!(index.get_count(), 3);
+        assert_eq!(index.get_value(1), Some(vec![1.0, 0.0]));
+        assert_eq!(index.get_value(2), Some(vec![0.0, 1.0]));
+        assert_eq!(index.get_value(3), Some(vec![1.0, 1.0]));
+    }
+
+    #[test]
+    fn adding_an_instance_that_is_already_there_changes_nothing() {
+        let dir = TempDir::new();
+        let index = create(&dir);
+        add(&index, &[(1, vec![1.0, 0.0])]);
+
+        add(&index, &[(1, vec![0.0, 1.0])]);
+
+        assert_eq!(index.get_count(), 1);
+        assert_eq!(index.get_value(1), Some(vec![1.0, 0.0]));
+    }
+
+    #[test]
+    fn adding_more_instances_than_the_initial_capacity() {
+        let dir = TempDir::new();
+        let index = PerTypeVectorIndexForSequence::create(parameters(), 2, dir.0.clone()).unwrap();
+        let instances: Vec<_> = (1..=10).map(|key| (key, vec![key as f32, 1.0])).collect();
+
+        add(&index, &instances);
+
+        assert_eq!(index.get_count(), 10);
+        assert_eq!(index.get_value(10), Some(vec![10.0, 1.0]));
+    }
+
+    #[test]
+    fn adding_a_batch_where_one_instance_is_incorrect_keeps_only_those_before_it() {
+        let dir = TempDir::new();
+        let index = create(&dir);
+
+        let result = index.insert_all(&[(1, vec![1.0, 0.0]), (2, vec![1.0, 0.0, 0.0]), (3, vec![0.0, 1.0])]);
+
+        assert!(result.is_err());
+        assert_eq!(index.get_value(1), Some(vec![1.0, 0.0]));
+        assert_eq!(index.get_value(2), None);
+        assert_eq!(index.get_value(3), None);
+    }
+
+    // retrieving instances
+
+    #[test]
+    fn getting_an_instance() {
+        let dir = TempDir::new();
+        let index = create(&dir);
+        add(&index, &[(1, vec![1.0, 0.0]), (2, vec![0.0, 1.0])]);
+
+        let value = index.get_value(2);
+
+        assert_eq!(value, Some(vec![0.0, 1.0]));
+    }
+
+    #[test]
+    fn getting_an_instance_with_an_unknown_id_finds_nothing() {
+        let dir = TempDir::new();
+        let index = create(&dir);
+        add(&index, &[(1, vec![1.0, 0.0])]);
+
+        let value = index.get_value(2);
+
+        assert_eq!(value, None);
+    }
+
+    #[test]
+    fn finding_an_instance_with_ann() {
+        let dir = TempDir::new();
+        let index = create(&dir);
+        add(&index, &[(1, vec![1.0, 0.0]), (2, vec![0.0, 1.0])]);
+
+        let found = find(&index, &[0.9, 0.1], 1);
+
+        assert_eq!(found, vec![1]);
+    }
+
+    #[test]
+    fn finding_with_ann_when_there_are_no_instances_finds_nothing() {
+        let dir = TempDir::new();
+        let index = create(&dir);
+
+        let found = find(&index, &[1.0, 0.0], 3);
+
+        assert!(found.is_empty());
+    }
+
+    #[test]
+    fn finding_with_ann_asking_for_fewer_instances_than_exist() {
+        let dir = TempDir::new();
+        let index = create(&dir);
+        add(&index, &[(1, vec![1.0, 0.0]), (2, vec![1.0, 1.0]), (3, vec![0.0, 1.0])]);
+
+        let found = find(&index, &[1.0, 0.1], 2);
+
+        assert_eq!(found, vec![1, 2]);
+    }
+
+    #[test]
+    fn finding_with_ann_asking_for_more_instances_than_exist() {
+        let dir = TempDir::new();
+        let index = create(&dir);
+        add(&index, &[(1, vec![1.0, 0.0]), (2, vec![0.0, 1.0])]);
+
+        let found = find(&index, &[1.0, 0.1], 10);
+
+        assert_eq!(found, vec![1, 2]);
+    }
+
+    #[test]
+    fn finding_with_ann_returns_the_nearest_first() {
+        let dir = TempDir::new();
+        let index = create(&dir);
+        add(&index, &[(1, vec![0.0, 1.0]), (2, vec![1.0, 0.0]), (3, vec![1.0, 1.0])]);
+
+        let results = index.search_by_approximate_nearest_neighbour(&[1.0, 0.1], 3).unwrap();
+
+        assert_eq!(results.iter().map(|(key, _)| *key).collect::<Vec<_>>(), vec![2, 3, 1]);
+        assert!(results.is_sorted_by(|(_, nearer), (_, farther)| nearer <= farther));
+    }
+
+    #[test]
+    fn finding_with_ann_with_a_query_of_the_wrong_length_is_rejected() {
+        let dir = TempDir::new();
+        let index = create(&dir);
+        add(&index, &[(1, vec![1.0, 0.0])]);
+
+        let result = index.search_by_approximate_nearest_neighbour(&[1.0, 0.0, 0.0], 1);
+
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn counting_the_number_of_instances() {
+        let dir = TempDir::new();
+        let index = create(&dir);
+        add(&index, &[(1, vec![1.0, 0.0]), (2, vec![0.0, 1.0]), (3, vec![1.0, 1.0])]);
+
+        let count = index.get_count();
+
+        assert_eq!(count, 3);
+    }
+
+    #[test]
+    fn counting_when_there_are_no_instances() {
+        let dir = TempDir::new();
+        let index = create(&dir);
+
+        let count = index.get_count();
+
+        assert_eq!(count, 0);
+    }
+
+    #[test]
+    fn counting_after_the_same_instance_is_added_twice() {
+        let dir = TempDir::new();
+        let index = create(&dir);
+        add(&index, &[(1, vec![1.0, 0.0])]);
+        add(&index, &[(1, vec![1.0, 0.0])]);
+
+        let count = index.get_count();
+
+        assert_eq!(count, 1);
+    }
+
+    // concurrency
+
+    #[test]
+    fn adding_and_finding_instances_at_the_same_time() {
+        const ADDED_BEFORE: u64 = 500;
+        const ADDED_PER_THREAD: u64 = 50;
+        let dir = TempDir::new();
+        let index = create(&dir);
+        let vector_for = |key: u64| vec![(key as f32).sin(), (key as f32).cos()];
+        let before: Vec<_> = (0..ADDED_BEFORE).map(|key| (key, vector_for(key))).collect();
+        add(&index, &before);
+        let threads = 8 * std::thread::available_parallelism().unwrap().get() as u64;
+        let start = std::sync::Barrier::new(threads as usize);
+
+        std::thread::scope(|scope| {
+            for thread in 0..threads {
+                let (index, start) = (&index, &start);
+                scope.spawn(move || {
+                    start.wait();
+                    for i in 0..ADDED_PER_THREAD {
+                        let key = ADDED_BEFORE + thread * ADDED_PER_THREAD + i;
+                        assert_eq!(find(index, &vector_for(key + 7), 10).len(), 10);
+                        add(index, &[(key, vector_for(key))]);
+                    }
+                });
+            }
+        });
+
+        assert_eq!(index.get_count() as u64, ADDED_BEFORE + threads * ADDED_PER_THREAD);
     }
 }

@@ -41,47 +41,47 @@ use storage::{
     snapshot::{buffer::OperationsBuffer, write::Write as StorageWrite},
 };
 
-use super::per_type_vector_index::PerTypeVectorIndex;
+use super::per_type_vector_index::{PerTypeVectorIndex, link_directory};
 use crate::thing::{ThingAPI, attribute::Attribute};
 
-#[derive(Default)]
 pub struct VectorIndex {
-    directory: Option<PathBuf>,
+    directory: PathBuf,
     indices: RwLock<HashMap<TypeID, PerTypeVectorIndex>>,
 }
 
 impl VectorIndex {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     pub fn create(directory: PathBuf) -> Self {
-        Self { directory: Some(directory), ..Self::new() }
+        Self { directory, indices: RwLock::default() }
     }
 
+    /// Replaces the content of `directory` with the checkpoint's vector indices, then loads them from there.
     pub fn load(checkpoint: Option<&CheckpointReader>, directory: PathBuf) -> Result<Self, CheckpointLoadError> {
-        let index = match checkpoint {
-            Some(reader) => match reader.get_additional_data::<Self>() {
-                Ok(index) => index,
-                Err(CheckpointLoadError::AdditionalDataNotFound { .. }) => Self::new(),
-                Err(err) => return Err(err),
-            },
-            None => Self::new(),
-        };
+        use CheckpointLoadError::{AdditionalDataDeserialise, AdditionalDataIO};
+
         match fs::remove_dir_all(&directory) {
             Err(err) if err.kind() != io::ErrorKind::NotFound => {
-                return Err(CheckpointLoadError::AdditionalDataIO {
-                    name: Self::NAME.to_owned(),
-                    source: Arc::new(err),
-                });
+                return Err(AdditionalDataIO { name: Self::NAME.to_owned(), source: Arc::new(err) });
             }
-            _ => Ok(Self { directory: Some(directory), ..index }),
+            _ => (),
         }
+        let checkpoint_dir = checkpoint.map(|reader| reader.directory.join(Self::NAME)).filter(|dir| dir.exists());
+        let Some(checkpoint_dir) = checkpoint_dir else { return Ok(Self::create(directory)) };
+        link_directory(&checkpoint_dir, &directory)
+            .map_err(|err| AdditionalDataIO { name: Self::NAME.to_owned(), source: Arc::new(err) })?;
+        Self::load_from_path(&directory)
+            .map_err(|err| AdditionalDataDeserialise { name: Self::NAME.to_owned(), source: Arc::new(err) })
+    }
+
+    fn type_directory(&self, type_id: TypeID) -> PathBuf {
+        self.directory.join(Self::type_dir_name(u16::from_be_bytes(type_id.to_bytes())))
     }
 
     fn get_index_for_type(&self, type_id: TypeID) -> PerTypeVectorIndex {
         let indices = self.indices.read().unwrap();
-        indices.get(&type_id).cloned().unwrap_or_else(|| PerTypeVectorIndex::new(type_id))
+        indices
+            .get(&type_id)
+            .cloned()
+            .unwrap_or_else(|| PerTypeVectorIndex::new(type_id, &self.type_directory(type_id)))
     }
 
     pub fn get_parameters_for_type(&self, type_id: TypeID, opened_at: SequenceNumber) -> Option<VectorTypeParameters> {
@@ -128,8 +128,9 @@ impl VectorIndex {
         start: SequenceNumber,
         parameters: VectorTypeParameters,
     ) -> Result<(), VectorIndexError> {
+        let directory = self.type_directory(type_id);
         let mut indices = self.indices.write().unwrap();
-        indices.entry(type_id).or_insert_with(|| PerTypeVectorIndex::new(type_id)).start(start, parameters)
+        indices.entry(type_id).or_insert_with(|| PerTypeVectorIndex::new(type_id, &directory)).start(start, parameters)
     }
 
     pub fn clear(&self) {
@@ -252,12 +253,12 @@ impl CheckpointAdditionalData for VectorIndex {
         let indices = self.indices.read().unwrap().clone();
         for (type_id, index) in &indices {
             let type_dir = Self::type_dir_name(u16::from_be_bytes(type_id.to_bytes()));
-            let directory = self.directory.as_ref().map(|directory| directory.join(&type_dir));
-            index.checkpoint_to(directory.as_deref(), &path.join(&type_dir))?;
+            index.checkpoint_to(&path.join(type_dir))?;
         }
         Self::write_format_version(path)
     }
 
+    /// The loaded index keeps `dir` as its own directory and saves there. Use `load` to start from a checkpoint.
     fn load_from_path(dir: &Path) -> io::Result<Self> {
         Self::check_format_version(dir)?;
         let mut indices = HashMap::new();
@@ -267,7 +268,7 @@ impl CheckpointAdditionalData for VectorIndex {
             let type_id = TypeID::decode(type_id.to_be_bytes());
             indices.insert(type_id, PerTypeVectorIndex::load(type_id, &entry.path())?);
         }
-        Ok(Self { indices: RwLock::new(indices), directory: None })
+        Ok(Self { directory: dir.to_owned(), indices: RwLock::new(indices) })
     }
 }
 
@@ -356,10 +357,15 @@ mod test {
         root
     }
 
+    /// For tests that never checkpoint, so nothing is written to the directory.
+    fn unsaved_store() -> VectorIndex {
+        VectorIndex::create(std::env::temp_dir().join("vector_index_never_saved"))
+    }
+
     #[test]
     fn a_lookup_uses_the_last_index_started_by_the_time_the_transaction_opened() {
         let type_id = type_id(1);
-        let store = VectorIndex::new();
+        let store = unsaved_store();
         start(&store, type_id, 4, 2);
         insert(&store, type_id, 5, 100, vec![1.0, 0.0]).unwrap();
         start(&store, type_id, 10, 3);
@@ -385,7 +391,7 @@ mod test {
     #[test]
     fn a_new_index_with_the_same_parameters_does_not_share_vectors_with_the_old_one() {
         let type_id = type_id(1);
-        let store = VectorIndex::new();
+        let store = unsaved_store();
         start(&store, type_id, 4, 2);
         insert(&store, type_id, 5, 100, vec![1.0, 0.0]).unwrap();
         start(&store, type_id, 10, 2);
@@ -398,7 +404,7 @@ mod test {
     #[test]
     fn replaying_commits_the_checkpoint_already_contains_changes_nothing() {
         let type_id = type_id(1);
-        let store = VectorIndex::new();
+        let store = unsaved_store();
         start(&store, type_id, 4, 2);
         insert(&store, type_id, 5, 100, vec![1.0, 0.0]).unwrap();
         start(&store, type_id, 10, 3);
@@ -413,7 +419,7 @@ mod test {
 
     #[test]
     fn a_type_without_an_index_finds_nothing_and_rejects_inserts() {
-        let store = VectorIndex::new();
+        let store = unsaved_store();
         assert_eq!(store.get_count_for_type(type_id(1), LATEST), 0);
         assert_eq!(store.get_value_by_key(type_id(1), 100, LATEST), None);
         assert!(search(&store, type_id(1), &[1.0, 0.0], LATEST).is_empty());
@@ -425,7 +431,7 @@ mod test {
 
     #[test]
     fn insert_with_mismatched_dimensions_is_rejected() {
-        let store = VectorIndex::new();
+        let store = unsaved_store();
         start(&store, type_id(1), 4, 3);
         insert(&store, type_id(1), 5, 100, vec![1.0, 0.0, 0.0]).unwrap();
         assert!(insert(&store, type_id(1), 6, 200, vec![1.0, 0.0]).is_err());
@@ -435,14 +441,14 @@ mod test {
 
     #[test]
     fn checkpoint_roundtrip_keeps_every_index() {
-        let store = VectorIndex::new();
+        let root = temp_root("roundtrip");
+        let store = VectorIndex::create(root.join("live"));
         start(&store, type_id(1), 4, 2);
         insert(&store, type_id(1), 5, 100, vec![1.0, 0.0]).unwrap();
         start(&store, type_id(1), 10, 3);
         start(&store, type_id(7), 11, 4);
         insert(&store, type_id(7), 12, 200, vec![0.0, 1.0, 0.0, 0.0]).unwrap();
 
-        let root = temp_root("roundtrip");
         let dir = root.join("extension");
         store.save_to_path(&dir).unwrap();
         assert!(hot_file(&dir, "0x0001", "4").exists());
@@ -496,8 +502,44 @@ mod test {
     fn empty_store_checkpoint_roundtrip() {
         let root = temp_root("empty");
         let dir = root.join("extension");
-        VectorIndex::new().save_to_path(&dir).unwrap();
+        VectorIndex::create(root.join("live")).save_to_path(&dir).unwrap();
         assert!(VectorIndex::load_from_path(&dir).unwrap().indices.read().unwrap().is_empty());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn load_restores_the_checkpoint_into_the_index_directory_and_leaves_the_checkpoint_alone() {
+        let root = temp_root("restore");
+        let checkpoint = CheckpointReader { directory: root.join("checkpoint") };
+        let checkpoint_dir = checkpoint.directory.join(VectorIndex::NAME);
+        let saved = VectorIndex::create(root.join("before"));
+        start(&saved, type_id(1), 4, 2);
+        insert(&saved, type_id(1), 5, 100, vec![1.0, 0.0]).unwrap();
+        saved.save_to_path(&checkpoint_dir).unwrap();
+        let directory = root.join("after");
+        fs::create_dir_all(directory.join("stale")).unwrap();
+
+        let loaded = VectorIndex::load(Some(&checkpoint), directory.clone()).unwrap();
+        assert_eq!(loaded.get_value_by_key(type_id(1), 100, LATEST), Some(vec![1.0, 0.0]));
+        assert!(hot_file(&directory, "0x0001", "4").exists());
+        assert!(!directory.join("stale").exists());
+
+        insert(&loaded, type_id(1), 6, 200, vec![0.0, 1.0]).unwrap();
+        loaded.save_to_path(&root.join("next")).unwrap();
+        let count_in = |dir: &Path| VectorIndex::load_from_path(dir).unwrap().get_count_for_type(type_id(1), LATEST);
+        assert_eq!(count_in(&root.join("next")), 2);
+        assert_eq!(count_in(&checkpoint_dir), 1, "the checkpoint it was loaded from is untouched");
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn load_without_a_checkpoint_starts_empty() {
+        let root = temp_root("no_checkpoint");
+
+        let loaded = VectorIndex::load(None, root.join("live")).unwrap();
+
+        assert!(loaded.indices.read().unwrap().is_empty());
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -505,7 +547,7 @@ mod test {
     fn load_rejects_other_format_versions() {
         let root = temp_root("version");
         let dir = root.join("extension");
-        VectorIndex::new().save_to_path(&dir).unwrap();
+        VectorIndex::create(root.join("live")).save_to_path(&dir).unwrap();
 
         for version in [FORMAT_VERSION - 1, FORMAT_VERSION + 1] {
             fs::write(dir.join(FORMAT_VERSION_FILE_NAME), format!("{version}\n")).unwrap();
@@ -522,7 +564,7 @@ mod test {
     #[test]
     fn concurrent_searches_and_adds_beyond_hardware_threads() {
         let type_id = type_id(1);
-        let store = VectorIndex::new();
+        let store = unsaved_store();
         let vector_for = |seed: u64| (0..64).map(|i| ((seed * 64 + i) as f32).sin()).collect::<Vec<_>>();
         start(&store, type_id, 1, 64);
         for key in 0..2000u64 {
