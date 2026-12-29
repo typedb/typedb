@@ -65,11 +65,11 @@ impl PerTypeVectorIndexForSequence {
         &self,
         reference_point: &[f32],
         count: usize,
-    ) -> Vec<(u64, f32)> {
+    ) -> Result<Vec<(u64, f32)>, VectorIndexError> {
         let matches = self.hot_shard.read().unwrap().search(reference_point, count);
         let matches = matches.or_else(|_| self.hot_shard.write().unwrap().search(reference_point, count));
-        let matches = matches.unwrap_or_else(|err| panic!("vector index search failed: {err}"));
-        matches.keys.into_iter().zip(matches.distances).collect()
+        let matches = matches.map_err(|err| VectorIndexError::IndexSearch { reason: err.to_string() })?;
+        Ok(matches.keys.into_iter().zip(matches.distances).collect())
     }
 
     pub(super) fn get_count(&self) -> usize {
@@ -161,8 +161,15 @@ mod test {
         assert_eq!(index.get_value(100), Some(vec![1.0, 0.0, 0.0]));
         assert_eq!(index.get_value(300), None);
         assert_eq!(index.get_count(), 2);
-        let results = index.search_by_approximate_nearest_neighbour(&[0.9, 0.1, 0.0], 2);
+        let results = index.search_by_approximate_nearest_neighbour(&[0.9, 0.1, 0.0], 2).unwrap();
         assert_eq!(results.iter().map(|(key, _)| *key).collect::<Vec<_>>(), vec![100, 200]);
+    }
+
+    #[test]
+    fn search_with_mismatched_dimensions_is_rejected() {
+        let index = index(3);
+        index.insert_all(&[(100, vec![1.0, 0.0, 0.0])]).unwrap();
+        assert!(index.search_by_approximate_nearest_neighbour(&[1.0, 0.0], 1).is_err());
     }
 
     #[test]
@@ -192,7 +199,7 @@ mod test {
         assert_eq!(loaded.get_parameters(), index.get_parameters());
         assert_eq!(loaded.get_count(), 2);
         assert_eq!(loaded.get_value(200), Some(vec![0.0, 1.0]));
-        assert_eq!(loaded.search_by_approximate_nearest_neighbour(&[1.0, 0.0], 1)[0].0, 100);
+        assert_eq!(loaded.search_by_approximate_nearest_neighbour(&[1.0, 0.0], 1).unwrap()[0].0, 100);
 
         fs::remove_dir_all(&root).unwrap();
     }

@@ -18,6 +18,7 @@ use error::typedb_error;
 use storage::snapshot::{SnapshotError, SnapshotGetError, iterator::SnapshotIteratorError};
 
 use crate::{
+    index::vector_index::VectorIndexError,
     thing::thing_manager::validation::DataValidationError,
     type_::{
         annotation::AnnotationError, attribute_type::AttributeType, constraint::ConstraintError,
@@ -118,6 +119,7 @@ typedb_error! {
             "Vector search query vector is invalid: {reason}.",
             reason: String,
         ),
+        VectorSearchFailed(34, "Vector search failed.", typedb_source: VectorIndexError),
     }
 }
 

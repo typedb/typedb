@@ -195,7 +195,10 @@ impl VectorSearchExecutor {
                     let mut k = INITIAL_ANN_COUNT;
                     loop {
                         let results = vector_index
-                            .search_attributes_by_approximate_nearest_neighbour(type_id, &query, k, opened_at);
+                            .search_attributes_by_approximate_nearest_neighbour(type_id, &query, k, opened_at)
+                            .map_err(|typedb_source| {
+                                Box::new(ConceptReadError::VectorSearchFailed { typedb_source })
+                            })?;
                         let last_above_threshold =
                             results.last().is_some_and(|&(_, distance)| 1.0 - distance as f64 >= threshold);
                         let exhausted = results.len() < k;

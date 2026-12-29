@@ -98,15 +98,19 @@ impl VectorIndex {
         reference_point: &[f32],
         count: usize,
         opened_at: SequenceNumber,
-    ) -> Vec<(Attribute, f32)> {
-        self.get_index_for_type(type_id)
-            .search_by_approximate_nearest_neighbour(reference_point, count, opened_at)
+    ) -> Result<Vec<(Attribute, f32)>, VectorIndexError> {
+        let matches = self.get_index_for_type(type_id).search_by_approximate_nearest_neighbour(
+            reference_point,
+            count,
+            opened_at,
+        )?;
+        Ok(matches
             .into_iter()
             .map(|(key, distance)| {
                 let id = AttributeID::Vector(VectorAttributeID::from_type_vector_index_key(key));
                 (Attribute::new(AttributeVertex::new(type_id, id)), distance)
             })
-            .collect()
+            .collect())
     }
 
     pub fn get_value_by_attr_vertex(&self, vertex: AttributeVertex, opened_at: SequenceNumber) -> Option<Vec<f32>> {
@@ -293,6 +297,7 @@ typedb_error! {
         DimensionMismatch(4, "Vector dimension mismatch: index has {index_dimensions} dimensions, vector has {vector_dimensions}.", index_dimensions: usize, vector_dimensions: usize),
         IndexMissing(5, "Attribute type {type_id} has no vector index.", type_id: String),
         CommittedWithoutValue(6, "Vector attribute committed without a value: {vertex}.", vertex: String),
+        IndexSearch(7, "Failed to search vector index: {reason}", reason: String),
     }
 }
 
@@ -334,6 +339,7 @@ mod test {
     fn search(store: &VectorIndex, type_id: TypeID, reference_point: &[f32], opened_at: SequenceNumber) -> Vec<u64> {
         store
             .search_attributes_by_approximate_nearest_neighbour(type_id, reference_point, 10, opened_at)
+            .unwrap()
             .into_iter()
             .map(|(attribute, _)| attribute.vertex().attribute_id().unwrap_vector().as_type_vector_index_key())
             .collect()
@@ -539,6 +545,7 @@ mod test {
                                     10,
                                     LATEST,
                                 )
+                                .unwrap()
                                 .len(),
                             10
                         );

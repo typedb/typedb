@@ -68,9 +68,11 @@ impl PerTypeVectorIndex {
         reference_point: &[f32],
         count: usize,
         opened_at: SequenceNumber,
-    ) -> Vec<(u64, f32)> {
-        self.get(opened_at)
-            .map_or_else(Vec::new, |index| index.search_by_approximate_nearest_neighbour(reference_point, count))
+    ) -> Result<Vec<(u64, f32)>, VectorIndexError> {
+        match self.get(opened_at) {
+            Some(index) => index.search_by_approximate_nearest_neighbour(reference_point, count),
+            None => Ok(Vec::new()),
+        }
     }
 
     pub(super) fn start(

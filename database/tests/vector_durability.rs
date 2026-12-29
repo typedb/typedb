@@ -129,8 +129,9 @@ fn vectors_survive_restart_via_wal_replay_and_checkpoint() {
             "vectors must be restored from the checkpoint extension"
         );
 
-        let results =
-            store.search_attributes_by_approximate_nearest_neighbour(type_id, &[1.0, 0.0, 0.0], 3, SequenceNumber::MAX);
+        let results = store
+            .search_attributes_by_approximate_nearest_neighbour(type_id, &[1.0, 0.0, 0.0], 3, SequenceNumber::MAX)
+            .unwrap();
         let mut found: Vec<Vec<f32>> = results
             .iter()
             .filter_map(|(attribute, _)| store.get_value_by_attr_vertex(attribute.vertex(), SequenceNumber::MAX))
@@ -196,6 +197,7 @@ fn database_reopens_after_vector_type_is_redefined_within_the_checkpoint_interva
                     1,
                     SequenceNumber::MAX
                 )
+                .unwrap()
                 .len(),
             1,
             "the redefined type must be searchable after the restart"
@@ -258,6 +260,7 @@ fn database_reopens_after_vector_type_is_redefined_in_one_transaction() {
                     1,
                     SequenceNumber::MAX
                 )
+                .unwrap()
                 .len(),
             1,
             "the redefined type must be searchable after the restart"
