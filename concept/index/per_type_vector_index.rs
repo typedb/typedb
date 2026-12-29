@@ -85,10 +85,6 @@ impl PerTypeVectorIndex {
         Ok(())
     }
 
-    pub(super) fn reserve(&self, sequence_number: SequenceNumber, additional: usize) -> Result<(), VectorIndexError> {
-        self.get_for_insert(sequence_number)?.reserve(additional)
-    }
-
     pub(super) fn insert_all(
         &self,
         sequence_number: SequenceNumber,

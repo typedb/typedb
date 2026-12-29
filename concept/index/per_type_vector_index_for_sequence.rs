@@ -98,23 +98,6 @@ impl PerTypeVectorIndexForSequence {
         Ok(())
     }
 
-    pub(super) fn reserve(&self, additional: usize) -> Result<(), VectorIndexError> {
-        {
-            let index = self.hot_shard.read().unwrap();
-            if index.size() + additional <= index.capacity() {
-                return Ok(());
-            }
-        }
-        let index = self.hot_shard.write().unwrap();
-        let required = index.size() + additional;
-        if required > index.capacity() {
-            index
-                .reserve((index.capacity() * 2).max(1024).max(required))
-                .map_err(|err| VectorIndexError::IndexGrow { reason: err.to_string() })?;
-        }
-        Ok(())
-    }
-
     pub(super) fn get_parameters(&self) -> VectorTypeParameters {
         self.parameters
     }

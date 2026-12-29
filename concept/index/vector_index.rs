@@ -201,7 +201,6 @@ impl SecondaryStore for VectorIndex {
 
     fn validate_commit(&self, operations: &OperationsBuffer) -> Result<(), Box<dyn Error + Send + Sync>> {
         let started: HashMap<TypeID, VectorTypeParameters> = Self::started_indices(operations).collect();
-        let mut vector_counts: HashMap<TypeID, usize> = HashMap::new();
         for (vertex, value) in Self::inserted_vectors(operations) {
             if value.is_empty() {
                 return Err(Box::new(VectorIndexError::CommittedWithoutValue { vertex: format!("{vertex:?}") }));
@@ -215,12 +214,6 @@ impl SecondaryStore for VectorIndex {
             let vector_dimensions = VectorBytes::<BUFFER_VALUE_INLINE>::new(Bytes::Reference(value)).dimensions();
             if index_dimensions != vector_dimensions {
                 return Err(Box::new(VectorIndexError::DimensionMismatch { index_dimensions, vector_dimensions }));
-            }
-            *vector_counts.entry(type_id).or_default() += 1;
-        }
-        for (type_id, count) in vector_counts {
-            if !started.contains_key(&type_id) {
-                self.get_index_for_type(type_id).reserve(SequenceNumber::MAX, count)?;
             }
         }
         Ok(())
