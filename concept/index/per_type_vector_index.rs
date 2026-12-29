@@ -55,13 +55,6 @@ impl PerTypeVectorIndex {
         Ok(self.get_for_insert(sequence_number)?.get_parameters())
     }
 
-    pub(super) fn check_dimensions(
-        parameters: VectorTypeParameters,
-        dimensions: usize,
-    ) -> Result<(), VectorIndexError> {
-        PerTypeVectorIndexForSequence::check_dimensions(parameters, dimensions)
-    }
-
     pub(super) fn get_count(&self, opened_at: SequenceNumber) -> usize {
         self.get(opened_at).map_or(0, PerTypeVectorIndexForSequence::get_count)
     }

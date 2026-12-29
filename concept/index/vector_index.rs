@@ -211,8 +211,11 @@ impl SecondaryStore for VectorIndex {
                 Some(&parameters) => parameters,
                 None => self.get_index_for_type(type_id).get_parameters_for_insert(SequenceNumber::MAX)?,
             };
-            let dimensions = VectorBytes::<BUFFER_VALUE_INLINE>::new(Bytes::Reference(value)).dimensions();
-            PerTypeVectorIndex::check_dimensions(parameters, dimensions)?;
+            let index_dimensions = parameters.length as usize;
+            let vector_dimensions = VectorBytes::<BUFFER_VALUE_INLINE>::new(Bytes::Reference(value)).dimensions();
+            if index_dimensions != vector_dimensions {
+                return Err(Box::new(VectorIndexError::DimensionMismatch { index_dimensions, vector_dimensions }));
+            }
             *vector_counts.entry(type_id).or_default() += 1;
         }
         for (type_id, count) in vector_counts {

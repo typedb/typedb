@@ -88,7 +88,6 @@ impl PerTypeVectorIndexForSequence {
         if index.contains(key) {
             return Ok(());
         }
-        Self::check_dimensions(self.parameters, vector.len())?;
         if index.size() >= index.capacity() {
             index
                 .reserve((index.capacity() * 2).max(1024))
@@ -149,17 +148,6 @@ impl PerTypeVectorIndexForSequence {
         File::options().write(true).open(&staging)?.sync_all()?;
         fs::rename(&staging, target)?;
         durability::sync_directory(target.parent().unwrap())?;
-        Ok(())
-    }
-
-    pub(super) fn check_dimensions(
-        parameters: VectorTypeParameters,
-        dimensions: usize,
-    ) -> Result<(), VectorIndexError> {
-        let index_dimensions = parameters.length as usize;
-        if index_dimensions != dimensions {
-            return Err(VectorIndexError::DimensionMismatch { index_dimensions, vector_dimensions: dimensions });
-        }
         Ok(())
     }
 }
