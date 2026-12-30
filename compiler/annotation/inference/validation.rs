@@ -9,7 +9,7 @@ use answer::variable::Variable;
 use encoding::value::value_type::ValueType;
 use ir::{
     pattern::{Vertex, constraint::Constraint, variable_category::VariableCategory},
-    pipeline::VariableRegistry,
+    pipeline::{VariableRegistry, function_signature::FunctionID},
 };
 use itertools::Itertools;
 
@@ -82,13 +82,20 @@ fn check_non_type_constraints_satisfiable(
     _variable_registry: &VariableRegistry,
 ) -> Result<(), TypeInferenceError> {
     let not_only_type_constraints = graph.conjunction.constraints().iter().any(|constraint| match constraint {
+        // Expressions and builtin functions (label, iid, ...) are kept apart from the lists below: they only read
+        // variables which a different constraint bound. This is currently the case, but may not always be:
+        // type-inference may one day go through expressions, or through new builtins that work on things.
+        Constraint::ExpressionBinding(_) => false,
+        Constraint::FunctionCallBinding(binding) => match binding.function_call().function_id() {
+            FunctionID::Builtin(_) => false,
+            FunctionID::Schema(_) | FunctionID::Preamble(_) => true, // Can produce things itself.
+        },
+
         | Constraint::Isa(_)
         | Constraint::Iid(_)
         | Constraint::Links(_)
         | Constraint::IndexedRelation(_)
         | Constraint::Has(_)
-        | Constraint::ExpressionBinding(_)
-        | Constraint::FunctionCallBinding(_)
         | Constraint::LinksDeduplication(_)
         | Constraint::DeleteConcepts(_)
         | Constraint::Comparison(_) => true,
