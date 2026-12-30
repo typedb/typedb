@@ -280,7 +280,7 @@ fn validate_all_optional_dereferences_are_safe(
 }
 
 // A constraint can dereference several optional variables, e.g. both sides of `$r links ($p)`: yield each of them.
-fn find_unsafe_dereference_in_constraints(
+fn find_unsafe_dereferences_in_constraints(
     conjunction: &Conjunction,
 ) -> impl Iterator<Item = (Variable, &Constraint<Variable>)> {
     conjunction.constraints().iter().flat_map(move |constraint| {
@@ -298,7 +298,7 @@ fn future__validate_all_optional_dereferences_are_safe(
     conjunction: &Conjunction,
     context: &BlockBuilderContext<'_>,
 ) -> Result<(), Box<RepresentationError>> {
-    if let Some((id, constraint)) = find_unsafe_dereference_in_constraints(conjunction).next() {
+    if let Some((id, constraint)) = find_unsafe_dereferences_in_constraints(conjunction).next() {
         let variable = context.get_variable_name_or_unnamed(id).to_owned();
         let source_span = constraint.source_span();
         return Err(Box::new(RepresentationError::UnsafeOptionalDereference { variable, source_span }));
@@ -319,7 +319,7 @@ fn transition__recheck_root_optional_dereference_if_write_stage(
     context: &BlockBuilderContext<'_>,
 ) -> Result<(), Box<RepresentationError>> {
     if context.transition__is_write_stage {
-        if let Some((id, constraint)) = find_unsafe_dereference_in_constraints(conjunction).next() {
+        if let Some((id, constraint)) = find_unsafe_dereferences_in_constraints(conjunction).next() {
             let variable = context.get_variable_name_or_unnamed(id).to_owned();
             let source_span = constraint.source_span();
             return Err(Box::new(RepresentationError::DeprecatedOptionalVariableUsedOutsideIf {
@@ -337,7 +337,7 @@ fn transition__fix_all_optional_dereferences_are_safe(
 ) {
     // Will inject a fixing `isset` in ALL patterns which unsafely unwrap a variable.
     let vars_to_unwrap =
-        find_unsafe_dereference_in_constraints(conjunction).map(|(id, _)| id).unique().collect::<Vec<_>>();
+        find_unsafe_dereferences_in_constraints(conjunction).map(|(id, _)| id).unique().collect::<Vec<_>>();
     if !vars_to_unwrap.is_empty() {
         conjunction.constraints_mut().constraints_mut().push(Constraint::IsSet(IsSet::new(vars_to_unwrap, None)));
     }
