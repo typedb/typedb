@@ -14,16 +14,41 @@ question: what's the commit order in `master` before we add vector?
 # concept/index package
 
 - VectorIndex
+    - states
+        - map of 'per type vector index'
+        - path to dir
     - public methods
-        - type-level:
-            - add type
+        - construction:
+            - create
+            - load
+        - validation
+            - TODO
+        - data
+            - insert_data
+        - save
+    - private methods:
+        - type-level
+            - new type
+                - params:
+                    - type id
+                    - sequence number
+                    - vector parameters
+            - new sequence for existing type
+                - params:
+                    - type id
+                    - sequence number 
+                    - vector parameters
         - instance-level
-            - add instance (type, ...)
-    - Tests
+            - insert batch
+    - tests
+        - construction
+        - type-level
+        - instance-level
+        - concurrency
 
 - PerTypeVectorIndex
     - states
-        - map of per type vector index for sequence
+        - map of 'per type vector index for sequence'
         - path to dir containing the set of 'for sequence' instances
     - public methods
         - constructors
