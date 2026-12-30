@@ -41,7 +41,7 @@ use storage::{
     snapshot::{buffer::OperationsBuffer, write::Write as StorageWrite},
 };
 
-use super::per_type_vector_index::{PerTypeVectorIndex, link_directory};
+use super::per_type_vector_index::PerTypeVectorIndex;
 use crate::thing::{ThingAPI, attribute::Attribute};
 
 pub struct VectorIndex {
@@ -78,18 +78,19 @@ impl VectorIndex {
 
     fn get_index_for_type(&self, type_id: TypeID) -> PerTypeVectorIndex {
         let indices = self.indices.read().unwrap();
-        indices
-            .get(&type_id)
-            .cloned()
-            .unwrap_or_else(|| PerTypeVectorIndex::new(type_id, &self.type_directory(type_id)))
+        indices.get(&type_id).cloned().unwrap_or_else(|| PerTypeVectorIndex::create(&self.type_directory(type_id)))
+    }
+
+    fn index_missing(type_id: TypeID) -> VectorIndexError {
+        VectorIndexError::IndexMissing { type_id: format!("{type_id:?}") }
     }
 
     pub fn get_parameters_for_type(&self, type_id: TypeID, opened_at: SequenceNumber) -> Option<VectorTypeParameters> {
-        self.get_index_for_type(type_id).get_parameters(opened_at)
+        self.get_index_for_type(type_id).get(opened_at).map(|index| index.get_type_parameters())
     }
 
     pub fn get_count_for_type(&self, type_id: TypeID, opened_at: SequenceNumber) -> usize {
-        self.get_index_for_type(type_id).get_count(opened_at)
+        self.get_index_for_type(type_id).get(opened_at).map_or(0, |index| index.get_count())
     }
 
     pub fn search_attributes_by_approximate_nearest_neighbour(
@@ -99,11 +100,11 @@ impl VectorIndex {
         count: usize,
         opened_at: SequenceNumber,
     ) -> Result<Vec<(Attribute, f32)>, VectorIndexError> {
-        let matches = self.get_index_for_type(type_id).search_by_approximate_nearest_neighbour(
-            reference_point,
-            count,
-            opened_at,
-        )?;
+        let index = self.get_index_for_type(type_id);
+        let matches = match index.get(opened_at) {
+            Some(index) => index.search_by_approximate_nearest_neighbour(reference_point, count)?,
+            None => Vec::new(),
+        };
         Ok(matches
             .into_iter()
             .map(|(key, distance)| {
@@ -119,7 +120,7 @@ impl VectorIndex {
     }
 
     pub fn get_value_by_key(&self, type_id: TypeID, key: u64, opened_at: SequenceNumber) -> Option<Vec<f32>> {
-        self.get_index_for_type(type_id).get_value(key, opened_at)
+        self.get_index_for_type(type_id).get(opened_at)?.get_value(key)
     }
 
     fn start_index_for_type(
@@ -130,7 +131,10 @@ impl VectorIndex {
     ) -> Result<(), VectorIndexError> {
         let directory = self.type_directory(type_id);
         let mut indices = self.indices.write().unwrap();
-        indices.entry(type_id).or_insert_with(|| PerTypeVectorIndex::new(type_id, &directory)).start(start, parameters)
+        indices
+            .entry(type_id)
+            .or_insert_with(|| PerTypeVectorIndex::create(&directory))
+            .new_at_sequence_if_not_exists(parameters, start)
     }
 
     pub fn clear(&self) {
@@ -213,7 +217,11 @@ impl SecondaryStore for VectorIndex {
             let type_id = vertex.type_id_();
             let parameters = match started.get(&type_id) {
                 Some(&parameters) => parameters,
-                None => self.get_index_for_type(type_id).get_parameters_for_insert(SequenceNumber::MAX)?,
+                None => self
+                    .get_index_for_type(type_id)
+                    .get(SequenceNumber::MAX)
+                    .ok_or_else(|| Self::index_missing(type_id))?
+                    .get_type_parameters(),
             };
             let index_dimensions = parameters.length as usize;
             let vector_dimensions = VectorBytes::<BUFFER_VALUE_INLINE>::new(Bytes::Reference(value)).dimensions();
@@ -239,7 +247,10 @@ impl SecondaryStore for VectorIndex {
             inserts_by_type.entry(vertex.type_id_()).or_default().push((key, vector));
         }
         for (type_id, inserts) in inserts_by_type {
-            self.get_index_for_type(type_id).insert_all(sequence_number, &inserts)?;
+            self.get_index_for_type(type_id)
+                .get(sequence_number)
+                .ok_or_else(|| Self::index_missing(type_id))?
+                .insert_batch(&inserts)?;
         }
         Ok(())
     }
@@ -252,8 +263,9 @@ impl CheckpointAdditionalData for VectorIndex {
         fs::create_dir_all(path)?;
         let indices = self.indices.read().unwrap().clone();
         for (type_id, index) in &indices {
+            index.save()?;
             let type_dir = Self::type_dir_name(u16::from_be_bytes(type_id.to_bytes()));
-            index.checkpoint_to(&path.join(type_dir))?;
+            link_directory(&self.directory.join(&type_dir), &path.join(&type_dir))?;
         }
         Self::write_format_version(path)
     }
@@ -266,10 +278,25 @@ impl CheckpointAdditionalData for VectorIndex {
             let entry = entry?;
             let Some(type_id) = entry.file_name().to_str().and_then(Self::parse_type_dir_name) else { continue };
             let type_id = TypeID::decode(type_id.to_be_bytes());
-            indices.insert(type_id, PerTypeVectorIndex::load(type_id, &entry.path())?);
+            indices.insert(type_id, PerTypeVectorIndex::load(&entry.path())?);
         }
         Ok(Self { directory: dir.to_owned(), indices: RwLock::new(indices) })
     }
+}
+
+/// Makes `target` hold the files of `source`, as hard links where the file system allows it and as copies otherwise.
+fn link_directory(source: &Path, target: &Path) -> io::Result<()> {
+    fs::create_dir_all(target)?;
+    for entry in fs::read_dir(source)? {
+        let from = entry?.path();
+        let to = target.join(from.file_name().unwrap());
+        if from.is_dir() {
+            link_directory(&from, &to)?;
+        } else {
+            fs::hard_link(&from, &to).or_else(|_| fs::copy(&from, &to).map(|_| ()))?;
+        }
+    }
+    durability::sync_directory(target)
 }
 
 const FORMAT_VERSION_FILE_NAME: &str = "VERSION";
@@ -328,7 +355,9 @@ mod test {
         key: u64,
         vector: Vec<f32>,
     ) -> Result<(), VectorIndexError> {
-        store.get_index_for_type(type_id).insert_all(SequenceNumber::new(at), &[(key, vector)])
+        let index = store.get_index_for_type(type_id);
+        let index = index.get(SequenceNumber::new(at)).ok_or_else(|| VectorIndex::index_missing(type_id))?;
+        index.insert_batch(&[(key, vector)])
     }
 
     const LATEST: SequenceNumber = SequenceNumber::MAX;
