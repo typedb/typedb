@@ -82,6 +82,15 @@ fn check_non_type_constraints_satisfiable(
     _variable_registry: &VariableRegistry,
 ) -> Result<(), TypeInferenceError> {
     let not_only_type_constraints = graph.conjunction.constraints().iter().any(|constraint| match constraint {
+        // Expressions and builtin functions (label, iid, ...) are kept apart from the lists below: they only read
+        // variables which a different constraint bound. This is currently the case, but may not always be:
+        // type-inference may one day go through expressions, or through new builtins that work on things.
+        Constraint::ExpressionBinding(_) => false,
+        Constraint::FunctionCallBinding(binding) => match binding.function_call().function_id() {
+            FunctionID::Builtin(_) => false,
+            FunctionID::Schema(_) | FunctionID::Preamble(_) => true, // Can produce things itself.
+        },
+
         | Constraint::Isa(_)
         | Constraint::Iid(_)
         | Constraint::Links(_)
@@ -91,15 +100,8 @@ fn check_non_type_constraints_satisfiable(
         | Constraint::DeleteConcepts(_)
         | Constraint::Comparison(_) => true,
 
-        // A builtin (label, iid, ...) only reads variables which a different constraint bound;
-        // a user function can produce things itself.
-        Constraint::FunctionCallBinding(binding) => {
-            !matches!(binding.function_call().function_id(), FunctionID::Builtin(_))
-        }
-
         Constraint::Is(_) // There will be a different thing constraint which bound the variables.
         | Constraint::IsSet(_)  // There will be a different thing constraint which bound the variables.
-        | Constraint::ExpressionBinding(_) // There will be a different thing constraint which bound the variables.
         | Constraint::Kind(_)
         | Constraint::Label(_)
         | Constraint::RoleName(_)
