@@ -20,6 +20,8 @@ use usearch::{Index, IndexOptions, MetricKind, ScalarKind};
 
 use super::vector_index::VectorIndexError;
 
+pub(super) const HOT_SHARD_FILE_NAME: &str = "hot.usearch";
+
 pub(super) struct PerTypeVectorIndexForSequence {
     hot_shard: RwLock<Index>,
     directory: PathBuf,
@@ -60,11 +62,11 @@ impl PerTypeVectorIndexForSequence {
         Ok(Self { hot_shard: RwLock::new(index), directory, dirty: AtomicBool::new(false), parameters })
     }
 
-    pub(super) fn get_parameters(&self) -> VectorTypeParameters {
+    pub(super) fn get_type_parameters(&self) -> VectorTypeParameters {
         self.parameters
     }
 
-    pub(super) fn insert_all(&self, vectors: &[(u64, Vec<f32>)]) -> Result<(), VectorIndexError> {
+    pub(super) fn insert_batch(&self, vectors: &[(u64, Vec<f32>)]) -> Result<(), VectorIndexError> {
         let index = self.hot_shard.write().unwrap();
         for (key, vector) in vectors {
             self.insert(&index, *key, vector)?;
@@ -129,8 +131,6 @@ impl PerTypeVectorIndexForSequence {
     }
 }
 
-pub(super) const HOT_SHARD_FILE_NAME: &str = "hot.usearch";
-
 #[cfg(test)]
 mod test {
     use std::sync::atomic::AtomicUsize;
@@ -179,7 +179,7 @@ mod test {
     }
 
     fn add(index: &PerTypeVectorIndexForSequence, instances: &[(u64, Vec<f32>)]) {
-        index.insert_all(instances).unwrap()
+        index.insert_batch(instances).unwrap()
     }
 
     fn find(index: &PerTypeVectorIndexForSequence, reference_point: &[f32], count: usize) -> Vec<u64> {
@@ -232,7 +232,7 @@ mod test {
 
         let loaded = load(&dir);
 
-        assert_eq!(loaded.get_parameters(), index.get_parameters());
+        assert_eq!(loaded.get_type_parameters(), index.get_type_parameters());
     }
 
     #[test]
@@ -300,7 +300,7 @@ mod test {
         let dir = TempDir::new();
         let index = create(&dir);
 
-        let parameters = index.get_parameters();
+        let parameters = index.get_type_parameters();
 
         assert_eq!(parameters, VectorTypeParameters::new(LENGTH, VectorPrecision::Float32));
     }
@@ -323,7 +323,7 @@ mod test {
         let dir = TempDir::new();
         let index = create(&dir);
 
-        let result = index.insert_all(&[(1, vec![1.0, 0.0, 0.0])]);
+        let result = index.insert_batch(&[(1, vec![1.0, 0.0, 0.0])]);
 
         assert!(result.is_err());
         assert_eq!(index.get_count(), 0);
@@ -372,7 +372,7 @@ mod test {
         let dir = TempDir::new();
         let index = create(&dir);
 
-        let result = index.insert_all(&[(1, vec![1.0, 0.0]), (2, vec![1.0, 0.0, 0.0]), (3, vec![0.0, 1.0])]);
+        let result = index.insert_batch(&[(1, vec![1.0, 0.0]), (2, vec![1.0, 0.0, 0.0]), (3, vec![0.0, 1.0])]);
 
         assert!(result.is_err());
         assert_eq!(index.get_value(1), Some(vec![1.0, 0.0]));

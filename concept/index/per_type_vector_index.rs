@@ -55,14 +55,14 @@ impl PerTypeVectorIndex {
     }
 
     pub(super) fn get_parameters(&self, opened_at: SequenceNumber) -> Option<VectorTypeParameters> {
-        self.get(opened_at).map(PerTypeVectorIndexForSequence::get_parameters)
+        self.get(opened_at).map(PerTypeVectorIndexForSequence::get_type_parameters)
     }
 
     pub(super) fn get_parameters_for_insert(
         &self,
         sequence_number: SequenceNumber,
     ) -> Result<VectorTypeParameters, VectorIndexError> {
-        Ok(self.get_for_insert(sequence_number)?.get_parameters())
+        Ok(self.get_for_insert(sequence_number)?.get_type_parameters())
     }
 
     pub(super) fn get_count(&self, opened_at: SequenceNumber) -> usize {
@@ -103,7 +103,7 @@ impl PerTypeVectorIndex {
         sequence_number: SequenceNumber,
         vectors: &[(u64, Vec<f32>)],
     ) -> Result<(), VectorIndexError> {
-        self.get_for_insert(sequence_number)?.insert_all(vectors)
+        self.get_for_insert(sequence_number)?.insert_batch(vectors)
     }
 
     pub(super) fn checkpoint_to(&self, checkpoint_dir: &Path) -> io::Result<()> {
