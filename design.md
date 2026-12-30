@@ -43,9 +43,27 @@ question: what's the commit order in `master` before we add vector?
         - save
     - tests
         - construction
+            - creating new: get returns none at any seq no
+            - creating new, adding a sequence, saving it, re-loading it: the sequence is there, with the same parameters
+            - creating new, adding two sequences, saving it, re-loading it: both are there, each at its own sequence number
+            - creating new, adding a sequence, adding instances to it, saving it, re-loading it: the instances are there
+            - re-loading, then adding another sequence: the old and the new are both there
         - sequence management
+            - adding a sequence: get at that seq no returns it, with the given parameters
+            - get before the first sequence: none
+            - get exactly at a sequence's start: that one
+            - get between two starts: the earlier one
+            - get after the last start: the last one
+            - two sequences with different parameters: each get returns its own parameters
+            - instances added to one sequence are not found in the other
+            - adding a sequence that already exists: nothing changes, its instances are still there
         - concurrency
+            - adding and finding instances through get from many threads at the same time
         - reusable steps to be used by the tests
+            - constructing a fresh new instance in a temp dir
+            - adding a sequence (parameters, sequence number)
+            - adding an instance to the sequence at a seq no
+            - saving, then loading from the same dir
 
 - PerTypeVectorIndexForSequence
     - responsibilities:
