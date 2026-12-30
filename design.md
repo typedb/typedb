@@ -20,7 +20,33 @@ question: what's the commit order in `master` before we add vector?
         - instance-level
             - add instance (type, ...)
     - Tests
+
 - PerTypeVectorIndex
+    - states
+        - map of per type vector index for sequence
+        - path to dir containing the set of 'for sequence' instances
+    - public methods
+        - constructors
+            - create
+                - path to dir
+            - load
+                - path to dir
+        - sequence-level
+            - new_at_sequence_if_not_exists
+                - params:
+                    - vector type parameters
+                    - sequence number
+            - get:
+                - params:
+                    - seq no
+                - returns: an option of 'for sequence' instance for a sequence number at, or just before 'seq no'
+        - save
+    - tests
+        - construction
+        - sequence management
+        - concurrency
+        - reusable steps to be used by the tests
+
 - PerTypeVectorIndexForSequence
     - responsibilities:
         - store instances for a given type
@@ -50,46 +76,47 @@ question: what's the commit order in `master` before we add vector?
         - save
             - writes only when the dirty flag is set, then clears it
     - tests:
-        - architecture:
-            - a test should be structured like this:
-                - step 1: pre-condition / initialisation eg., pre-adding instances before the test
-                - step 2: the actual test
-                - step 3: assertions
-        - test cases:
-            - construction
-                - creating new: it has no instances
-                - creating new, saving it, re-loading it: it still has no instances
-                - creating new, adding instances, saving it, re-loading it: the instances are there
-                - creating new, saving it, re-loading it: the parameters are the same
-                - re-loading, then adding more instances and retrieving them
-                - saving, adding more instances, saving again, re-loading it: all the instances are there
-                - saving writes only when something changed since the last save
-            - types:
-                - get parameters
-            - adding instances:
-                - add one instance
-                - adding an instance but incorrectly: wrong parameter, etc
-                - add a few instances
-                - adding an instance that is already there
-                - adding more instances than the initial capacity
-                - adding a batch where one instance is incorrect
-            - retrieving instances:
-                - getting an instance
-                - getting an instance incorrectly (eg., with wrong id)
-                - finding an instance with ANN
-                - finding with ANN when there are no instances
-                - finding with ANN, asking for fewer instances than exist
-                - finding with ANN, asking for more instances than exist
-                - finding with ANN returns the nearest first
-                - finding with ANN incorrectly (eg., query vector of the wrong length)
-                - counting the number of instances
-                - counting when there are no instances
-                - counting after the same instance is added twice
-            - concurrency:
-                - adding and finding instances at the same time
-            - reusable steps to be used by the tests
-                - constructing fresh new instance
-                - loading an existing instance from disk
-                - saving instance
-                - load existing instance
-                - add an instance
+        - construction
+            - creating new: it has no instances
+            - creating new, saving it, re-loading it: it still has no instances
+            - creating new, adding instances, saving it, re-loading it: the instances are there
+            - creating new, saving it, re-loading it: the parameters are the same
+            - re-loading, then adding more instances and retrieving them
+            - saving, adding more instances, saving again, re-loading it: all the instances are there
+            - saving writes only when something changed since the last save
+        - types:
+            - get parameters
+        - adding instances:
+            - add one instance
+            - adding an instance but incorrectly: wrong parameter, etc
+            - add a few instances
+            - adding an instance that is already there
+            - adding more instances than the initial capacity
+            - adding a batch where one instance is incorrect
+        - retrieving instances:
+            - getting an instance
+            - getting an instance incorrectly (eg., with wrong id)
+            - finding an instance with ANN
+            - finding with ANN when there are no instances
+            - finding with ANN, asking for fewer instances than exist
+            - finding with ANN, asking for more instances than exist
+            - finding with ANN returns the nearest first
+            - finding with ANN incorrectly (eg., query vector of the wrong length)
+            - counting the number of instances
+            - counting when there are no instances
+            - counting after the same instance is added twice
+        - concurrency:
+            - adding and finding instances at the same time
+        - reusable steps to be used by the tests
+            - constructing fresh new instance
+            - loading an existing instance from disk
+            - saving instance
+            - load existing instance
+            - add an instance
+# misc
+- tests
+    - architecture:
+        - a test should be structured like this:
+            - step 1: pre-condition / initialisation eg., pre-adding instances before the test
+            - step 2: the actual test
+            - step 3: assertions
