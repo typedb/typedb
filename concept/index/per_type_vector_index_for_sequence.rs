@@ -9,6 +9,7 @@ use std::{
     fs::File,
     io,
     path::PathBuf,
+    slice,
     sync::{
         RwLock,
         atomic::{AtomicBool, Ordering},
@@ -18,7 +19,19 @@ use std::{
 use encoding::value::value_type::{VectorPrecision, VectorTypeParameters};
 use usearch::{Index, IndexOptions, MetricKind, ScalarKind};
 
-use super::vector_index::VectorIndexError;
+use super::vector_index::{VectorIndexError, cosine_distance};
+
+/// Replaces the built-in float32 cosine, which overflows on a large norm, with `cosine_distance`.
+/// The index file does not store a custom metric, so every index object needs this.
+fn with_float64_cosine(mut index: Index) -> Index {
+    let dimensions = index.dimensions();
+    index.change_metric::<f32>(Box::new(move |a, b| {
+        // SAFETY: usearch calls the metric with two vectors of the index's dimensions.
+        let (a, b) = unsafe { (slice::from_raw_parts(a, dimensions), slice::from_raw_parts(b, dimensions)) };
+        cosine_distance(a, b) as f32
+    }));
+    index
+}
 
 pub(super) struct PerTypeVectorIndexForSequence {
     hot_shard: RwLock<Index>,
@@ -46,6 +59,7 @@ impl PerTypeVectorIndexForSequence {
             multi: false,
         };
         let index = usearch::new_index(&options)
+            .map(with_float64_cosine)
             .map_err(|err| VectorIndexError::IndexCreate { dimensions, reason: err.to_string() })?;
         index.reserve(initial_capacity).map_err(|err| VectorIndexError::IndexGrow { reason: err.to_string() })?;
         Ok(Self { hot_shard: RwLock::new(index), directory, dirty: AtomicBool::new(true), parameters })
@@ -53,7 +67,7 @@ impl PerTypeVectorIndexForSequence {
 
     pub(super) fn load(directory: PathBuf) -> io::Result<Self> {
         let path = directory.join(HOT_SHARD_FILE_NAME);
-        let index = Index::restore(path.to_str().unwrap()).map_err(|err| {
+        let index = Index::restore(path.to_str().unwrap()).map(with_float64_cosine).map_err(|err| {
             io::Error::new(io::ErrorKind::InvalidData, format!("failed to load vector index {path:?}: {err}"))
         })?;
         let parameters = VectorTypeParameters::new(index.dimensions() as u16, VectorPrecision::Float32);
