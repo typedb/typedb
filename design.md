@@ -77,16 +77,12 @@ question: what's the commit order in `master` before we add vector?
                     - the commit's writes
                 - returns: type id, id and vector of each instance the commit inserts
         - type-level
-            - new type
+            - new sequence for type
                 - params:
                     - type id
                     - sequence number
                     - vector parameters
-            - new sequence for existing type
-                - params:
-                    - type id
-                    - sequence number 
-                    - vector parameters
+                - one flow for a new type and an existing one: the type is added to the map first if it is not there
         - instance-level
             - insert batch
                 - params:
