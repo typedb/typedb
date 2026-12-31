@@ -718,7 +718,13 @@ impl Database<WALClient> {
             None => return Err(Box::new(CorruptionPartialResetThingVertexGeneratorInUse {})),
             Some(thing_vertex_generator) => thing_vertex_generator.reset(),
         }
-        self.vector_index.clear();
+        {
+            // A checkpoint in flight would write the files of the vector index back after they are deleted.
+            let _checkpoint_guard = self.checkpoint_lock.lock().unwrap();
+            self.vector_index
+                .clear()
+                .map_err(|err| DatabaseResetError::CorruptionPartialResetVectorIndex { source: Arc::new(err) })?;
+        }
 
         let thing_statistics = Arc::get_mut(&mut locked_schema.thing_statistics).unwrap();
         thing_statistics.reset(self.storage.snapshot_watermark());
@@ -1025,6 +1031,11 @@ typedb_error! {
         CorruptionPartialResetQuertyCacheInUse(
             10,
             "Corruption warning: Database reset failed partway because the query cache is still in use."
+        ),
+        CorruptionPartialResetVectorIndex(
+            11,
+            "Corruption warning: Database reset failed partway because the vector index could not be cleared.",
+            source: Arc<io::Error>
         ),
     }
 }

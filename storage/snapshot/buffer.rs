@@ -59,7 +59,7 @@ impl OperationsBuffer {
         &self.write_buffers[keyspace_id.0 as usize]
     }
 
-    pub(crate) fn writes_in_mut(&mut self, keyspace_id: KeyspaceId) -> &mut WriteBuffer {
+    pub fn writes_in_mut(&mut self, keyspace_id: KeyspaceId) -> &mut WriteBuffer {
         &mut self.write_buffers[keyspace_id.0 as usize]
     }
 
@@ -157,7 +157,7 @@ impl WriteBuffer {
         }
     }
 
-    pub(crate) fn put(&mut self, key: ByteArray<BUFFER_KEY_INLINE>, value: ByteArray<BUFFER_VALUE_INLINE>) {
+    pub fn put(&mut self, key: ByteArray<BUFFER_KEY_INLINE>, value: ByteArray<BUFFER_VALUE_INLINE>) {
         self.put_with_known_to_exist(key, value, KnownToExist::Unknown)
     }
 
@@ -187,7 +187,7 @@ impl WriteBuffer {
         }
     }
 
-    pub(crate) fn delete(&mut self, key: ByteArray<BUFFER_KEY_INLINE>) {
+    pub fn delete(&mut self, key: ByteArray<BUFFER_KEY_INLINE>) {
         // note: If this snapshot has Inserted the key, we don't know if it's a preexisting key
         // with a different value for overwrite or a brand new key so we always have to write a
         // delete marker instead of removing an element from the map in some cases
