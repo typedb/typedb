@@ -91,10 +91,77 @@ question: what's the commit order in `master` before we add vector?
                     - instances (id and vector of each)
     - tests
         - construction
+            - creating new: no type has parameters, and count is 0 for any type
+            - loading without a checkpoint: it is empty
+            - loading from a checkpoint that has no vector index in it: it is empty
+            - loading from a checkpoint: every type, sequence and instance of the checkpoint is there
+            - loading from a checkpoint into a dir that already has files: the old files are gone
+            - loading from a checkpoint, then applying commits and saving to another checkpoint: the first checkpoint is unchanged
+            - loading a checkpoint of another format version: rejected
+            - loading a checkpoint with no format version: rejected
         - commit level
+            - validate_commit
+                - an instance of the right length: accepted
+                - an instance with no value: rejected
+                - an instance of the wrong length: rejected
+                - an instance of a type that has no sequence: rejected
+                - a commit that starts a type and inserts an instance into it: checked against the parameters in the commit
+                - a commit that gives a type new parameters and inserts an instance of the old length: rejected
+                - a commit that only deletes instances: accepted
+                - a commit with nothing for the index: accepted
+                - validating changes nothing in the index
+            - apply_commit
+                - a commit that starts a type: get parameters returns them from that seq no on
+                - a commit that inserts instances: they are found from that seq no on
+                - a commit that starts a type and inserts instances into it: the instances are in the new sequence
+                - a commit that starts a type which already has a sequence: a new sequence, without the instances of the old one
+                - a commit with instances of two types: each type gets its own
+                - a commit that inserts an instance of a type that has no sequence: rejected
+                - the same commit applied twice: nothing changes
+                - a commit that deletes an instance or a type: nothing changes in the index
+                - a commit with nothing for the index: nothing changes
+            - stores value
+                - the key of a vector instance: yes
+                - any other key (an instance of another value type, a type, another keyspace): no
         - type read
+            - get parameters of a type that was never started: none
+            - get parameters before the type's first sequence: none
+            - get parameters of a type with two sequences: each seq no returns the parameters of its own sequence
+            - get parameters of two types: each returns its own
         - instance read
+            - a type that was never started: count is 0, get by id returns none, find by ANN finds nothing
+            - before the type's first sequence: the same
+            - a type with two sequences: each seq no counts, gets and finds only the instances of its own sequence
+            - two types: the instances of one are not counted, got or found through the other
+            - find by ANN returns attributes of the asked type, each with its distance
         - concurrency
+            - finding and counting while commits insert instances, from many threads at the same time
+            - reading a type while a commit starts a new sequence for it: each read sees the old sequence or the new one
+            - saving while commits are applied: the checkpoint loads
+        - database-level (saving, clearing and checking the validity of index after such operations)
+            - save
+                - saving when empty, loading it: it is empty
+                - saving, loading it: every type, every sequence (an empty one too) and every instance is there
+                - saving writes the format version
+                - saving twice with no change in between: the second save rewrites no file
+                - saving, changing one type, saving again: only that type's file is rewritten, and each checkpoint loads with its own content
+                - after saving: the index still returns what it had, and accepts more commits
+            - clear
+                - clearing: no type has parameters, count is 0, nothing is found
+                - clearing: the dir is empty
+                - clearing when already empty: nothing happens
+                - clearing, then applying commits: it works as a new one
+                - saving, clearing, starting a type with the same type id, saving again: the old sequence is not in the second checkpoint
+                - saving, clearing: the checkpoint still loads with its content
+        - reusable steps to be used by the tests
+            - constructing a fresh new instance in a temp dir
+            - building a commit's writes (started types, inserted instances, deleted instances)
+            - validating a commit
+            - applying a commit at a seq no
+            - starting a type (type id, parameters, seq no), as a commit that only does that
+            - inserting an instance (type id, id, vector, seq no), as a commit that only does that
+            - finding the ids of the nearest instances of a type at a seq no
+            - saving to a checkpoint dir, then loading from it
 
 - PerTypeVectorIndex
     - states
