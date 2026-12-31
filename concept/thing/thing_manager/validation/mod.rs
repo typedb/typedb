@@ -176,5 +176,10 @@ typedb_error!(
             "Attribute type '{attribute_type}' received a vector containing a non-finite element (NaN or infinity); cosine similarity is undefined for these.",
             attribute_type: Label,
         ),
+        VectorValueNormOverflow(
+            24,
+            "Attribute type '{attribute_type}' received a vector whose squared norm overflows float32; cosine similarity cannot be computed for it.",
+            attribute_type: Label,
+        ),
     }
 );

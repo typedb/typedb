@@ -176,6 +176,27 @@ fn run_read_query_on(
         .unwrap()
 }
 
+fn try_run_read_query(context: &Context, query: &str) -> Result<Vec<MaybeOwnedRow<'static>>, String> {
+    let match_ = typeql::parse_query(query).unwrap().into_structure().into_pipeline();
+    let pipeline = context
+        .query_manager
+        .prepare_read_pipeline(
+            Arc::new(context.storage.clone().open_snapshot_read()),
+            &context.type_manager,
+            context.thing_manager(),
+            context.function_manager.clone(),
+            &match_,
+            None::<GivenRowsSimple>,
+            query,
+            None,
+        )
+        .map_err(|err| format!("{err:?}"))?;
+    let (iterator, _) = pipeline
+        .into_rows_iterator(ExecutionInterrupt::new_uninterruptible())
+        .map_err(|(err, _)| format!("{err:?}"))?;
+    iterator.map_static(|row| row.map(|row| row.into_owned()).map_err(|err| format!("{err:?}"))).collect()
+}
+
 fn vector_index(context: &Context) -> Arc<VectorIndex> {
     context.thing_manager().vector_index().clone()
 }
@@ -525,6 +546,38 @@ fn commit_rejects_vectors_that_do_not_fit_the_types_index() {
 
     assert!(commit(type_id, &[&[1.0, 0.0, 0.0], &[0.0, 1.0, 0.0]]).is_ok());
     assert_eq!(vector_index(&context).get_count_for_type(type_id, SequenceNumber::MAX), 2);
+}
+
+// https://github.com/typedb/typedb/issues/8105
+#[test]
+fn vectors_whose_squared_norm_overflows_float32_are_rejected() {
+    let context = setup();
+    let snapshot = context.storage.clone().open_snapshot_read();
+    let attribute_type =
+        context.type_manager.get_attribute_type(&snapshot, &Label::build("embedding", None)).unwrap().unwrap();
+    drop(snapshot);
+
+    let mut snapshot = context.storage.clone().open_snapshot_write();
+    let overflowing: Vec<f32> = vec![0.1, 2e19, 0.0];
+    let result = context.thing_manager().create_attribute(&mut snapshot, attribute_type, vector_value(&overflowing));
+    assert!(result.is_err(), "a vector whose squared norm overflows float32 must be rejected");
+    let largest: Vec<f32> = vec![0.1, f32::MAX, 0.0];
+    let result = context.thing_manager().create_attribute(&mut snapshot, attribute_type, vector_value(&largest));
+    assert!(result.is_err(), "a vector with an element of f32::MAX must be rejected");
+    drop(snapshot);
+
+    run_write_query(&context, r#"insert $i isa item, has embedding vector([0.1, 1e19, 0.0], "float32");"#);
+
+    let result = try_run_read_query(
+        &context,
+        r#"match let $e, $sim in cosine_similarity_search(embedding, vector([2e19, 2e19, 0.0], "float32"), -1.0);"#,
+    );
+    assert!(result.is_err(), "a query vector whose squared norm overflows float32 must be rejected");
+    let rows = try_run_read_query(
+        &context,
+        r#"match let $e, $sim in cosine_similarity_search(embedding, vector([1.0, 0.0, 0.0], "float32"), -1.0);"#,
+    );
+    assert_eq!(rows.unwrap().len(), 1);
 }
 
 #[test]
