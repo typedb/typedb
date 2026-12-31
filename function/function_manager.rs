@@ -303,6 +303,7 @@ impl FunctionManager {
                     }
 
                     Infix::PropertyAnnotationAbstract
+                    | Infix::PropertyAnnotationIndex
                     | Infix::PropertyAnnotationDistinct
                     | Infix::PropertyAnnotationIndependent
                     | Infix::PropertyAnnotationCardinality
@@ -317,6 +318,7 @@ impl FunctionManager {
                     | Infix::PropertyValueType
                     | Infix::PropertyOrdering
                     | Infix::PropertyRelationTypeIndependent
+                    | Infix::PropertyVectorIndexStart
                     | Infix::PropertyHasOrder
                     | Infix::PropertyLinksOrder => {
                         unreachable!("Retrieved unexpected infixes while reading annotations.")
@@ -580,6 +582,7 @@ pub mod tests {
 
     use compiler::annotation::pipeline::AnnotatedStage;
     use concept::{
+        index::vector_index::VectorIndex,
         thing::{statistics::Statistics, thing_manager::ThingManager},
         type_::type_manager::TypeManager,
     };
@@ -627,6 +630,7 @@ pub mod tests {
                 &storage_path,
                 WALClient::new(wal),
                 &resources,
+                None,
             )
             .unwrap(),
         );
@@ -645,6 +649,7 @@ pub mod tests {
             Arc::new(ThingVertexGenerator::new()),
             type_manager.clone(),
             Arc::new(Statistics::new(DurabilitySequenceNumber::MIN)),
+            Arc::new(VectorIndex::create(std::env::temp_dir().join("unsaved_vector_index"))),
         );
 
         let ((_type_animal, type_cat, _type_dog), _) =

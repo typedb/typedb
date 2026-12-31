@@ -14,6 +14,7 @@ use std::{
 
 use chrono_tz::Tz;
 use concept::{
+    index::vector_index::VectorIndex,
     thing::{statistics::Statistics, thing_manager::ThingManager},
     type_::{
         Capability, KindAPI, Ordering, OwnerAPI, PlayerAPI, TypeAPI,
@@ -66,6 +67,7 @@ fn thing_manager(type_manager: Arc<TypeManager>) -> Arc<ThingManager> {
         thing_vertex_generator.clone(),
         type_manager.clone(),
         Arc::new(Statistics::new(DurabilitySequenceNumber::MIN)),
+        Arc::new(VectorIndex::create(std::env::temp_dir().join("unsaved_vector_index"))),
     ))
 }
 
