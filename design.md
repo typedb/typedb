@@ -20,13 +20,62 @@ question: what's the commit order in `master` before we add vector?
     - public methods
         - construction:
             - create
+                - params:
+                    - path to dir
             - load
-        - validation
-            - TODO
-        - data
-            - insert_data
-        - save
+                - params:
+                    - checkpoint, if there is one
+                    - path to dir
+        - commit level (contains instance & type)
+            - validate_commit
+                - params:
+                    - the commit's writes
+            - apply_commit
+                - params:
+                    - sequence number
+                    - the commit's writes
+            - stores value
+                - params:
+                    - keyspace id
+                    - key
+        - type read
+            - get parameters
+                - params:
+                    - type id
+                    - sequence number
+        - instance read
+            - find instance by ANN
+                - params:
+                    - type id
+                    - sequence number
+                    - query vector
+                    - how many to return
+            - get instance by id
+                - params:
+                    - type id
+                    - sequence number
+                    - instance id
+            - count
+                - params:
+                    - type id
+                    - sequence number
+        - database level
+            - save
+                - params:
+                    - path to the checkpoint dir
+            - clear
+                - empties the map, and deletes everything in the dir
+                - does both as one step: nothing is added or saved in between
     - private methods:
+        - commit level (used by validate_commit and apply_commit)
+            - read started types
+                - params:
+                    - the commit's writes
+                - returns: type id and vector parameters of each type the commit starts
+            - read inserted instances
+                - params:
+                    - the commit's writes
+                - returns: type id, id and vector of each instance the commit inserts
         - type-level
             - new type
                 - params:
@@ -40,10 +89,15 @@ question: what's the commit order in `master` before we add vector?
                     - vector parameters
         - instance-level
             - insert batch
+                - params:
+                    - type id
+                    - sequence number
+                    - instances (id and vector of each)
     - tests
         - construction
-        - type-level
-        - instance-level
+        - commit level
+        - type read
+        - instance read
         - concurrency
 
 - PerTypeVectorIndex
