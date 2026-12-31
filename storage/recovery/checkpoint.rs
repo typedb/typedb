@@ -142,17 +142,6 @@ impl CheckpointReader {
             .map_err(|error| CheckpointRead { dir: checkpoint_dir, source: Arc::new(error) })
     }
 
-    pub fn get_additional_data<T: CheckpointAdditionalData>(&self) -> Result<T, CheckpointLoadError> {
-        use CheckpointLoadError::{AdditionalDataDeserialise, AdditionalDataNotFound};
-
-        let path = self.directory.join(T::NAME);
-        if !path.exists() {
-            return Err(AdditionalDataNotFound { name: T::NAME.to_string() });
-        }
-        T::load_from_path(&path)
-            .map_err(|err| AdditionalDataDeserialise { name: T::NAME.to_string(), source: Arc::new(err) })
-    }
-
     pub(crate) fn recover_storage<KS: KeyspaceSet, Durability: DurabilityClient>(
         &self,
         database_name: &str,
@@ -445,7 +434,6 @@ impl Error for CheckpointCreateError {
 pub trait CheckpointAdditionalData: Sized {
     const NAME: &'static str;
     fn save_to_path(&self, path: &Path) -> io::Result<()>;
-    fn load_from_path(path: &Path) -> io::Result<Self>;
 }
 
 typedb_error! {

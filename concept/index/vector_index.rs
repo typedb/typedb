@@ -72,6 +72,19 @@ impl VectorIndex {
             .map_err(|err| AdditionalDataDeserialise { name: Self::NAME.to_owned(), source: Arc::new(err) })
     }
 
+    /// The loaded index keeps `dir` as its own directory and saves there. Use `load` to start from a checkpoint.
+    fn load_from_path(dir: &Path) -> io::Result<Self> {
+        Self::check_format_version(dir)?;
+        let mut indices = HashMap::new();
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let Some(type_id) = entry.file_name().to_str().and_then(Self::parse_type_dir_name) else { continue };
+            let type_id = TypeID::decode(type_id.to_be_bytes());
+            indices.insert(type_id, PerTypeVectorIndex::load(&entry.path())?);
+        }
+        Ok(Self { directory: dir.to_owned(), indices: RwLock::new(indices) })
+    }
+
     fn type_directory(&self, type_id: TypeID) -> PathBuf {
         self.directory.join(Self::type_dir_name(u16::from_be_bytes(type_id.to_bytes())))
     }
@@ -268,19 +281,6 @@ impl CheckpointAdditionalData for VectorIndex {
             link_directory(&self.directory.join(&type_dir), &path.join(&type_dir))?;
         }
         Self::write_format_version(path)
-    }
-
-    /// The loaded index keeps `dir` as its own directory and saves there. Use `load` to start from a checkpoint.
-    fn load_from_path(dir: &Path) -> io::Result<Self> {
-        Self::check_format_version(dir)?;
-        let mut indices = HashMap::new();
-        for entry in fs::read_dir(dir)? {
-            let entry = entry?;
-            let Some(type_id) = entry.file_name().to_str().and_then(Self::parse_type_dir_name) else { continue };
-            let type_id = TypeID::decode(type_id.to_be_bytes());
-            indices.insert(type_id, PerTypeVectorIndex::load(&entry.path())?);
-        }
-        Ok(Self { directory: dir.to_owned(), indices: RwLock::new(indices) })
     }
 }
 
