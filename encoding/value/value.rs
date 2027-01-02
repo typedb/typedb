@@ -812,3 +812,44 @@ impl<'a> NativeValueConvertible<'a> for Duration {
         Value::Duration(self)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Decimal, Value, ValueTypeCategory};
+
+    fn bounds(value: Value<'static>, category: ValueTypeCategory) -> (Option<Value<'static>>, Option<Value<'static>>) {
+        (value.clone().approximate_cast_lower_bound(category), value.approximate_cast_upper_bound(category))
+    }
+
+    #[test]
+    fn bounds_past_the_limits_of_the_target_type() {
+        use ValueTypeCategory::{Decimal as DecimalCategory, Integer};
+
+        let (min, max) = (Value::Integer(i64::MIN), Value::Integer(i64::MAX));
+        assert_eq!(bounds(Value::Double(1e300), Integer), (Some(max.clone()), None));
+        assert_eq!(bounds(Value::Double(-1e300), Integer), (None, Some(min)));
+        assert_eq!(bounds(Value::Decimal(Decimal::MAX), Integer), (Some(max), None));
+
+        assert_eq!(bounds(Value::Double(1e300), DecimalCategory), (Some(Value::Decimal(Decimal::MAX)), None));
+        assert_eq!(bounds(Value::Double(-1e300), DecimalCategory), (None, Some(Value::Decimal(Decimal::MIN))));
+    }
+
+    #[test]
+    fn decimal_bounds_of_a_double_enclose_every_equal_decimal() {
+        for decimal in [
+            "10.1",
+            "-10.1",
+            "0.1",
+            "-0.1",
+            "0.0",
+            "-0.00000000000000001",
+            "123456789.123456789",
+            "1000000000000000000.1",
+        ] {
+            let decimal = Value::Decimal(decimal.parse().unwrap());
+            let double = decimal.as_reference().cast(ValueTypeCategory::Double).unwrap();
+            let (lower, upper) = bounds(double, ValueTypeCategory::Decimal);
+            assert!(lower.unwrap() <= decimal && decimal <= upper.unwrap(), "{decimal}");
+        }
+    }
+}
