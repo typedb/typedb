@@ -123,6 +123,9 @@ impl Hash for Value<'_> {
     }
 }
 
+// 2^63, the lowest double past i64::MAX
+const INTEGER_LIMIT: f64 = -(i64::MIN as f64);
+
 impl<'a> Value<'a> {
     pub fn as_reference(&self) -> Value<'_> {
         match *self {
@@ -274,6 +277,9 @@ impl<'a> Value<'a> {
         }
     }
 
+    /// A value of the other type that is not above this value, for use as the lower bound of a range.
+    /// `None` if there is none: all values of the other type are then within the bound. A value past the
+    /// opposite limit of the other type gives that limit.
     pub fn approximate_cast_lower_bound(self, value_type_category: ValueTypeCategory) -> Option<Value<'static>> {
         if self.value_type().category() == value_type_category {
             return Some(self.into_owned());
@@ -296,19 +302,13 @@ impl<'a> Value<'a> {
             Value::Double(double) => {
                 debug_assert!(matches!(value_type_category, ValueTypeCategory::Decimal | ValueTypeCategory::Integer));
                 match value_type_category {
+                    _ if double < i64::MIN as f64 => None,
+                    ValueTypeCategory::Decimal if double >= INTEGER_LIMIT => Some(Value::Decimal(Decimal::MAX)),
                     ValueTypeCategory::Decimal => {
-                        let integer_part =
-                            if double.floor() > i64::MAX as f64 { i64::MAX } else { double.floor() as i64 };
-                        let fractional_part = (double - (integer_part as f64)).abs();
-                        Some(Value::Decimal(Decimal::new_lower_bound_from(integer_part, fractional_part)))
+                        let integer_part = double.floor();
+                        Some(Value::Decimal(Decimal::new_lower_bound_from(integer_part as i64, double - integer_part)))
                     }
-                    ValueTypeCategory::Integer => {
-                        if double.floor() > i64::MAX as f64 {
-                            Some(Value::Integer(i64::MAX))
-                        } else {
-                            Some(Value::Integer(double.floor() as i64))
-                        }
-                    }
+                    ValueTypeCategory::Integer => Some(Value::Integer(double.floor() as i64)),
                     _ => unreachable!(),
                 }
             }
@@ -317,6 +317,9 @@ impl<'a> Value<'a> {
         }
     }
 
+    /// A value of the other type that is not below this value, for use as the upper bound of a range.
+    /// `None` if there is none: all values of the other type are then within the bound. A value past the
+    /// opposite limit of the other type gives that limit.
     pub fn approximate_cast_upper_bound(self, value_type_category: ValueTypeCategory) -> Option<Value<'static>> {
         if self.value_type().category() == value_type_category {
             return Some(self.into_owned());
@@ -336,7 +339,7 @@ impl<'a> Value<'a> {
                         if decimal.fractional_part() == 0 {
                             Some(Value::Integer(integer_part))
                         } else {
-                            Some(Value::Integer(integer_part + 1))
+                            integer_part.checked_add(1).map(Value::Integer)
                         }
                     }
                     ValueTypeCategory::Double => {
@@ -349,22 +352,13 @@ impl<'a> Value<'a> {
             Value::Double(double) => {
                 debug_assert!(matches!(value_type_category, ValueTypeCategory::Decimal | ValueTypeCategory::Integer));
                 match value_type_category {
+                    _ if double >= INTEGER_LIMIT => None,
+                    ValueTypeCategory::Decimal if double < i64::MIN as f64 => Some(Value::Decimal(Decimal::MIN)),
                     ValueTypeCategory::Decimal => {
-                        let integer_part = if double.floor() > i64::MAX as f64 {
-                            panic!("Cannot create an upper-bounding decimal from double {}", double);
-                        } else {
-                            double.floor() as i64
-                        };
-                        let fractional_part = (double - (integer_part as f64)).abs();
-                        Some(Value::Decimal(Decimal::new_upper_bound_from(integer_part, fractional_part)))
+                        let integer_part = double.floor();
+                        Some(Value::Decimal(Decimal::new_upper_bound_from(integer_part as i64, double - integer_part)))
                     }
-                    ValueTypeCategory::Integer => {
-                        if double.floor() > i64::MAX as f64 {
-                            panic!("Cannot create an upper-bounding integer from double {}", double);
-                        } else {
-                            Some(Value::Integer(double.ceil() as i64))
-                        }
-                    }
+                    ValueTypeCategory::Integer => Some(Value::Integer(double.ceil() as i64)),
                     _ => unreachable!(),
                 }
             }

@@ -2136,46 +2136,44 @@ impl ThingManager {
         expected_value_type_category: ValueTypeCategory,
         range: &'a impl RangeBounds<Value<'a>>,
     ) -> Option<Bound<Value<'a>>> {
-        let start_value_type = match range.start_bound() {
-            Bound::Included(value) | Bound::Excluded(value) => value.value_type(),
-            Bound::Unbounded => return Some(Bound::Unbounded),
+        let bound = range.start_bound();
+        let (Bound::Included(value) | Bound::Excluded(value)) = bound else {
+            return Some(Bound::Unbounded);
         };
-        if !start_value_type.category().is_approximately_castable_to(expected_value_type_category) {
+        let value_type_category = value.value_type().category();
+        if value_type_category == expected_value_type_category {
+            return Some(bound.map(|value| value.as_reference()));
+        }
+        if !value_type_category.is_approximately_castable_to(expected_value_type_category) {
             return None;
         }
-        Some(range.start_bound().map(|value| {
-            if expected_value_type_category != start_value_type.category() {
-                value
-                    .as_reference()
-                    .approximate_cast_lower_bound(expected_value_type_category)
-                    .expect("Failed to do a lower-bound conversion between value types.")
-            } else {
-                value.as_reference()
-            }
-        }))
+        match value.as_reference().approximate_cast_lower_bound(expected_value_type_category) {
+            Some(cast_value) => Some(bound.map(|_| cast_value)),
+            // the bound is past the limit of the expected type, so all of its values are within it
+            None => Some(Bound::Unbounded),
+        }
     }
 
     fn get_value_upper_bound<'a>(
         expected_value_type_category: ValueTypeCategory,
         range: &'a impl RangeBounds<Value<'a>>,
     ) -> Option<Bound<Value<'a>>> {
-        let end_value_type = match range.end_bound() {
-            Bound::Included(value) | Bound::Excluded(value) => value.value_type(),
-            Bound::Unbounded => return Some(Bound::Unbounded),
+        let bound = range.end_bound();
+        let (Bound::Included(value) | Bound::Excluded(value)) = bound else {
+            return Some(Bound::Unbounded);
         };
-        if !end_value_type.category().is_approximately_castable_to(expected_value_type_category) {
+        let value_type_category = value.value_type().category();
+        if value_type_category == expected_value_type_category {
+            return Some(bound.map(|value| value.as_reference()));
+        }
+        if !value_type_category.is_approximately_castable_to(expected_value_type_category) {
             return None;
         }
-        Some(range.end_bound().map(|value| {
-            if expected_value_type_category != end_value_type.category() {
-                value
-                    .as_reference()
-                    .approximate_cast_upper_bound(expected_value_type_category)
-                    .expect("Failed to do an upper-bound conversion between value types.")
-            } else {
-                value.as_reference()
-            }
-        }))
+        match value.as_reference().approximate_cast_upper_bound(expected_value_type_category) {
+            Some(cast_value) => Some(bound.map(|_| cast_value)),
+            // the bound is past the limit of the expected type, so all of its values are within it
+            None => Some(Bound::Unbounded),
+        }
     }
 }
 
