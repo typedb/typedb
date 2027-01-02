@@ -13,7 +13,11 @@ use compiler::annotation::expression::{
     expression_compiler::ExpressionCompilationContext,
     instructions::ExpressionEvaluationError,
 };
-use encoding::value::{value::Value, value_type::ValueTypeCategory};
+use encoding::value::{
+    decimal_value::{Decimal, FRACTIONAL_PART_DENOMINATOR_LOG10},
+    value::Value,
+    value_type::ValueTypeCategory,
+};
 use executor::read::expression_executor::{ExpressionValue, evaluate_expression};
 use ir::{
     RepresentationError,
@@ -258,6 +262,59 @@ fn test_integer_modulo_overflow_errors() {
     let (_, expr, params) = compile_expression_via_match("(-9223372036854775807 - 1) % -1", HashMap::new()).unwrap();
     let result = evaluate_expression(&expr, HashMap::new(), &params);
     assert!(matches!(result, Err(ExpressionEvaluationError::CheckedOperationFailed { .. })));
+}
+
+#[test]
+fn test_results_past_the_limit_error() {
+    const INTEGER_MIN: &str = "(-9223372036854775807 - 1)";
+    const DECIMAL_MIN: &str = "(-9223372036854775807.0dec - 1.0dec)";
+    for expression in [
+        "9000000000000000000.0dec + 9000000000000000000.0dec".to_owned(),
+        "9223372036854775807.5dec + 0.5dec".to_owned(),
+        "-9000000000000000000.0dec - 9000000000000000000.0dec".to_owned(),
+        "9000000000000000000.0dec * 9000000000000000000.0dec".to_owned(),
+        "5000000000.0dec * 5000000000.0dec".to_owned(),
+        format!("{DECIMAL_MIN} * -1.0dec"),
+        format!("abs({INTEGER_MIN})"),
+        format!("abs({DECIMAL_MIN})"),
+        "ceil(9223372036854775807.5dec)".to_owned(),
+        "round(9223372036854775807.5dec)".to_owned(),
+        "ceil(1e300)".to_owned(),
+        "round(1e300)".to_owned(),
+        "floor(1e300)".to_owned(),
+        "floor(-1e300)".to_owned(),
+        "ceil(9223372036854775808.0e0)".to_owned(),
+    ] {
+        let (_, expr, params) = compile_expression_via_match(&expression, HashMap::new()).unwrap();
+        let result = evaluate_expression(&expr, HashMap::new(), &params);
+        assert!(matches!(result, Err(ExpressionEvaluationError::CheckedOperationFailed { .. })), "{expression}");
+    }
+}
+
+#[test]
+fn test_results_at_the_limit_are_computed() {
+    const HALF: u64 = 5 * 10u64.pow(FRACTIONAL_PART_DENOMINATOR_LOG10 - 1);
+    for (expression, expected) in [
+        ("9223372036854775807.0dec + 0.5dec", Value::Decimal(Decimal::new(i64::MAX, HALF))),
+        ("-9223372036854775807.0dec - 1.0dec", Value::Decimal(Decimal::MIN)),
+        ("-9223372036854775807.5dec + 9223372036854775807.5dec", Value::Decimal(Decimal::new(0, 0))),
+        // the integer parts are -3 and 3074457345618258603: their product is past the limit, the result is not
+        ("-2.5dec * 3074457345618258603.0dec", Value::Decimal(Decimal::new(-7686143364045646508, HALF))),
+        (
+            "-4611686018427387904.2dec * 1.9999999999999999999dec",
+            Value::Decimal(Decimal::new(i64::MIN, 611686018427387904)),
+        ),
+        ("abs(-9223372036854775807)", Value::Integer(i64::MAX)),
+        ("abs(-9223372036854775807.5dec)", Value::Decimal(Decimal::new(i64::MAX, HALF))),
+        ("ceil(9223372036854775806.5dec)", Value::Integer(i64::MAX)),
+        ("round(9223372036854775807.4dec)", Value::Integer(i64::MAX)),
+        ("floor(9223372036854775807.5dec)", Value::Integer(i64::MAX)),
+        ("floor(-9223372036854775808.0e0)", Value::Integer(i64::MIN)),
+    ] {
+        let (_, expr, params) = compile_expression_via_match(expression, HashMap::new()).unwrap();
+        let result = evaluate_expression(&expr, HashMap::new(), &params).unwrap();
+        assert_eq!(as_value!(result), expected, "{expression}");
+    }
 }
 
 #[test]
