@@ -176,6 +176,8 @@ impl Context {
 
         !Self::cucumber::<I>()
             .with_parser(SingletonParser::default())
+            // All scenarios share the databases of one server.
+            .max_concurrent_scenarios(Some(1))
             .repeat_failed()
             .fail_on_skipped()
             .with_default_cli()

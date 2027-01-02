@@ -7,7 +7,7 @@
 use std::{
     fs, io,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 use cache::CACHE_DB_NAME_PREFIX;
@@ -40,6 +40,9 @@ pub struct DatabaseManager {
     import_directory: PathBuf,
     import_ownership: ImportOwnership,
     database_registry: DatabaseRegistry,
+    /// Held by everything that creates, deletes or imports a database, and locked before the registry.
+    /// Lets slow storage work run without the registry lock, which every request for a database needs.
+    modification_lock: Mutex<()>,
     diagnostics_manager: Arc<DiagnosticsManager>,
     rocks_resources: Arc<RocksResources>,
     cleanup_strategy: MvccCleanupStrategy,
@@ -81,6 +84,7 @@ impl DatabaseManager {
             import_directory,
             import_ownership,
             database_registry,
+            modification_lock: Mutex::new(()),
             diagnostics_manager,
             rocks_resources,
             cleanup_strategy,
@@ -250,17 +254,22 @@ impl DatabaseManager {
 
     pub fn put_database_unrestricted(&self, name: impl AsRef<str>) -> Result<(), Box<DatabaseCreateError>> {
         let name = name.as_ref();
-        let mut databases = self.database_registry.write().map_err(|_| DatabaseCreateError::WriteAccessDenied {})?;
-        self.ensure_not_staged(&databases.staged, name)?;
-        if !databases.served.contains_key(name) {
-            let database = self.open_served_database(name)?;
-            databases.served.insert(name.to_string(), Arc::new(database));
-            self.sync_data_directory().map_err(|source| DatabaseCreateError::DirectoryWrite {
-                name: name.to_string(),
-                source: Arc::new(source),
-            })?;
+        let _modification = self.modification_lock.lock().map_err(|_| DatabaseCreateError::WriteAccessDenied {})?;
+        self.ensure_not_staged(&self.database_registry.read().staged, name)?;
+        if self.database_registry.served(name).is_some() {
+            return Ok(());
         }
-        Ok(())
+        let database = self.open_served_database(name)?;
+        // Synced before the database is visible: nothing may be committed to a directory that a crash can lose.
+        let synced = self.sync_data_directory();
+        self.database_registry
+            .write()
+            .map_err(|_| DatabaseCreateError::WriteAccessDenied {})?
+            .served
+            .insert(name.to_string(), Arc::new(database));
+        synced.map_err(|source| {
+            Box::new(DatabaseCreateError::DirectoryWrite { name: name.to_string(), source: Arc::new(source) })
+        })
     }
 
     pub fn delete_database(&self, name: impl AsRef<str>) -> Result<(), DatabaseDeleteError> {
@@ -271,10 +280,12 @@ impl DatabaseManager {
         }
 
         // TODO: this is a partial implementation, only single threaded and without cooperative transaction shutdown
+        let _modification = self.modification_lock.lock().map_err(|_| DatabaseDeleteError::WriteAccessDenied {})?;
         let mut databases = self.database_registry.write().map_err(|_| DatabaseDeleteError::WriteAccessDenied {})?;
         let Some(database) = Self::take_database(&mut databases.served, name)? else {
             return Err(DatabaseDeleteError::DoesNotExist {});
         };
+        drop(databases);
         database.delete()?;
         self.sync_data_directory()
             .map_err(|source| DatabaseDeleteError::DirectoryDelete { source: Arc::new(source) })?;
@@ -320,6 +331,7 @@ impl DatabaseManager {
         name: String,
     ) -> Result<Arc<Database<WALClient>>, Box<DatabaseCreateError>> {
         Self::validate_user_database_name(&name)?;
+        let _modification = self.modification_lock.lock().map_err(|_| DatabaseCreateError::WriteAccessDenied {})?;
         let mut databases = self.database_registry.write().map_err(|_| DatabaseCreateError::WriteAccessDenied {})?;
         if self.exists_served(&databases.served, &name) {
             return Err(Box::new(DatabaseCreateError::AlreadyExists { name }));
@@ -335,6 +347,7 @@ impl DatabaseManager {
     }
 
     pub fn finalise_imported_database(&self, name: &str) -> Result<(), Box<DatabaseCreateError>> {
+        let _modification = self.modification_lock.lock().map_err(|_| DatabaseCreateError::WriteAccessDenied {})?;
         let mut databases = self.database_registry.write().map_err(|_| DatabaseCreateError::WriteAccessDenied {})?;
         let database = match Self::take_database(&mut databases.staged, name) {
             Ok(Some(database)) => database,
@@ -356,6 +369,7 @@ impl DatabaseManager {
             return Err(DatabaseDeleteError::DatabaseIsNotBeingImported { name: name.to_string() });
         }
         let map_fs_err = |source| DatabaseDeleteError::DirectoryDelete { source: Arc::new(source) };
+        let _modification = self.modification_lock.lock().map_err(|_| DatabaseDeleteError::WriteAccessDenied {})?;
         let mut databases = self.database_registry.write().map_err(|_| DatabaseDeleteError::WriteAccessDenied {})?;
         let Some(database) = Self::take_database(&mut databases.staged, name)? else {
             if self.staged_database_exists(name) {
