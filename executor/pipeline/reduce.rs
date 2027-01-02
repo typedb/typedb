@@ -80,5 +80,8 @@ fn reduce_iterator<Snapshot: ReadableSnapshot>(
         grouped_reducer.accept(&result?, context, storage_counters)?;
         input_row_count += 1;
     }
-    Ok((grouped_reducer.finalise(), input_row_count))
+    let batch = grouped_reducer
+        .finalise()
+        .map_err(|typedb_source| Box::new(PipelineExecutionError::ReadPatternExecution { typedb_source }))?;
+    Ok((batch, input_row_count))
 }

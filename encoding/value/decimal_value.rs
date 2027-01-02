@@ -70,13 +70,15 @@ impl Decimal {
         self.fractional
     }
 
-    pub fn abs(self) -> Self {
+    /// `None` if the absolute value does not fit, which is only the case for `Decimal::MIN`.
+    pub fn checked_abs(self) -> Option<Self> {
         if self.integer >= 0 {
-            self
+            Some(self)
         } else if self.fractional == 0 {
-            Self { integer: -self.integer, fractional: 0 }
+            Some(Self { integer: self.integer.checked_neg()?, fractional: 0 })
         } else {
-            Self { integer: -self.integer - 1, fractional: FRACTIONAL_PART_DENOMINATOR - self.fractional }
+            // `!integer` is `-integer - 1`, without overflow for `i64::MIN`
+            Some(Self { integer: !self.integer, fractional: FRACTIONAL_PART_DENOMINATOR - self.fractional })
         }
     }
 
@@ -84,35 +86,19 @@ impl Decimal {
         self.integer
     }
 
-    pub fn ceil(self) -> i64 {
-        if self.fractional == 0 { self.integer } else { self.integer + 1 }
+    pub fn checked_ceil(self) -> Option<i64> {
+        if self.fractional == 0 { Some(self.integer) } else { self.integer.checked_add(1) }
     }
 
-    pub fn round(self) -> i64 {
+    pub fn checked_round(self) -> Option<i64> {
         match Ord::cmp(&self.fractional, &(FRACTIONAL_PART_DENOMINATOR / 2)) {
-            Ordering::Less => self.integer,
-            Ordering::Equal => self.integer + self.integer.rem_euclid(2), // round ties to even
-            Ordering::Greater => self.integer + 1,
+            Ordering::Less => Some(self.integer),
+            Ordering::Equal => self.integer.checked_add(self.integer.rem_euclid(2)), // round ties to even
+            Ordering::Greater => self.integer.checked_add(1),
         }
     }
 
-    pub fn to_f64(self) -> f64 {
-        self.integer as f64 + self.fractional as f64 / FRACTIONAL_PART_DENOMINATOR as f64
-    }
-}
-
-impl Neg for Decimal {
-    type Output = Self;
-
-    fn neg(self) -> Self::Output {
-        Self::default() - self
-    }
-}
-
-impl Add for Decimal {
-    type Output = Self;
-
-    fn add(self, rhs: Self) -> Self::Output {
+    pub fn checked_add(self, rhs: Self) -> Option<Self> {
         let lhs = self;
         let (fractional, carry) = match lhs.fractional.overflowing_add(rhs.fractional) {
             (frac, false) if frac < FRACTIONAL_PART_DENOMINATOR => (frac, 0),
@@ -122,31 +108,24 @@ impl Add for Decimal {
             (frac, false) => (frac - FRACTIONAL_PART_DENOMINATOR, 1),
             (_, true) => unreachable!(),
         };
-        let integer = lhs.integer + rhs.integer + carry;
+        // only the whole result has to fit, so the carry is added before the check
+        let integer = lhs.integer as i128 + rhs.integer as i128 + carry;
 
-        Self::new(integer, fractional)
+        Some(Self::new(integer.try_into().ok()?, fractional))
     }
-}
 
-impl Sub for Decimal {
-    type Output = Self;
-
-    fn sub(self, rhs: Self) -> Self::Output {
+    pub fn checked_sub(self, rhs: Self) -> Option<Self> {
         let lhs = self;
         let (fractional, carry) = match lhs.fractional.overflowing_sub(rhs.fractional) {
             (frac, false) => (frac, 0),
             (frac, true) => (frac.wrapping_add(FRACTIONAL_PART_DENOMINATOR), 1),
         };
-        let integer = lhs.integer - rhs.integer - carry;
+        let integer = lhs.integer as i128 - rhs.integer as i128 - carry;
 
-        Self::new(integer, fractional)
+        Some(Self::new(integer.try_into().ok()?, fractional))
     }
-}
 
-impl Mul for Decimal {
-    type Output = Decimal;
-
-    fn mul(self, rhs: Self) -> Self::Output {
+    pub fn checked_mul(self, rhs: Self) -> Option<Self> {
         let lhs = self;
 
         let extended_denominator = FRACTIONAL_PART_DENOMINATOR as i128;
@@ -163,12 +142,50 @@ impl Mul for Decimal {
             fractional += extended_denominator;
         }
 
-        let integer = (lhs.integer * rhs.integer) as i128 // intentionally letting overflow occur before extending
+        // the product of the integer parts may be past the limit when the whole product is not
+        let integer = lhs.integer as i128 * rhs.integer as i128
             + lhs.fractional as i128 * rhs.integer as i128 / extended_denominator
             + lhs.integer as i128 * rhs.fractional as i128 / extended_denominator
             + carry;
 
-        Self::new(integer as i64, fractional as u64)
+        Some(Self::new(integer.try_into().ok()?, fractional as u64))
+    }
+
+    pub fn to_f64(self) -> f64 {
+        self.integer as f64 + self.fractional as f64 / FRACTIONAL_PART_DENOMINATOR as f64
+    }
+}
+
+impl Neg for Decimal {
+    type Output = Self;
+
+    fn neg(self) -> Self::Output {
+        Self::default() - self
+    }
+}
+
+// The operators panic on overflow: use the checked methods for values that come from a user.
+impl Add for Decimal {
+    type Output = Self;
+
+    fn add(self, rhs: Self) -> Self::Output {
+        self.checked_add(rhs).expect("decimal overflow")
+    }
+}
+
+impl Sub for Decimal {
+    type Output = Self;
+
+    fn sub(self, rhs: Self) -> Self::Output {
+        self.checked_sub(rhs).expect("decimal overflow")
+    }
+}
+
+impl Mul for Decimal {
+    type Output = Self;
+
+    fn mul(self, rhs: Self) -> Self::Output {
+        self.checked_mul(rhs).expect("decimal overflow")
     }
 }
 
@@ -270,6 +287,43 @@ impl Div<u64> for Decimal {
         let int = i128.div_euclid(FRACTIONAL_PART_DENOMINATOR as i128) as i64;
         let frac = i128.rem_euclid(FRACTIONAL_PART_DENOMINATOR as i128) as u64;
         Decimal::new(int, frac)
+    }
+}
+
+/// A sum of up to `u64::MAX` decimals. It cannot overflow, as the integer and fractional parts are
+/// added up separately in wider types.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DecimalSum {
+    integer: i128,
+    fractional: u128,
+}
+
+impl DecimalSum {
+    pub fn add(&mut self, value: Decimal, count: u64) {
+        self.integer += value.integer as i128 * count as i128;
+        self.fractional += value.fractional as u128 * count as u128;
+    }
+
+    fn carried(self) -> (i128, u128) {
+        let denominator = FRACTIONAL_PART_DENOMINATOR as u128;
+        (self.integer + (self.fractional / denominator) as i128, self.fractional % denominator)
+    }
+
+    /// `None` if the sum does not fit into a decimal.
+    pub fn to_decimal(self) -> Option<Decimal> {
+        let (integer, fractional) = self.carried();
+        Some(Decimal::new(integer.try_into().ok()?, fractional as u64))
+    }
+
+    /// The sum divided by the number of decimals in it, rounded towards zero as in `Decimal / u64`.
+    pub fn mean(self, count: u64) -> Decimal {
+        let (integer, fractional) = self.carried();
+        let quotient = integer.div_euclid(count as i128);
+        let remainder = integer.rem_euclid(count as i128) as u128 * FRACTIONAL_PART_DENOMINATOR as u128 + fractional;
+        let round_up = integer < 0 && remainder % count as u128 != 0;
+        let fractional = remainder / count as u128 + round_up as u128;
+        // the mean lies between the smallest and the largest of the decimals, so it fits
+        DecimalSum { integer: quotient, fractional }.to_decimal().unwrap()
     }
 }
 
@@ -434,7 +488,7 @@ mod tests {
 
     use rand::{Rng, SeedableRng, rngs::SmallRng, thread_rng};
 
-    use super::{Decimal, DecimalParseError, FRACTIONAL_PART_DENOMINATOR};
+    use super::{Decimal, DecimalParseError, DecimalSum, FRACTIONAL_PART_DENOMINATOR};
 
     fn random_decimal(rng: &mut impl Rng) -> Decimal {
         Decimal { integer: rng.r#gen(), fractional: rng.gen_range(0..FRACTIONAL_PART_DENOMINATOR) }
@@ -492,6 +546,50 @@ mod tests {
         assert_eq!(Decimal::new(10, 0) / 7, Decimal::new(1, three_sevenths))
     }
 
+    const ULP: Decimal = Decimal::new(0, 1);
+    const HALF: u64 = FRACTIONAL_PART_DENOMINATOR / 2;
+
+    #[test]
+    fn checked_operations_at_the_limits() {
+        assert_eq!(Decimal::MAX.checked_add(ULP), None);
+        assert_eq!(Decimal::MIN.checked_sub(ULP), None);
+        assert_eq!(Decimal::MIN.checked_add(Decimal::MIN), None);
+        assert_eq!(Decimal::MIN.checked_add(Decimal::MAX), Some(Decimal::new(-1, FRACTIONAL_PART_DENOMINATOR - 1)));
+        assert_eq!(Decimal::MAX.checked_sub(Decimal::MAX), Some(Decimal::new(0, 0)));
+        // the integer parts alone are past the limit, the carry brings the sum back
+        assert_eq!(Decimal::new(i64::MIN, HALF).checked_add(Decimal::new(-1, HALF)), Some(Decimal::MIN));
+
+        assert_eq!(Decimal::MIN.checked_mul(Decimal::from(-1)), None);
+        assert_eq!(Decimal::MAX.checked_mul(Decimal::from(-1)), Some(Decimal::MIN + ULP));
+        assert_eq!(Decimal::MIN.checked_mul(Decimal::MIN), None);
+        assert_eq!(
+            Decimal::new(-3, HALF).checked_mul(Decimal::from(i64::MAX / 3 + 1)), // -2.5 * 3074457345618258603
+            Some(Decimal::new(-7686143364045646508, HALF))
+        );
+
+        assert_eq!(Decimal::MIN.checked_abs(), None);
+        assert_eq!((Decimal::MIN + ULP).checked_abs(), Some(Decimal::MAX));
+        assert_eq!(Decimal::MAX.checked_ceil(), None);
+        assert_eq!(Decimal::MAX.checked_round(), None);
+        assert_eq!(Decimal::new(i64::MAX, HALF).checked_round(), None); // the tie goes to the even neighbour
+        assert_eq!(Decimal::new(i64::MAX, HALF - 1).checked_round(), Some(i64::MAX));
+        assert_eq!(Decimal::new(i64::MIN, HALF).checked_round(), Some(i64::MIN));
+    }
+
+    #[test]
+    fn sum_is_wider_than_a_decimal() {
+        let mut sum = DecimalSum::default();
+        sum.add(Decimal::MAX, u64::MAX);
+        assert_eq!(sum.to_decimal(), None);
+        assert_eq!(sum.mean(u64::MAX), Decimal::MAX);
+
+        let mut sum = DecimalSum::default();
+        sum.add(Decimal::MIN, 2);
+        sum.add(Decimal::MAX, 2);
+        assert_eq!(sum.to_decimal(), Some(Decimal::new(-1, FRACTIONAL_PART_DENOMINATOR - 2)));
+        assert_eq!(sum.mean(4), sum.to_decimal().unwrap() / 4);
+    }
+
     #[test]
     fn randomized_tests() {
         const fn as_i128(lhs: Decimal) -> i128 {
@@ -509,9 +607,13 @@ mod tests {
 
             if as_i128(lhs).checked_add(as_i128(rhs)).is_some_and(|res| range.contains(&res)) {
                 assert_eq!(as_i128(lhs + rhs), as_i128(lhs) + as_i128(rhs), "{:?} + {:?} != {:?}", lhs, rhs, lhs + rhs);
+            } else {
+                assert_eq!(lhs.checked_add(rhs), None, "{:?} + {:?}", lhs, rhs);
             }
             if as_i128(lhs).checked_sub(as_i128(rhs)).is_some_and(|res| range.contains(&res)) {
                 assert_eq!(as_i128(lhs - rhs), as_i128(lhs) - as_i128(rhs), "{:?} - {:?} != {:?}", lhs, rhs, lhs - rhs);
+            } else {
+                assert_eq!(lhs.checked_sub(rhs), None, "{:?} - {:?}", lhs, rhs);
             }
 
             // two random decimal numbers will almost always overflow on multiplication
@@ -541,6 +643,10 @@ mod tests {
             let rhs = rng.gen_range(1..=FRACTIONAL_PART_DENOMINATOR);
             if as_i128(lhs).checked_div(rhs as i128).is_some_and(|res| range.contains(&res)) {
                 assert_eq!(as_i128(lhs / rhs), as_i128(lhs) / rhs as i128, "{:?} / {:?} != {:?}", lhs, rhs, lhs / rhs);
+
+                let mut sum = DecimalSum::default();
+                sum.add(lhs, 1);
+                assert_eq!(sum.mean(rhs), lhs / rhs, "mean of {:?} over {:?}", lhs, rhs);
             }
         }
     }

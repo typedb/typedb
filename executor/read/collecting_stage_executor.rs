@@ -128,7 +128,7 @@ impl CollectorEnum {
         self,
         context: &ExecutionContext<impl ReadableSnapshot>,
         storage_counters: StorageCounters,
-    ) -> CollectedStageIterator {
+    ) -> Result<CollectedStageIterator, ReadExecutionError> {
         match self {
             CollectorEnum::Reduce(collector) => collector.into_iterator(context, storage_counters),
             CollectorEnum::Sort(collector) => collector.into_iterator(context, storage_counters),
@@ -171,7 +171,7 @@ pub(super) trait CollectorTrait {
         self,
         context: &ExecutionContext<impl ReadableSnapshot>,
         storage_counters: StorageCounters,
-    ) -> CollectedStageIterator;
+    ) -> Result<CollectedStageIterator, ReadExecutionError>;
 }
 
 pub(super) trait CollectedStageIteratorTrait {
@@ -213,11 +213,11 @@ impl CollectorTrait for ReduceCollector {
         self,
         _context: &ExecutionContext<impl ReadableSnapshot>,
         _storage_counters: StorageCounters,
-    ) -> CollectedStageIterator {
-        CollectedStageIterator::Reduce(ReduceStageIterator::new(
-            self.active_reducer.finalise().into_iterator(),
+    ) -> Result<CollectedStageIterator, ReadExecutionError> {
+        Ok(CollectedStageIterator::Reduce(ReduceStageIterator::new(
+            self.active_reducer.finalise()?.into_iterator(),
             self.output_width,
-        ))
+        )))
     }
 }
 
@@ -281,11 +281,11 @@ impl CollectorTrait for SortCollector {
         self,
         context: &ExecutionContext<impl ReadableSnapshot>,
         storage_counters: StorageCounters,
-    ) -> CollectedStageIterator {
+    ) -> Result<CollectedStageIterator, ReadExecutionError> {
         let Self { sort_on, collector } = self;
         let row_count = collector.len() as u64;
         let sorted_indices = collector.indices_sorted_by(context, &sort_on, storage_counters).into_iter().peekable();
-        CollectedStageIterator::Sort(SortStageIterator { unsorted: collector, sorted_indices })
+        Ok(CollectedStageIterator::Sort(SortStageIterator { unsorted: collector, sorted_indices }))
     }
 }
 
