@@ -126,6 +126,13 @@ impl Hash for Value<'_> {
 // 2^63, the lowest double past i64::MAX
 const INTEGER_LIMIT: f64 = -(i64::MIN as f64);
 
+// A decimal is compared with a double as a double, and `Decimal::to_f64` rounds, so decimals near the double are
+// equal to it. This distance covers that rounding and the rounding of the cast itself. A bound may be too wide, as
+// the comparison still filters what it lets through, but never too narrow.
+fn decimal_comparison_error(double: f64) -> f64 {
+    4.0 * f64::EPSILON * double.abs().clamp(1.0, INTEGER_LIMIT)
+}
+
 impl<'a> Value<'a> {
     pub fn as_reference(&self) -> Value<'_> {
         match *self {
@@ -300,6 +307,10 @@ impl<'a> Value<'a> {
                 }
             }
             Value::Double(double) => {
+                let double = match value_type_category {
+                    ValueTypeCategory::Decimal => double - decimal_comparison_error(double),
+                    _ => double,
+                };
                 debug_assert!(matches!(value_type_category, ValueTypeCategory::Decimal | ValueTypeCategory::Integer));
                 match value_type_category {
                     _ if double < i64::MIN as f64 => None,
@@ -350,6 +361,10 @@ impl<'a> Value<'a> {
                 }
             }
             Value::Double(double) => {
+                let double = match value_type_category {
+                    ValueTypeCategory::Decimal => double + decimal_comparison_error(double),
+                    _ => double,
+                };
                 debug_assert!(matches!(value_type_category, ValueTypeCategory::Decimal | ValueTypeCategory::Integer));
                 match value_type_category {
                     _ if double >= INTEGER_LIMIT => None,
@@ -826,6 +841,13 @@ mod tests {
 
         assert_eq!(bounds(Value::Double(1e300), DecimalCategory), (Some(Value::Decimal(Decimal::MAX)), None));
         assert_eq!(bounds(Value::Double(-1e300), DecimalCategory), (None, Some(Value::Decimal(Decimal::MIN))));
+
+        // arithmetic on doubles can give an infinity
+        assert_eq!(bounds(Value::Double(f64::INFINITY), DecimalCategory), (Some(Value::Decimal(Decimal::MAX)), None));
+        assert_eq!(
+            bounds(Value::Double(f64::NEG_INFINITY), DecimalCategory),
+            (None, Some(Value::Decimal(Decimal::MIN)))
+        );
     }
 
     #[test]
