@@ -36,7 +36,7 @@ impl Decimal {
     }
 
     pub fn new_lower_bound_from(integer: i64, fractional_double: f64) -> Self {
-        debug_assert!(fractional_double < 1.0);
+        debug_assert!(fractional_double <= 1.0); // just below 1.0 rounds to 1.0 in floating point
         // the double's fractional part may have more decimal places than the Decimal type can handle
         // we can therefor round it to 1/FRACTIONAL_PART_DENOMINATOR
         let fractional_parts = fractional_double * FRACTIONAL_PART_DENOMINATOR as f64;
@@ -46,7 +46,7 @@ impl Decimal {
     }
 
     pub fn new_upper_bound_from(integer: i64, fractional_double: f64) -> Self {
-        debug_assert!(fractional_double < 1.0);
+        debug_assert!(fractional_double <= 1.0); // just below 1.0 rounds to 1.0 in floating point
         // the double's fractional part may have more decimal places than the Decimal type can handle
         // we can therefor round it to 1/FRACTIONAL_PART_DENOMINATOR
         let fractional_parts = fractional_double * FRACTIONAL_PART_DENOMINATOR as f64;

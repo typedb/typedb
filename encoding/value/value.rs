@@ -123,6 +123,16 @@ impl Hash for Value<'_> {
     }
 }
 
+// 2^63, the lowest double past i64::MAX
+const INTEGER_LIMIT: f64 = -(i64::MIN as f64);
+
+// A decimal is compared with a double as a double, and `Decimal::to_f64` rounds, so decimals near the double are
+// equal to it. This distance covers that rounding and the rounding of the cast itself. A bound may be too wide, as
+// the comparison still filters what it lets through, but never too narrow.
+fn decimal_comparison_error(double: f64) -> f64 {
+    4.0 * f64::EPSILON * double.abs().clamp(1.0, INTEGER_LIMIT)
+}
+
 impl<'a> Value<'a> {
     pub fn as_reference(&self) -> Value<'_> {
         match *self {
@@ -274,6 +284,9 @@ impl<'a> Value<'a> {
         }
     }
 
+    /// A value of the other type that is not above this value, for use as the lower bound of a range.
+    /// `None` if there is none: all values of the other type are then within the bound. A value past the
+    /// opposite limit of the other type gives that limit.
     pub fn approximate_cast_lower_bound(self, value_type_category: ValueTypeCategory) -> Option<Value<'static>> {
         if self.value_type().category() == value_type_category {
             return Some(self.into_owned());
@@ -294,21 +307,19 @@ impl<'a> Value<'a> {
                 }
             }
             Value::Double(double) => {
+                let double = match value_type_category {
+                    ValueTypeCategory::Decimal => double - decimal_comparison_error(double),
+                    _ => double,
+                };
                 debug_assert!(matches!(value_type_category, ValueTypeCategory::Decimal | ValueTypeCategory::Integer));
                 match value_type_category {
+                    _ if double < i64::MIN as f64 => None,
+                    ValueTypeCategory::Decimal if double >= INTEGER_LIMIT => Some(Value::Decimal(Decimal::MAX)),
                     ValueTypeCategory::Decimal => {
-                        let integer_part =
-                            if double.floor() > i64::MAX as f64 { i64::MAX } else { double.floor() as i64 };
-                        let fractional_part = (double - (integer_part as f64)).abs();
-                        Some(Value::Decimal(Decimal::new_lower_bound_from(integer_part, fractional_part)))
+                        let integer_part = double.floor();
+                        Some(Value::Decimal(Decimal::new_lower_bound_from(integer_part as i64, double - integer_part)))
                     }
-                    ValueTypeCategory::Integer => {
-                        if double.floor() > i64::MAX as f64 {
-                            Some(Value::Integer(i64::MAX))
-                        } else {
-                            Some(Value::Integer(double.floor() as i64))
-                        }
-                    }
+                    ValueTypeCategory::Integer => Some(Value::Integer(double.floor() as i64)),
                     _ => unreachable!(),
                 }
             }
@@ -317,6 +328,9 @@ impl<'a> Value<'a> {
         }
     }
 
+    /// A value of the other type that is not below this value, for use as the upper bound of a range.
+    /// `None` if there is none: all values of the other type are then within the bound. A value past the
+    /// opposite limit of the other type gives that limit.
     pub fn approximate_cast_upper_bound(self, value_type_category: ValueTypeCategory) -> Option<Value<'static>> {
         if self.value_type().category() == value_type_category {
             return Some(self.into_owned());
@@ -336,7 +350,7 @@ impl<'a> Value<'a> {
                         if decimal.fractional_part() == 0 {
                             Some(Value::Integer(integer_part))
                         } else {
-                            Some(Value::Integer(integer_part + 1))
+                            integer_part.checked_add(1).map(Value::Integer)
                         }
                     }
                     ValueTypeCategory::Double => {
@@ -347,24 +361,19 @@ impl<'a> Value<'a> {
                 }
             }
             Value::Double(double) => {
+                let double = match value_type_category {
+                    ValueTypeCategory::Decimal => double + decimal_comparison_error(double),
+                    _ => double,
+                };
                 debug_assert!(matches!(value_type_category, ValueTypeCategory::Decimal | ValueTypeCategory::Integer));
                 match value_type_category {
+                    _ if double >= INTEGER_LIMIT => None,
+                    ValueTypeCategory::Decimal if double < i64::MIN as f64 => Some(Value::Decimal(Decimal::MIN)),
                     ValueTypeCategory::Decimal => {
-                        let integer_part = if double.floor() > i64::MAX as f64 {
-                            panic!("Cannot create an upper-bounding decimal from double {}", double);
-                        } else {
-                            double.floor() as i64
-                        };
-                        let fractional_part = (double - (integer_part as f64)).abs();
-                        Some(Value::Decimal(Decimal::new_upper_bound_from(integer_part, fractional_part)))
+                        let integer_part = double.floor();
+                        Some(Value::Decimal(Decimal::new_upper_bound_from(integer_part as i64, double - integer_part)))
                     }
-                    ValueTypeCategory::Integer => {
-                        if double.floor() > i64::MAX as f64 {
-                            panic!("Cannot create an upper-bounding integer from double {}", double);
-                        } else {
-                            Some(Value::Integer(double.ceil() as i64))
-                        }
-                    }
+                    ValueTypeCategory::Integer => Some(Value::Integer(double.ceil() as i64)),
                     _ => unreachable!(),
                 }
             }
@@ -810,5 +819,53 @@ impl<'a> NativeValueConvertible<'a> for Duration {
 
     fn to_db_value(self) -> Value<'static> {
         Value::Duration(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Decimal, Value, ValueTypeCategory};
+
+    fn bounds(value: Value<'static>, category: ValueTypeCategory) -> (Option<Value<'static>>, Option<Value<'static>>) {
+        (value.clone().approximate_cast_lower_bound(category), value.approximate_cast_upper_bound(category))
+    }
+
+    #[test]
+    fn bounds_past_the_limits_of_the_target_type() {
+        use ValueTypeCategory::{Decimal as DecimalCategory, Integer};
+
+        let (min, max) = (Value::Integer(i64::MIN), Value::Integer(i64::MAX));
+        assert_eq!(bounds(Value::Double(1e300), Integer), (Some(max.clone()), None));
+        assert_eq!(bounds(Value::Double(-1e300), Integer), (None, Some(min)));
+        assert_eq!(bounds(Value::Decimal(Decimal::MAX), Integer), (Some(max), None));
+
+        assert_eq!(bounds(Value::Double(1e300), DecimalCategory), (Some(Value::Decimal(Decimal::MAX)), None));
+        assert_eq!(bounds(Value::Double(-1e300), DecimalCategory), (None, Some(Value::Decimal(Decimal::MIN))));
+
+        // arithmetic on doubles can give an infinity
+        assert_eq!(bounds(Value::Double(f64::INFINITY), DecimalCategory), (Some(Value::Decimal(Decimal::MAX)), None));
+        assert_eq!(
+            bounds(Value::Double(f64::NEG_INFINITY), DecimalCategory),
+            (None, Some(Value::Decimal(Decimal::MIN)))
+        );
+    }
+
+    #[test]
+    fn decimal_bounds_of_a_double_enclose_every_equal_decimal() {
+        for decimal in [
+            "10.1",
+            "-10.1",
+            "0.1",
+            "-0.1",
+            "0.0",
+            "-0.00000000000000001",
+            "123456789.123456789",
+            "1000000000000000000.1",
+        ] {
+            let decimal = Value::Decimal(decimal.parse().unwrap());
+            let double = decimal.as_reference().cast(ValueTypeCategory::Double).unwrap();
+            let (lower, upper) = bounds(double, ValueTypeCategory::Decimal);
+            assert!(lower.unwrap() <= decimal && decimal <= upper.unwrap(), "{decimal}");
+        }
     }
 }
