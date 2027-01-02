@@ -5061,6 +5061,7 @@ dependencies = [
  "storage",
  "system",
  "test_utils",
+ "test_utils_database",
  "test_utils_server",
  "tokio",
  "tokio-rustls 0.26.6",

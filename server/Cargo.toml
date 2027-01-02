@@ -197,6 +197,9 @@
 	[dev-dependencies.test_utils]
 		workspace = true
 
+	[dev-dependencies.test_utils_database]
+		workspace = true
+
 	[dev-dependencies.test_utils_server]
 		workspace = true
 
@@ -206,6 +209,10 @@
 [[test]]
 	name = "test_admin_service"
 	path = "service/admin/admin_service_test.rs"
+
+[[test]]
+	name = "test_database_operator"
+	path = "tests/database_operator.rs"
 
 [[test]]
 	name = "test_encryption"

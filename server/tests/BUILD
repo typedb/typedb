@@ -22,6 +22,19 @@ rust_library(
 )
 
 rust_test(
+    name = "test_database_operator",
+    srcs = ["database_operator.rs"],
+    deps = [
+        "//common/concurrency",
+        "//database/tests:test_utils_database",
+        "//server",
+        "//util/test:test_utils",
+
+        "@crates//:tokio",
+    ]
+)
+
+rust_test(
     name = "test_encryption",
     srcs = ["encryption.rs"],
     deps = [
@@ -79,6 +92,7 @@ rustfmt_test(
     name = "rustfmt_test",
     targets = [
         ":test_utils_server",
+        ":test_database_operator",
         ":test_event_logging",
         ":test_encryption",
         ":test_migration",
