@@ -172,6 +172,20 @@ impl LocalDatabaseOperator {
         }
     }
 
+    /// For operations that write to storage or wait for one that does: either can take as long as the
+    /// disk does, and would stop every request on the async worker that runs it.
+    async fn run_blocking<T: Send + 'static>(
+        &self,
+        name: &str,
+        operation: impl FnOnce(&DatabaseManager, &str) -> T + Send + 'static,
+    ) -> T {
+        let database_manager = self.database_manager.clone();
+        let name = name.to_owned();
+        tokio::task::spawn_blocking(move || operation(&database_manager, &name))
+            .await
+            .expect("Database operation task panicked")
+    }
+
     pub async fn record_import(&self, name: String, close_sender: Sender<()>) -> Result<(), DatabaseCreateError> {
         let mut imports = self.active_imports.write().await;
         match imports.get(&name) {
@@ -276,14 +290,14 @@ impl DatabaseOperator for LocalDatabaseOperator {
     }
 
     async fn create(&self, name: &str) -> Result<(), ArcServerStateError> {
-        self.database_manager
-            .put_database(name)
+        self.run_blocking(name, |database_manager, name| database_manager.put_database(name))
+            .await
             .map_err(|err| arc_server_state_err(LocalServerStateError::DatabaseCannotBeCreated { typedb_source: *err }))
     }
 
     async fn create_unrestricted(&self, name: &str) -> Result<(), ArcServerStateError> {
-        self.database_manager
-            .put_database_unrestricted(name)
+        self.run_blocking(name, |database_manager, name| database_manager.put_database_unrestricted(name))
+            .await
             .map_err(|err| arc_server_state_err(LocalServerStateError::DatabaseCannotBeCreated { typedb_source: *err }))
     }
 
@@ -308,14 +322,19 @@ impl DatabaseOperator for LocalDatabaseOperator {
         let map_err =
             |typedb_source| arc_server_state_err(LocalServerStateError::DatabaseImportPrepareFailed { typedb_source });
         self.record_import(name.to_string(), close_sender).await.map_err(map_err)?;
-        let staged_database = self.prepare_imported_database(name.to_string())?;
+        let staged_database = self
+            .run_blocking(name, |database_manager, name| database_manager.prepare_imported_database(name.to_string()))
+            .await
+            .map_err(|typedb_source| map_err(*typedb_source))?;
         let importing_database =
             ImportingLocalDatabaseHandle { database_manager: self.database_manager.clone(), staged_database };
         Ok(self.start_importer(Arc::new(importing_database)))
     }
 
     async fn import_discard(&self, name: &str) -> Result<(), ArcServerStateError> {
-        match self.database_manager.discard_imported_database(name) {
+        let discarded =
+            self.run_blocking(name, |database_manager, name| database_manager.discard_imported_database(name)).await;
+        match discarded {
             Ok(()) | Err(DatabaseDeleteError::DatabaseIsNotBeingImported { .. }) => Ok(()),
             Err(typedb_source) => {
                 Err(arc_server_state_err(LocalServerStateError::DatabaseImportDiscardFailed { typedb_source }))
@@ -388,8 +407,8 @@ impl DatabaseOperator for LocalDatabaseOperator {
     }
 
     async fn delete(&self, name: &str) -> Result<(), ArcServerStateError> {
-        self.database_manager
-            .delete_database(name)
+        self.run_blocking(name, |database_manager, name| database_manager.delete_database(name))
+            .await
             .map_err(|err| arc_server_state_err(LocalServerStateError::DatabaseCannotBeDeleted { typedb_source: err }))
     }
 
