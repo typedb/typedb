@@ -223,7 +223,7 @@ impl PatternExecutor {
                         collector.accept(context, batch, &storage_counters);
                         batches += 1;
                     }
-                    let iterator = collector.into_iterator(context, step_profile.storage_counters());
+                    let iterator = collector.into_iterator(context, step_profile.storage_counters())?;
                     measurement.end(&step_profile, batches, iterator.initial_len() as u64);
                     self.control_stack.push(StreamCollected { index, iterator }.into());
                 }

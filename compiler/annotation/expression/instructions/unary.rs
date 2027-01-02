@@ -12,7 +12,8 @@ use crate::annotation::expression::{
     ExpressionCompileError,
     expression_compiler::ExpressionCompilationContext,
     instructions::{
-        CompilableExpression, ExpressionEvaluationError, ExpressionInstruction, op_codes::ExpressionOpCode,
+        CompilableExpression, ExpressionEvaluationError, ExpressionInstruction, check_operation,
+        op_codes::ExpressionOpCode,
     },
 };
 
@@ -64,16 +65,16 @@ macro_rules! unary_instruction {
 }
 
 unary_instruction! { 'a
-    MathAbsInteger(a1: i64) -> i64 { Ok(i64::abs(a1)) }
+    MathAbsInteger(a1: i64) -> i64 { check_operation(i64::checked_abs(a1), "abs") }
     MathAbsDouble(a1: f64) -> f64 { Ok(f64::abs(a1)) }
-    MathAbsDecimal(a1: Decimal) -> Decimal { Ok(Decimal::abs(a1)) }
+    MathAbsDecimal(a1: Decimal) -> Decimal { check_operation(Decimal::checked_abs(a1), "abs") }
 
-    MathRoundDouble(a1: f64) -> i64 { Ok(f64::round_ties_even(a1) as i64) }
-    MathCeilDouble(a1: f64) -> i64 { Ok(f64::ceil(a1) as i64) }
-    MathFloorDouble(a1: f64) -> i64 { Ok(f64::floor(a1) as i64) }
+    MathRoundDouble(a1: f64) -> i64 { check_operation(double_to_integer(f64::round_ties_even(a1)), "round") }
+    MathCeilDouble(a1: f64) -> i64 { check_operation(double_to_integer(f64::ceil(a1)), "ceil") }
+    MathFloorDouble(a1: f64) -> i64 { check_operation(double_to_integer(f64::floor(a1)), "floor") }
 
-    MathRoundDecimal(a1: Decimal) -> i64 { Ok(Decimal::round(a1)) }
-    MathCeilDecimal(a1: Decimal) -> i64 { Ok(Decimal::ceil(a1)) }
+    MathRoundDecimal(a1: Decimal) -> i64 { check_operation(Decimal::checked_round(a1), "round") }
+    MathCeilDecimal(a1: Decimal) -> i64 { check_operation(Decimal::checked_ceil(a1), "ceil") }
     MathFloorDecimal(a1: Decimal) -> i64 { Ok(Decimal::floor(a1)) }
 
     LenString(a1: Cow<'a, str>) -> i64 {
@@ -83,4 +84,10 @@ unary_instruction! { 'a
 
     MathLog10Integer(a1: i64) -> f64 { Ok((a1 as f64).log10()) }
     MathLog10Double(a1: f64) -> f64 { Ok(a1.log10()) }
+}
+
+fn double_to_integer(value: f64) -> Option<i64> {
+    // `as` saturates. i64::MAX is not a double, so the upper limit is 2^63, excluded.
+    const LIMIT: f64 = -(i64::MIN as f64);
+    (-LIMIT..LIMIT).contains(&value).then_some(value as i64)
 }

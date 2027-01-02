@@ -10,9 +10,14 @@ use answer::{Thing, variable_value::VariableValue};
 use chrono::{DateTime, NaiveDate, NaiveDateTime};
 use compiler::{
     VariablePosition,
+    annotation::expression::instructions::ExpressionEvaluationError,
     executable::reduce::{ReduceInstruction, ReduceRowsExecutable},
 };
-use encoding::value::{decimal_value::Decimal, timezone::TimeZone, value::Value};
+use encoding::value::{
+    decimal_value::{Decimal, DecimalSum},
+    timezone::TimeZone,
+    value::Value,
+};
 use paste::paste;
 use resource::profile::StorageCounters;
 use storage::snapshot::ReadableSnapshot;
@@ -20,6 +25,7 @@ use storage::snapshot::ReadableSnapshot;
 use crate::{
     Provenance,
     batch::Batch,
+    error::ReadExecutionError,
     pipeline::{PipelineExecutionError, stage::ExecutionContext},
     row::MaybeOwnedRow,
 };
@@ -70,7 +76,7 @@ impl GroupedReducer {
         Ok(())
     }
 
-    pub(crate) fn finalise(self) -> Batch {
+    pub(crate) fn finalise(self) -> Result<Batch, ReadExecutionError> {
         let Self {
             rows_executable: executable,
             uninitialised_reducer_executors: sample_reducers,
@@ -82,10 +88,15 @@ impl GroupedReducer {
             grouped_reductions.len(),
         );
         for (group, reducers) in grouped_reductions.into_iter() {
+            let reduced = reducers
+                .into_iter()
+                .map(|reducer| Ok(reducer.finalise()?.unwrap_or(VariableValue::None)))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|typedb_source| ReadExecutionError::ExpressionEvaluate { typedb_source })?;
             batch.append(|mut row| {
                 group
                     .into_iter()
-                    .chain(reducers.into_iter().map(|reducer| reducer.finalise().unwrap_or(VariableValue::None)))
+                    .chain(reduced)
                     .enumerate()
                     .for_each(|(index, value)| row.set(VariablePosition::new(index as u32), value));
                 // Reducers combine many rows. provenance is pointless
@@ -93,7 +104,7 @@ impl GroupedReducer {
                 row.set_provenance(Provenance::INITIAL)
             });
         }
-        batch
+        Ok(batch)
     }
 }
 
@@ -105,7 +116,7 @@ trait ReducerAPI {
         storage_counters: StorageCounters,
     );
 
-    fn finalise(self) -> Option<VariableValue<'static>>;
+    fn finalise(self) -> Result<Option<VariableValue<'static>>, ExpressionEvaluationError>;
 }
 
 fn extract_value<Snapshot: ReadableSnapshot>(
@@ -149,7 +160,7 @@ macro_rules! reducer_executor {
                     }
                 }
 
-                fn finalise(self) -> Option<VariableValue<'static>> {
+                fn finalise(self) -> Result<Option<VariableValue<'static>>, ExpressionEvaluationError> {
                     match self {
                         Self::$count(reducer) => reducer.finalise(),
                         $(Self::$variant(reducer) => reducer.finalise()),*
@@ -202,8 +213,8 @@ impl ReducerAPI for CountExecutor {
         self.count += row.multiplicity();
     }
 
-    fn finalise(self) -> Option<VariableValue<'static>> {
-        Some(VariableValue::Value(Value::Integer(self.count as i64)))
+    fn finalise(self) -> Result<Option<VariableValue<'static>>, ExpressionEvaluationError> {
+        Ok(Some(VariableValue::Value(Value::Integer(self.count as i64))))
     }
 }
 
@@ -230,23 +241,23 @@ impl ReducerAPI for CountVarExecutor {
         }
     }
 
-    fn finalise(self) -> Option<VariableValue<'static>> {
-        Some(VariableValue::Value(Value::Integer(self.count as i64)))
+    fn finalise(self) -> Result<Option<VariableValue<'static>>, ExpressionEvaluationError> {
+        Ok(Some(VariableValue::Value(Value::Integer(self.count as i64))))
     }
 }
 
 macro_rules! sum_reducer_executors {
-    ($($ty:ident($repr:ty) $u64_to_repr:expr),* $(,)?) => {$(
+    ($($ty:ident($sum:ty) $add:expr, $finish:expr);* $(;)?) => {$(
         paste! {
             #[derive(Debug, Clone)]
             struct [< Sum $ty Executor >] {
-                sum: $repr,
+                sum: $sum,
                 target: VariablePosition,
             }
 
             impl [< Sum $ty Executor >] {
                 fn new(target: VariablePosition) -> Self {
-                    Self { sum: $repr::default(), target }
+                    Self { sum: <$sum>::default(), target }
                 }
             }
 
@@ -258,22 +269,29 @@ macro_rules! sum_reducer_executors {
                     storage_counters: StorageCounters,
                 ) {
                     if let Some(value) = extract_value(row, self.target, context, storage_counters) {
-                        self.sum += value.[< unwrap_ $ty:lower >]() * $u64_to_repr(row.multiplicity());
+                        $add(&mut self.sum, value.[< unwrap_ $ty:lower >](), row.multiplicity());
                     }
                 }
 
-                fn finalise(self) -> Option<VariableValue<'static>> {
-                    Some(VariableValue::Value(Value::$ty(self.sum)))
+                fn finalise(self) -> Result<Option<VariableValue<'static>>, ExpressionEvaluationError> {
+                    match $finish(self.sum) {
+                        Some(sum) => Ok(Some(VariableValue::Value(Value::$ty(sum)))),
+                        None => Err(ExpressionEvaluationError::CheckedOperationFailed { description: "sum" }),
+                    }
                 }
             }
         }
     )*};
 }
 
+// Integers and decimals are summed in a wider type and checked at the end: otherwise the order of the
+// rows would decide whether a sum that fits is computed.
 sum_reducer_executors! {
-    Integer(i64) (|x| x as i64),
-    Double(f64) (|x| x as f64),
-    Decimal(Decimal) (|x| x),
+    Integer(i128)
+        (|sum: &mut i128, value: i64, count: u64| *sum += value as i128 * count as i128),
+        (|sum| i64::try_from(sum).ok());
+    Double(f64) (|sum: &mut f64, value: f64, count: u64| *sum += value * count as f64), (Some);
+    Decimal(DecimalSum) (DecimalSum::add), (DecimalSum::to_decimal);
 }
 
 macro_rules! minmax_reducer_executors {
@@ -309,8 +327,8 @@ macro_rules! minmax_reducer_executors {
                     }
                 }
 
-                fn finalise(self) -> Option<VariableValue<'static>> {
-                    Some(VariableValue::Value(Value::$ty(self.min?)))
+                fn finalise(self) -> Result<Option<VariableValue<'static>>, ExpressionEvaluationError> {
+                    Ok(self.min.map(|min| VariableValue::Value(Value::$ty(min))))
                 }
             }
 
@@ -344,8 +362,8 @@ macro_rules! minmax_reducer_executors {
                     }
                 }
 
-                fn finalise(self) -> Option<VariableValue<'static>> {
-                    Some(VariableValue::Value(Value::$ty(self.max?)))
+                fn finalise(self) -> Result<Option<VariableValue<'static>>, ExpressionEvaluationError> {
+                    Ok(self.max.map(|max| VariableValue::Value(Value::$ty(max))))
                 }
             }
         }
@@ -391,8 +409,8 @@ impl ReducerAPI for MinStringExecutor {
         }
     }
 
-    fn finalise(self) -> Option<VariableValue<'static>> {
-        Some(VariableValue::Value(Value::String(Cow::Owned(self.min?))))
+    fn finalise(self) -> Result<Option<VariableValue<'static>>, ExpressionEvaluationError> {
+        Ok(self.min.map(|min| VariableValue::Value(Value::String(Cow::Owned(min)))))
     }
 }
 
@@ -426,14 +444,14 @@ impl ReducerAPI for MaxStringExecutor {
         }
     }
 
-    fn finalise(self) -> Option<VariableValue<'static>> {
-        Some(VariableValue::Value(Value::String(Cow::Owned(self.max?))))
+    fn finalise(self) -> Result<Option<VariableValue<'static>>, ExpressionEvaluationError> {
+        Ok(self.max.map(|max| VariableValue::Value(Value::String(Cow::Owned(max)))))
     }
 }
 
 #[derive(Debug, Clone)]
 struct MeanIntegerExecutor {
-    sum: i64,
+    sum: i128,
     count: u64,
     target: VariablePosition,
 }
@@ -452,16 +470,16 @@ impl ReducerAPI for MeanIntegerExecutor {
         storage_counters: StorageCounters,
     ) {
         if let Some(value) = extract_value(row, self.target, context, storage_counters) {
-            self.sum += value.unwrap_integer() * row.multiplicity() as i64;
+            self.sum += value.unwrap_integer() as i128 * row.multiplicity() as i128;
             self.count += row.multiplicity();
         }
     }
 
-    fn finalise(self) -> Option<VariableValue<'static>> {
+    fn finalise(self) -> Result<Option<VariableValue<'static>>, ExpressionEvaluationError> {
         if self.count > 0 {
-            Some(VariableValue::Value(Value::Double(self.sum as f64 / self.count as f64)))
+            Ok(Some(VariableValue::Value(Value::Double(self.sum as f64 / self.count as f64))))
         } else {
-            None
+            Ok(None)
         }
     }
 }
@@ -492,21 +510,25 @@ impl ReducerAPI for MeanDoubleExecutor {
         }
     }
 
-    fn finalise(self) -> Option<VariableValue<'static>> {
-        if self.count > 0 { Some(VariableValue::Value(Value::Double(self.sum / self.count as f64))) } else { None }
+    fn finalise(self) -> Result<Option<VariableValue<'static>>, ExpressionEvaluationError> {
+        if self.count > 0 {
+            Ok(Some(VariableValue::Value(Value::Double(self.sum / self.count as f64))))
+        } else {
+            Ok(None)
+        }
     }
 }
 
 #[derive(Debug, Clone)]
 struct MeanDecimalExecutor {
-    sum: Decimal,
+    sum: DecimalSum,
     count: u64,
     target: VariablePosition,
 }
 
 impl MeanDecimalExecutor {
     fn new(target: VariablePosition) -> Self {
-        Self { sum: Decimal::default(), count: 0, target }
+        Self { sum: DecimalSum::default(), count: 0, target }
     }
 }
 
@@ -518,13 +540,17 @@ impl ReducerAPI for MeanDecimalExecutor {
         storage_counters: StorageCounters,
     ) {
         if let Some(value) = extract_value(row, self.target, context, storage_counters) {
-            self.sum += value.unwrap_decimal() * row.multiplicity();
+            self.sum.add(value.unwrap_decimal(), row.multiplicity());
             self.count += row.multiplicity();
         }
     }
 
-    fn finalise(self) -> Option<VariableValue<'static>> {
-        if self.count > 0 { Some(VariableValue::Value(Value::Decimal(self.sum / self.count))) } else { None }
+    fn finalise(self) -> Result<Option<VariableValue<'static>>, ExpressionEvaluationError> {
+        if self.count > 0 {
+            Ok(Some(VariableValue::Value(Value::Decimal(self.sum.mean(self.count)))))
+        } else {
+            Ok(None)
+        }
     }
 }
 
@@ -552,19 +578,19 @@ impl ReducerAPI for MedianIntegerExecutor {
         }
     }
 
-    fn finalise(self) -> Option<VariableValue<'static>> {
+    fn finalise(self) -> Result<Option<VariableValue<'static>>, ExpressionEvaluationError> {
         let Self { mut values, .. } = self;
         values.sort();
-        if values.is_empty() {
+        let median = if values.is_empty() {
             None
         } else if values.len() % 2 == 0 {
             let pos = values.len() / 2;
-            Some((values[pos - 1] + values[pos]) as f64 / 2.0)
+            Some((values[pos - 1] as i128 + values[pos] as i128) as f64 / 2.0)
         } else {
             let pos = values.len() / 2;
             Some(values[pos] as f64)
-        }
-        .map(|v| VariableValue::Value(Value::Double(v)))
+        };
+        Ok(median.map(|v| VariableValue::Value(Value::Double(v))))
     }
 }
 
@@ -592,10 +618,10 @@ impl ReducerAPI for MedianDoubleExecutor {
         }
     }
 
-    fn finalise(self) -> Option<VariableValue<'static>> {
+    fn finalise(self) -> Result<Option<VariableValue<'static>>, ExpressionEvaluationError> {
         let Self { mut values, .. } = self;
         values.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        if values.is_empty() {
+        let median = if values.is_empty() {
             None
         } else if values.len() % 2 == 0 {
             let pos = values.len() / 2;
@@ -603,8 +629,8 @@ impl ReducerAPI for MedianDoubleExecutor {
         } else {
             let pos = values.len() / 2;
             Some(values[pos])
-        }
-        .map(|v| VariableValue::Value(Value::Double(v)))
+        };
+        Ok(median.map(|v| VariableValue::Value(Value::Double(v))))
     }
 }
 
@@ -632,33 +658,63 @@ impl ReducerAPI for MedianDecimalExecutor {
         }
     }
 
-    fn finalise(self) -> Option<VariableValue<'static>> {
+    fn finalise(self) -> Result<Option<VariableValue<'static>>, ExpressionEvaluationError> {
         let Self { mut values, .. } = self;
         values.sort();
-        if values.is_empty() {
+        let median = if values.is_empty() {
             None
         } else if values.len() % 2 == 0 {
             let pos = values.len() / 2;
-            Some((values[pos - 1] + values[pos]) / 2)
+            let mut sum = DecimalSum::default();
+            sum.add(values[pos - 1], 1);
+            sum.add(values[pos], 1);
+            Some(sum.mean(2))
         } else {
             let pos = values.len() / 2;
             Some(values[pos])
-        }
-        .map(|v| VariableValue::Value(Value::Decimal(v)))
+        };
+        Ok(median.map(|v| VariableValue::Value(Value::Decimal(v))))
+    }
+}
+
+// Welford's algorithm on the offsets from the first value. Sums of the values and of their squares would
+// overflow, and lose the difference between large values that are close together.
+#[derive(Debug, Clone, Default)]
+struct OffsetVariance {
+    first: Option<Decimal>,
+    count: u64,
+    mean: f64,
+    squares: f64,
+}
+
+impl OffsetVariance {
+    fn add(&mut self, value: Decimal, count: u64) {
+        let first = *self.first.get_or_insert(value);
+        // the difference of two decimals may not fit into a decimal
+        let offset = match value.checked_sub(first) {
+            Some(offset) => offset.to_f64(),
+            None => value.to_f64() - first.to_f64(),
+        };
+        self.count += count;
+        let from_old_mean = offset - self.mean;
+        self.mean += from_old_mean * count as f64 / self.count as f64;
+        self.squares += count as f64 * from_old_mean * (offset - self.mean);
+    }
+
+    fn sample_variance(&self) -> Option<f64> {
+        if self.count > 1 { Some(self.squares / (self.count - 1) as f64) } else { None }
     }
 }
 
 #[derive(Debug, Clone)]
 struct StdIntegerExecutor {
-    sum: i64,
-    sum_squares: i128,
-    count: u64,
+    variance: OffsetVariance,
     target: VariablePosition,
 }
 
 impl StdIntegerExecutor {
     fn new(target: VariablePosition) -> Self {
-        Self { sum: 0, sum_squares: 0, count: 0, target }
+        Self { variance: OffsetVariance::default(), target }
     }
 }
 
@@ -670,24 +726,12 @@ impl ReducerAPI for StdIntegerExecutor {
         storage_counters: StorageCounters,
     ) {
         if let Some(value) = extract_value(row, self.target, context, storage_counters) {
-            let unwrapped = value.unwrap_integer();
-            self.sum_squares += (unwrapped as i128 * unwrapped as i128) * row.multiplicity() as i128;
-            self.sum += unwrapped * row.multiplicity() as i64;
-            self.count += row.multiplicity();
+            self.variance.add(Decimal::from(value.unwrap_integer()), row.multiplicity());
         }
     }
 
-    fn finalise(self) -> Option<VariableValue<'static>> {
-        if self.count > 1 {
-            let sum = self.sum as f64;
-            let sum_squares = self.sum_squares as f64;
-            let n = self.count as f64;
-            let mean = sum / n;
-            let sample_variance: f64 = (sum_squares + n * mean * mean - 2.0 * sum * mean) / (n - 1.0);
-            Some(VariableValue::Value(Value::Double(sample_variance.sqrt())))
-        } else {
-            None
-        }
+    fn finalise(self) -> Result<Option<VariableValue<'static>>, ExpressionEvaluationError> {
+        Ok(self.variance.sample_variance().map(|variance| VariableValue::Value(Value::Double(variance.sqrt()))))
     }
 }
 
@@ -720,31 +764,29 @@ impl ReducerAPI for StdDoubleExecutor {
         }
     }
 
-    fn finalise(self) -> Option<VariableValue<'static>> {
+    fn finalise(self) -> Result<Option<VariableValue<'static>>, ExpressionEvaluationError> {
         if self.count > 1 {
             let sum = self.sum;
             let sum_squares = self.sum_squares;
             let n = self.count as f64;
             let mean = sum / n;
             let sample_variance: f64 = (sum_squares + n * mean * mean - 2.0 * sum * mean) / (n - 1.0);
-            Some(VariableValue::Value(Value::Double(sample_variance.sqrt())))
+            Ok(Some(VariableValue::Value(Value::Double(sample_variance.sqrt()))))
         } else {
-            None
+            Ok(None)
         }
     }
 }
 
 #[derive(Debug, Clone)]
 struct StdDecimalExecutor {
-    sum: Decimal,
-    sum_squares: Decimal,
-    count: u64,
+    variance: OffsetVariance,
     target: VariablePosition,
 }
 
 impl StdDecimalExecutor {
     fn new(target: VariablePosition) -> Self {
-        Self { sum: Decimal::default(), sum_squares: Decimal::default(), count: 0, target }
+        Self { variance: OffsetVariance::default(), target }
     }
 }
 
@@ -756,23 +798,11 @@ impl ReducerAPI for StdDecimalExecutor {
         storage_counters: StorageCounters,
     ) {
         if let Some(value) = extract_value(row, self.target, context, storage_counters) {
-            let unwrapped = value.unwrap_decimal();
-            self.sum_squares += (unwrapped * unwrapped) * row.multiplicity();
-            self.sum += unwrapped * row.multiplicity();
-            self.count += row.multiplicity();
+            self.variance.add(value.unwrap_decimal(), row.multiplicity());
         }
     }
 
-    fn finalise(self) -> Option<VariableValue<'static>> {
-        if self.count > 1 {
-            let sum = self.sum;
-            let sum_squares = self.sum_squares;
-            let n = self.count;
-            let mean = sum / n;
-            let sample_variance: Decimal = (sum_squares + n * mean * mean - 2 * sum * mean) / (n - 1);
-            Some(VariableValue::Value(Value::Double(sample_variance.to_f64().sqrt())))
-        } else {
-            None
-        }
+    fn finalise(self) -> Result<Option<VariableValue<'static>>, ExpressionEvaluationError> {
+        Ok(self.variance.sample_variance().map(|variance| VariableValue::Value(Value::Double(variance.sqrt()))))
     }
 }

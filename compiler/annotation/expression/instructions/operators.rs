@@ -35,9 +35,9 @@ binary_instruction! { 'a
     OpDoubleModuloDouble(a1: f64, a2: f64) -> f64 { Ok(f64::rem_euclid(a1, a2)) }
     OpDoublePowerDouble(a1: f64, a2: f64) -> f64 { Ok(f64::powf(a1, a2)) }
 
-    OpDecimalAddDecimal(a1: Decimal, a2: Decimal) -> Decimal { Ok( a1 + a2) }
-    OpDecimalSubtractDecimal(a1: Decimal, a2: Decimal) -> Decimal { Ok(a1 - a2) }
-    OpDecimalMultiplyDecimal(a1: Decimal, a2: Decimal) -> Decimal { Ok(a1 * a2) }
+    OpDecimalAddDecimal(a1: Decimal, a2: Decimal) -> Decimal { check_operation(Decimal::checked_add(a1, a2), "add") }
+    OpDecimalSubtractDecimal(a1: Decimal, a2: Decimal) -> Decimal { check_operation(Decimal::checked_sub(a1, a2), "sub") }
+    OpDecimalMultiplyDecimal(a1: Decimal, a2: Decimal) -> Decimal { check_operation(Decimal::checked_mul(a1, a2), "mul") }
 
     OpDateSubtractDate(a1: NaiveDate, a2: NaiveDate) -> Duration {
         if a2 <= a1 {
